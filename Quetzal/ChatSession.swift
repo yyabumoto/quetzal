@@ -23,7 +23,7 @@ final class ChatSession {
     private(set) var approvals: [ApprovalRequest] = []
     private(set) var answering: Set<RequestID> = []
     private(set) var notice: String?
-    /// 最初のメッセージから決めたセッション名。決まるまでは nil。
+    /// Session name derived from the first message. nil until it is decided.
     private(set) var title: String?
     private(set) var settings = ModelSettings(model: nil, effort: nil)
     var draft = ""
@@ -190,7 +190,7 @@ final class ChatSession {
         await connection?.close()
     }
 
-    /// 未命名のときだけ、メッセージから名前を決め始め、その回の ID を返す。
+    /// Starts naming from the message only while the session is unnamed, and returns the ID of this attempt.
     private func beginNaming(_ text: String) -> UUID? {
         guard title == nil, naming == nil, let executable else { return nil }
         let id = UUID()

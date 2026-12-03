@@ -7,7 +7,7 @@ nonisolated enum NamingSettings {
         provider == .claudeCode ? "haiku" : nil
     }
 
-    /// 保存値の前後の空白を削り、空なら defaultModel を返す。
+    /// Trims the saved value and returns defaultModel when it is empty.
     static func model(for provider: Provider, store: UserDefaults = .standard) -> String? {
         guard let value = store.string(forKey: key(for: provider))?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return defaultModel(for: provider) }

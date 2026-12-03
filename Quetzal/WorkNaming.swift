@@ -3,7 +3,7 @@ import Foundation
 nonisolated enum BranchType: String, CaseIterable, Sendable {
     case feat, fix, hotfix, release, chore
 
-    /// モデルの答えを種類に直す。大文字小文字を区別せず、feature は feat、bugfix は fix に直す。ほかは nil。
+    /// Maps the model's answer to a type, ignoring case. feature becomes feat and bugfix becomes fix. Anything else is nil.
     init?(proposal: String) {
         let text = proposal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let type = Self(rawValue: text) {
@@ -15,7 +15,7 @@ nonisolated enum BranchType: String, CaseIterable, Sendable {
         }
     }
 
-    /// Conventional Branch が認める同じ意味の長い名前。feat は feature、fix は bugfix、ほかは nil。
+    /// The longer synonym Conventional Branch allows: feature for feat, bugfix for fix, nil otherwise.
     var alias: String? {
         switch self {
         case .feat: "feature"
@@ -28,25 +28,25 @@ nonisolated enum BranchType: String, CaseIterable, Sendable {
 nonisolated struct WorkNames: Equatable, Sendable {
     enum Origin: Equatable, Sendable { case generated, fallback }
 
-    /// セッション名。1 行、40 文字（書記素クラスタ）以内、空でない。
+    /// Session name: one line, at most 40 characters (grapheme clusters), never empty.
     let session: String
     let type: BranchType
-    /// ブランチの <type> の部分。ふだんは type.rawValue。uniqued で type.alias に替わることがある。
+    /// The branch's <type> part. Usually type.rawValue; uniqued may replace it with type.alias.
     let prefix: String
-    /// ブランチの <description>。`[a-z0-9]+(-[a-z0-9]+)*`、48 文字以内。
+    /// The branch's <description>: `[a-z0-9]+(-[a-z0-9]+)*`, at most 48 characters.
     let description: String
     let origin: Origin
 
-    /// `<prefix>/<description>`。例: `fix/login-error-shown-twice`
+    /// `<prefix>/<description>`, for example `fix/login-error-shown-twice`.
     var branch: String { "\(prefix)/\(description)" }
-    /// worktree のフォルダ名。ブランチの <description> と同じ。
+    /// The worktree folder name, the same as the branch's <description>.
     var worktree: String { description }
 
     static let suffixLimit = 99
 
-    /// branch と worktree がどちらも taken とぶつからない名前を返す。ぶつからなければ self を返す。session は変えない。
-    /// 1. prefix と同じ名前のブランチが taken にあれば、prefix を type.alias に替える。alias がないか、alias も taken にあれば nil。
-    /// 2. description の末尾に -2、-3 … -99 を順に付け、最初に空いた名前を返す。-99 まで空かなければ nil。
+    /// Returns names whose branch and worktree both avoid taken, or self when nothing collides. session is unchanged.
+    /// 1. If taken has a branch named prefix, replaces prefix with type.alias. Returns nil when there is no alias or the alias is also taken.
+    /// 2. Appends -2, -3, … -99 to description in order and returns the first free name. Returns nil if none through -99 is free.
     func uniqued(avoiding taken: TakenNames) -> WorkNames? {
         let branches = Set(taken.branches.map { $0.lowercased() })
         let worktrees = Set(taken.worktrees.map { $0.lowercased() })
@@ -70,15 +70,15 @@ nonisolated struct WorkNames: Equatable, Sendable {
 }
 
 nonisolated struct TakenNames: Sendable {
-    /// 既存のブランチ名。ローカルのブランチと、リモート追跡ブランチからリモート名を除いた名前。
+    /// Existing branch names: local branches, and remote-tracking branches without the remote name.
     var branches: Set<String> = []
-    /// 既存の worktree のフォルダ名と、worktree を置くフォルダにすでにある項目の名前。
+    /// Existing worktree folder names, and names of entries already in the folder that holds worktrees.
     var worktrees: Set<String> = []
 
     static let none = TakenNames()
 }
 
-/// CLI が返す構造化出力をそのまま持つ。整形はしていない。
+/// The structured output returned by the CLI, as is and unformatted.
 nonisolated struct NameProposal: Equatable, Sendable, Decodable {
     let type: String
     let slug: String
@@ -91,7 +91,7 @@ nonisolated enum NameFormat {
     static let descriptionLimit = 48
     static let messageLimit = 4000
 
-    /// 改行やタブを空白にし、ほかの制御文字を除き、連続する空白を 1 つにまとめ、前後を削り、40 文字で切る。空なら nil。
+    /// Turns line breaks and tabs into spaces, removes other control characters, collapses runs of spaces, trims, and cuts to 40 characters. nil if empty.
     static func sessionTitle(_ text: String) -> String? {
         var scalars = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
@@ -106,7 +106,7 @@ nonisolated enum NameFormat {
         return title.isEmpty ? nil : title
     }
 
-    /// 小文字にし、発音記号と全角を畳み、[a-z0-9] 以外をハイフンにし、連続と両端のハイフンを除き、40 文字以内に切る。空なら nil。
+    /// Lowercases, folds diacritics and full-width forms, turns anything outside [a-z0-9] into hyphens, removes repeated and edge hyphens, and cuts to at most 40 characters. nil if empty.
     static func slug(_ text: String) -> String? {
         let folded = text.folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive],
                                   locale: Locale(identifier: "en_US_POSIX")).lowercased()
@@ -118,7 +118,7 @@ nonisolated enum NameFormat {
         return truncated(joined, to: slugLimit)
     }
 
-    /// ハイフン区切りの名前を limit 文字以内に切る。limit 文字以内の最後のハイフンで切り、ハイフンがなければ limit 文字で切る。
+    /// Cuts a hyphen-separated name to at most limit characters, at the last hyphen within limit, or at limit when there is no hyphen.
     static func truncated(_ slug: String, to limit: Int) -> String {
         guard slug.count > limit else { return slug }
         let head = slug.prefix(limit)
@@ -127,7 +127,7 @@ nonisolated enum NameFormat {
         return String(head[..<hyphen])
     }
 
-    /// モデルの答えを WorkNames にする。title か slug が使えないときは、その部分だけ代わりの値にする。prefix は type.rawValue。
+    /// Builds WorkNames from the model's answer. An unusable title or slug is replaced with its fallback value. prefix is type.rawValue.
     static func names(from proposal: NameProposal, message: String, date: Date) -> WorkNames {
         let type = BranchType(proposal: proposal.type) ?? .feat
         return WorkNames(session: sessionTitle(proposal.title) ?? fallbackSession(message),
@@ -135,7 +135,7 @@ nonisolated enum NameFormat {
                          description: slug(proposal.slug) ?? fallbackDescription(date), origin: .generated)
     }
 
-    /// モデルを使わない代わりの名前。
+    /// Fallback names that do not use the model.
     static func fallback(message: String, date: Date) -> WorkNames {
         WorkNames(session: fallbackSession(message), type: .feat, prefix: BranchType.feat.rawValue,
                   description: fallbackDescription(date), origin: .fallback)
@@ -153,7 +153,7 @@ nonisolated enum NameFormat {
         return "session-" + formatter.string(from: date)
     }
 
-    /// モデルに渡す指示文。メッセージは messageLimit 文字で切る。
+    /// The prompt for the model. The message is cut to messageLimit characters.
     static func prompt(for message: String) -> String {
         """
         Name a coding task from the user's request below. Do not answer or perform the request.
@@ -168,7 +168,7 @@ nonisolated enum NameFormat {
         """
     }
 
-    /// 構造化出力の JSON Schema。Claude Code の --json-schema と Codex の --output-schema に同じものを渡す。
+    /// JSON Schema for the structured output, passed to both Claude Code's --json-schema and Codex's --output-schema.
     static let schema = #"{"type":"object","properties":{"type":{"type":"string","enum":["feat","fix","hotfix","release","chore"]},"slug":{"type":"string"},"title":{"type":"string"}},"required":["type","slug","title"],"additionalProperties":false}"#
 }
 
@@ -176,7 +176,7 @@ nonisolated struct NamingRequest: Equatable, Sendable {
     let prompt: String
     let provider: Provider
     let executable: URL
-    /// nil なら CLI の既定のモデル。
+    /// nil uses the CLI's default model.
     let model: String?
 }
 
@@ -198,13 +198,13 @@ nonisolated struct WorkNamer: Sendable {
         self.propose = propose
     }
 
-    /// 実際の CLI を呼ぶ。
+    /// Runs the real CLI.
     static let live = WorkNamer(propose: { try await NameGenerator().propose($0) })
-    /// CLI を呼ばず、いつも代わりの名前を返す。テスト用。
+    /// Always returns fallback names without running a CLI. For tests and UI fixtures.
     static let fallbackOnly = WorkNamer(propose: { _ in throw NamingFailure.launch })
 
-    /// 最初のメッセージから名前を決める。CLI の失敗とタイムアウトでは代わりの名前を返す。
-    /// 呼び出し元のタスクが取り消されたときだけ CancellationError を投げる。重複の回避はしない（uniqued を使う）。
+    /// Derives names from the first message. Returns fallback names when the CLI fails or times out.
+    /// Throws CancellationError only when the calling task is canceled. Does not avoid existing names; use uniqued for that.
     func names(for message: String, provider: Provider, executable: URL) async throws(CancellationError) -> WorkNames {
         let request = NamingRequest(prompt: NameFormat.prompt(for: message), provider: provider,
                                     executable: executable, model: model(provider))

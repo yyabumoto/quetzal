@@ -8,14 +8,14 @@ nonisolated struct NameGenerator: Sendable {
         self.environment = environment
     }
 
-    /// CLI を 1 回呼び、名前の案を返す。タスクが取り消されたら子プロセスを止めて CancellationError を投げる。
+    /// Runs the CLI once and returns its name proposal. If the task is canceled, stops the child process and throws CancellationError.
     func propose(_ request: NamingRequest) async throws -> NameProposal {
         try Task.checkCancellation()
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? manager.removeItem(at: folder) }
-        // CLI がファイルを読まないよう、作業フォルダは指示文や出力と別の空のフォルダにする。
+        // Use an empty working folder, separate from the prompt and output files, so the CLI has no files to read.
         let work = folder.appendingPathComponent("work", isDirectory: true)
         try manager.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let prompt = folder.appendingPathComponent("prompt")
@@ -71,8 +71,8 @@ nonisolated struct NameGenerator: Sendable {
     }
 }
 
-/// 子プロセスの起動・取り消し・終了の待ち合わせの順序を決める。
-/// 起動の前の取り消しでは起動せず、起動の後の取り消しでは必ず止め、終了を待つ側は子プロセスの回収まで戻らない。
+/// Orders launching, canceling, and waiting for the exit of a child process.
+/// Canceling before launch prevents the launch, canceling after launch always stops the process, and the waiter does not return until the child has been reaped.
 nonisolated private final class ProcessGate: Sendable {
     private struct State {
         var cancelled = false
@@ -120,7 +120,7 @@ nonisolated private final class ProcessGate: Sendable {
         }
     }
 
-    /// 取り消されたタスクの中でも、子プロセスが終わるまで戻らない。
+    /// Does not return until the child process exits, even inside a canceled task.
     func waitForExit() async {
         await withCheckedContinuation { continuation in
             let exited = state.withLock { state in
@@ -133,7 +133,7 @@ nonisolated private final class ProcessGate: Sendable {
 }
 
 nonisolated enum NamingCLI {
-    /// 子プロセスに渡す環境変数。environment の PATH の先頭に executable のフォルダを足す（既存のクライアントと同じ）。
+    /// Environment for the child process: prepends the executable's folder to PATH in environment, as the existing clients do.
     static func environment(_ environment: [String: String], executable: URL) -> [String: String] {
         var env = environment
         env["PATH"] = ([executable.deletingLastPathComponent().path]
@@ -141,10 +141,10 @@ nonisolated enum NamingCLI {
         return env
     }
 
-    /// Codex の名前付けの前に呼ぶ、MCP サーバーの一覧の引数。
+    /// Arguments that list MCP servers, run before naming with Codex.
     static let codexServerListArguments = ["--disable", "plugins", "--disable", "apps", "mcp", "list", "--json"]
 
-    /// `codex mcp list --json` の出力から、有効な MCP サーバーのうち、名前が `[A-Za-z0-9_-]+` のものを返す。読めなければ空。
+    /// Returns the enabled MCP servers named `[A-Za-z0-9_-]+` from `codex mcp list --json` output. Empty if the output cannot be read.
     static func enabledServers(in json: Data) -> [String] {
         guard let servers = try? JSONSerialization.jsonObject(with: json) as? [[String: Any]] else { return [] }
         return servers.compactMap { server in
@@ -155,8 +155,8 @@ nonisolated enum NamingCLI {
         }
     }
 
-    /// schema と output は一時フォルダの中のファイル。output は Codex の -o の書き出し先。
-    /// disabledServers は Codex で `-c mcp_servers.<name>.enabled=false` を付けるサーバー。Claude Code では使わない。
+    /// schema and output are files in the temporary folder. output is where Codex writes with -o.
+    /// disabledServers get `-c mcp_servers.<name>.enabled=false` for Codex. Unused for Claude Code.
     static func arguments(for request: NamingRequest, schema: URL, output: URL, disabledServers: [String]) -> [String] {
         var arguments: [String]
         switch request.provider {
@@ -178,7 +178,7 @@ nonisolated enum NamingCLI {
         return arguments
     }
 
-    /// Claude Code は stdout の JSON の structured_output を、Codex は output のファイルを読む。
+    /// Reads structured_output from the stdout JSON for Claude Code, and the output file for Codex.
     static func proposal(provider: Provider, stdout: Data, output: Data?) throws -> NameProposal {
         struct ClaudeResult: Decodable { let structured_output: NameProposal }
         do {

@@ -361,7 +361,7 @@ final class ChatSessionTests: XCTestCase {
     }
 }
 
-/// 名前の案を、テストが resolve で返すまで止めておく。
+/// Holds each name proposal until the test returns it with resolve.
 private final class NamingProbe: @unchecked Sendable {
     private struct Call {
         let message: String

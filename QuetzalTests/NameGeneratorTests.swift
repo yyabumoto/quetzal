@@ -1,7 +1,7 @@
 import XCTest
 @testable import Quetzal
 
-/// 受け取った引数・stdin・作業フォルダ・PATH・pid を calls/ に書き出してから、program のとおりに振る舞う偽の CLI。
+/// A fake CLI that writes its arguments, stdin, working folder, PATH, and pid to calls/, then behaves as program says.
 private struct FakeNamingCLI {
     struct Call: Decodable {
         let args: [String]
@@ -75,7 +75,7 @@ final class NameGeneratorTests: XCTestCase {
     }
 
     private func assertTemporaryWorkFolder(_ call: FakeNamingCLI.Call, file: StaticString = #filePath, line: UInt = #line) {
-        // getcwd は実パス（/private/var/…）を返すので、一時フォルダも realpath で比べる。
+        // getcwd returns the real path (/private/var/…), so compare the temporary folder through realpath too.
         let temporary = realpath(FileManager.default.temporaryDirectory.path, nil).map {
             defer { free($0) }
             return String(cString: $0)
