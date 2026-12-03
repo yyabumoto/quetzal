@@ -20,7 +20,7 @@ Quetzal derives a session name, a worktree name, and a branch name from the firs
 ## Name formats
 
 - Branch names follow [Conventional Branch](https://conventionalbranch.org) as `<type>/<description>`. The type is `feat`, `fix`, `hotfix`, `release`, or `chore`; an unknown type becomes `feat`. The description uses lowercase letters, digits, and single hyphens and is at most 48 characters. The worktree's folder name is the description.
-- The session name is a single line of at most 40 characters. Line breaks and tabs become spaces, other control characters are removed, and runs of spaces are collapsed.
+- The session name is a single line of at most 40 characters. Line breaks and tabs become spaces, other control characters are removed, and runs of spaces are collapsed. A longer name is cut at the last space that fits, or at 39 characters when there is none, and ends with "…".
 - If the model's `title` or `slug` is unusable, only that part is replaced with the fallback value below.
 
 ## Fallback names

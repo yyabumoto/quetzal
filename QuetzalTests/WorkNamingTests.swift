@@ -38,11 +38,15 @@ final class WorkNamingTests: XCTestCase {
         XCTAssertEqual(NameFormat.sessionTitle(" Fix\nthe\tlogin  bug "), "Fix the login bug")
         XCTAssertEqual(NameFormat.sessionTitle("a\u{7}b\u{0}c"), "abc")
         XCTAssertNil(NameFormat.sessionTitle(" \n\t "))
+        let exact = String(repeating: "a", count: 40)
+        XCTAssertEqual(NameFormat.sessionTitle(exact), exact)
+        XCTAssertEqual(NameFormat.sessionTitle("Summarize the open issues in this repository."),
+                       "Summarize the open issues in this…")
         let family = "👨‍👩‍👧"
-        let title = NameFormat.sessionTitle(String(repeating: "あ", count: 39) + family + "x")
-        XCTAssertEqual(title, String(repeating: "あ", count: 39) + family)
+        let title = NameFormat.sessionTitle(String(repeating: "あ", count: 38) + family + "xx")
+        XCTAssertEqual(title, String(repeating: "あ", count: 38) + family + "…")
         let accented = String(repeating: "e\u{301}", count: 41)
-        XCTAssertEqual(NameFormat.sessionTitle(accented), String(repeating: "e\u{301}", count: 40))
+        XCTAssertEqual(NameFormat.sessionTitle(accented), String(repeating: "e\u{301}", count: 39) + "…")
     }
 
     func testBranchTypeProposal() {

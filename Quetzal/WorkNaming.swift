@@ -91,7 +91,8 @@ nonisolated enum NameFormat {
     static let descriptionLimit = 48
     static let messageLimit = 4000
 
-    /// Turns line breaks and tabs into spaces, removes other control characters, collapses runs of spaces, trims, and cuts to 40 characters. nil if empty.
+    /// Turns line breaks and tabs into spaces, removes other control characters, collapses runs of spaces, and trims.
+    /// A longer result is shortened to 40 characters including a trailing "…", at the last space when there is one. nil if empty.
     static func sessionTitle(_ text: String) -> String? {
         var scalars = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
@@ -102,8 +103,11 @@ nonisolated enum NameFormat {
             }
         }
         let collapsed = String(scalars).split(separator: " ").joined(separator: " ")
-        let title = String(collapsed.prefix(sessionLimit)).trimmingCharacters(in: .whitespaces)
-        return title.isEmpty ? nil : title
+        guard !collapsed.isEmpty else { return nil }
+        guard collapsed.count > sessionLimit else { return collapsed }
+        let head = collapsed.prefix(sessionLimit - 1)
+        let cut = head.lastIndex(of: " ").map { head[..<$0] } ?? head
+        return cut + "…"
     }
 
     /// Lowercases, folds diacritics and full-width forms, turns anything outside [a-z0-9] into hyphens, removes repeated and edge hyphens, and cuts to at most 40 characters. nil if empty.
