@@ -1,0 +1,69 @@
+name: Feature
+description: Propose a new feature or a change to existing behavior.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What the feature does and why it's needed.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: The changes this issue covers, as a list.
+    validations:
+      required: true
+  - type: dropdown
+    id: ui-changes
+    attributes:
+      label: UI changes
+      description: Whether this feature adds or changes UI.
+      options:
+        - Adds or changes UI (fill in the fields below)
+        - No UI changes
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        The fields below fix the UI before implementation. Leave them empty when the feature has no UI changes. UI follows the [style guide](https://github.com/yyabumoto/quetzal/blob/main/design/styleguide.md); describe only what the issue needs beyond it.
+  - type: textarea
+    id: ui-images
+    attributes:
+      label: Screenshots or mockups
+      description: Attach an image of each state the UI can be in. Screenshots of the current app, edited screenshots, and sketches are all fine.
+  - type: textarea
+    id: ui-location
+    attributes:
+      label: Where the UI lives
+      description: The window, pane, or view, and where in it, such as "the sidebar, below the worktree list".
+  - type: textarea
+    id: ui-controls
+    attributes:
+      label: Controls
+      description: The standard controls the UI uses, such as a button, menu, picker, or text field, and their titles.
+  - type: textarea
+    id: ui-states
+    attributes:
+      label: States
+      description: Each state the UI can be in, such as empty, loading, error, and disabled, and what it shows in each.
+  - type: textarea
+    id: ui-must-not
+    attributes:
+      label: What the UI must not do
+      description: Behavior to leave out, such as animations, tooltips, or messages that dismiss themselves.
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: A checklist of conditions that close the issue, one `- [ ]` item each.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: Related work this issue doesn't cover.

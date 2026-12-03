@@ -7,5 +7,6 @@
 | [Session, worktree, and branch names](work-naming.md) | Generating names from the first message, Settings for the naming model, fallback names, and avoiding existing names |
 | [CLI integration](agent-clients.md) | Codex and Claude Code connections, protocols, and project settings |
 | [macOS support and builds](macos-build.md) | Minimum supported macOS version, Xcode project, and CI build coverage |
+| [UI style guide](styleguide.md) | Controls, text and color, states, actions, and layout for SwiftUI views, and how to review UI against an issue |
 
 Record user-visible behavior, expectations for external CLIs, and design decisions that should hold as the implementation changes. When a specification changes, update its page in the same PR as the implementation. If a new feature has no relevant page, add one and link it here.
