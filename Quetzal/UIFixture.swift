@@ -8,6 +8,7 @@ struct UIFixture: Equatable {
         case sessionInProgress = "session-in-progress"
         case pendingApproval = "pending-approval"
         case errorNotice = "error-notice"
+        case settings
     }
 
     enum Appearance: String, CaseIterable {
@@ -76,7 +77,7 @@ struct UIFixture: Equatable {
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
-        case .noRepository, .worktreeSelected:
+        case .noRepository, .worktreeSelected, .settings:
             return []
         case .sessionInProgress:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -107,7 +108,7 @@ struct UIFixture: Equatable {
 
     /// Drives the real models into `scenario` and returns once its final state is reached or 5 seconds pass.
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) async {
-        guard scenario != .noRepository else { return }
+        guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
         await sidebar.open(Self.folder).value
         guard case .loaded(let repository) = sidebar.contents,
@@ -123,7 +124,7 @@ struct UIFixture: Equatable {
         }
         _ = await wait(until: deadline) {
             switch scenario {
-            case .noRepository, .worktreeSelected: true
+            case .noRepository, .worktreeSelected, .settings: true
             case .sessionInProgress: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -204,11 +205,18 @@ struct UIFixtureRoot: View {
     }
 
     var body: some View {
-        ContentView(session: session, worktreeStart: worktreeStart, sidebar: sidebar)
-            .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, sidebar: sidebar) }
-            .defaultAppStorage(UIFixture.defaults)
-            .preferredColorScheme(fixture.colorScheme)
-            .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)
+        if fixture.scenario == .settings {
+            // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
+            SettingsView()
+                .defaultAppStorage(UIFixture.defaults)
+                .preferredColorScheme(fixture.colorScheme)
+        } else {
+            ContentView(session: session, worktreeStart: worktreeStart, sidebar: sidebar)
+                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, sidebar: sidebar) }
+                .defaultAppStorage(UIFixture.defaults)
+                .preferredColorScheme(fixture.colorScheme)
+                .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)
+        }
     }
 }
 #endif

@@ -23,6 +23,8 @@ final class ScreenshotTests: XCTestCase {
     func testPendingApprovalDark() { capturePendingApproval("dark") }
     func testErrorNoticeLight() { captureErrorNotice("light") }
     func testErrorNoticeDark() { captureErrorNotice("dark") }
+    func testSettingsLight() { captureSettings("light") }
+    func testSettingsDark() { captureSettings("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -51,6 +53,13 @@ final class ScreenshotTests: XCTestCase {
     private func captureErrorNotice(_ appearance: String) {
         capture("error-notice", appearance) { app in
             [.exists(app.staticTexts["The Codex connection closed. Start a new session."]), .absent(app.buttons["Send"])]
+        }
+    }
+
+    private func captureSettings(_ appearance: String) {
+        capture("settings", appearance) { app in
+            [.exists(app.staticTexts["Naming"]),
+             .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch)]
         }
     }
 
