@@ -31,7 +31,9 @@ Every issue gets exactly one type label and exactly one priority label. Don't sk
 - If the priority isn't clear from the request, ask the user. Don't guess.
 - Add labels outside this table (`question`, `wontfix`, and so on) only when the user asks. Don't create new labels.
 - Title: the behavior the issue delivers, in the imperative (e.g. "Compile the UI test target in CI").
-- Body: a short paragraph on the problem, then `## Scope` and `## Acceptance criteria` (a checklist).
+- Body of an `enhancement` issue: follow the feature form, [.github/ISSUE_TEMPLATE/feature.yml](../../../.github/ISSUE_TEMPLATE/feature.yml). Write each field's `label` as a `### <label>` heading, in the form's order, and fill in the required fields. For **UI changes**, write one of the dropdown's options. If the issue adds or changes UI, fill in every UI field; otherwise write `_No response_` under them, as GitHub does for empty fields.
+- Body of other issues: a short paragraph on the problem, then `## Scope` and `## Acceptance criteria` (a checklist).
+- Images for **Screenshots or mockups**, such as a mockup the user gave you or a UI screenshot of the current app (see "UI screenshots" in AGENTS.md): reference each one in the body by its absolute path, for example `![pending-approval-dark](/<absolute-dir>/<file>.png)`, and add one `--attach <path>` per image with the same absolute path. gh uploads each image and replaces the reference. If you have no images, describe the UI in the other UI fields and tell the user that the issue has no images yet.
 
 After creating the issue, add it to the project. New issues are not added automatically. Then set its status to Todo (same steps as section 2, with the Todo option), so it isn't left empty.
 
@@ -78,25 +80,11 @@ Branch: `<type>/issue-<N>-<slug>`.
 - The body includes `Closes #<N>`, so the merge closes the issue and the project shows the PR under "Linked pull requests".
 - One issue per PR. For related issues the PR doesn't close, write `Refs #<N>`.
 - Title: what the PR makes possible. It doesn't have to match the issue title.
-- Body:
-
-```markdown
-Closes #<N>
-
-## Summary
-
-<What the change makes possible. Use a text code block for structure and a table for decisions when they help.>
-
-## Evidence
-
-<How you checked it and the results: commands and test counts, what you saw running the app.>
-
-## Merge Danger
-
-**Door:** <two-way or one-way, and how to undo it>
-
-**Blast Radius:** <what it affects, and what it leaves unchanged>
-```
+- Body: follow [.github/pull_request_template.md](../../../.github/pull_request_template.md). Keep its headings in order and replace each comment with the content it asks for:
+  - **Summary**: what the change makes possible. Use a text code block for structure and a table for decisions when they help.
+  - **Visual Proof**: screenshots as described in the UI section of AGENTS.md, or `N/A` and why.
+  - **Evidence**: how you checked it and the results: commands and test counts, what you saw running the app.
+  - **Merge Danger**: **Door** is two-way or one-way, and how to undo it. **Blast Radius** is what it affects, and what it leaves unchanged.
 
 Leave the status at In Progress when the PR is opened.
 
