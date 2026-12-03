@@ -65,6 +65,13 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.session.phase, .setup)
     }
 
+    func testSettingsLeavesModelsUntouched() async {
+        let models = await prepared(.settings)
+        guard case .empty = models.sidebar.contents else { return XCTFail("The sidebar must stay empty.") }
+        XCTAssertNil(models.worktreeStart.target)
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
     func testWorktreeSelected() async {
         let models = await prepared(.worktreeSelected)
         XCTAssertEqual(entries(models.sidebar), [UIFixture.folder, UIFixture.sidebarWorktree])
