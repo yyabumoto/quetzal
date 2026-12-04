@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 nonisolated struct NameGenerator: Sendable {
     private let environment: [String: String]
@@ -61,74 +60,19 @@ nonisolated struct NameGenerator: Sendable {
         process.standardError = FileHandle.nullDevice
         let gate = ProcessGate()
         try await withTaskCancellationHandler {
-            try gate.launch(process)
+            do {
+                try gate.launch(process)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw NamingFailure.launch
+            }
             await gate.waitForExit()
         } onCancel: {
             gate.cancel()
         }
         if gate.isCancelled { throw CancellationError() }
         return (process.terminationStatus, try Data(contentsOf: outputURL))
-    }
-}
-
-/// Orders launching, canceling, and waiting for the exit of a child process.
-/// Canceling before launch prevents the launch, canceling after launch always stops the process, and the waiter does not return until the child has been reaped.
-nonisolated private final class ProcessGate: Sendable {
-    private struct State {
-        var cancelled = false
-        var process: Process?
-        var exited = false
-        var waiter: CheckedContinuation<Void, Never>?
-    }
-
-    private let state = Mutex(State())
-
-    var isCancelled: Bool { state.withLock { $0.cancelled } }
-
-    func launch(_ process: Process) throws {
-        process.terminationHandler = { [self] _ in
-            let waiter = state.withLock { state in
-                state.exited = true
-                defer { state.waiter = nil }
-                return state.waiter
-            }
-            waiter?.resume()
-        }
-        try state.withLock { state throws in
-            if state.cancelled { throw CancellationError() }
-            do {
-                try process.run()
-            } catch {
-                throw NamingFailure.launch
-            }
-            state.process = process
-        }
-    }
-
-    func cancel() {
-        let pid: pid_t? = state.withLock { state in
-            state.cancelled = true
-            guard let process = state.process, !state.exited else { return nil }
-            kill(process.processIdentifier, SIGTERM)
-            return process.processIdentifier
-        }
-        guard let pid else { return }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
-            state.withLock { state in
-                if !state.exited { kill(pid, SIGKILL) }
-            }
-        }
-    }
-
-    /// Does not return until the child process exits, even inside a canceled task.
-    func waitForExit() async {
-        await withCheckedContinuation { continuation in
-            let exited = state.withLock { state in
-                if !state.exited { state.waiter = continuation }
-                return state.exited
-            }
-            if exited { continuation.resume() }
-        }
     }
 }
 

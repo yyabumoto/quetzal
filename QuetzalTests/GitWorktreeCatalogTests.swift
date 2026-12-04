@@ -128,12 +128,60 @@ final class GitWorktreeCatalogTests: XCTestCase {
         let empty = try await catalog.list(in: bare)
         XCTAssertTrue(empty.entries.isEmpty)
         XCTAssertEqual(empty.mainLocation, .bare)
+        XCTAssertEqual(empty.newWorktree, .bare)
+        XCTAssertNil(empty.mainWorktree)
         try git(["worktree", "add", "--detach", linked.path], in: bare)
         let repository = try await catalog.list(in: bare)
         XCTAssertEqual(repository.entries.map { canonical($0.directory) }, [canonical(linked)])
         let selected = try XCTUnwrap(repository.entries.first)
         let destination = try await catalog.validate(selected, in: repository)
         XCTAssertEqual(destination, canonical(linked))
+    }
+
+    func testCloneCanCreateWorktreesFromOriginsDefaultBranch() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let remote = root.appendingPathComponent("remote", isDirectory: true)
+        let clone = root.appendingPathComponent("clone", isDirectory: true)
+        try initialize(remote, under: root)
+        try git(["clone", "--quiet", remote.path, clone.path], in: root)
+
+        let repository = try await catalog.list(in: clone)
+        XCTAssertEqual(repository.newWorktree, .available(defaultBranch: "main"))
+        XCTAssertNil(repository.newWorktree.unavailableReason)
+        XCTAssertEqual(repository.mainWorktree?.directory, canonical(clone))
+
+        try git(["remote", "set-head", "origin", "-d"], in: clone)
+        let unset = try await catalog.list(in: clone)
+        XCTAssertEqual(unset.newWorktree, .available(defaultBranch: nil))
+    }
+
+    func testRepositoryWithoutOriginCannotCreateWorktrees() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = root.appendingPathComponent("main", isDirectory: true)
+        try initialize(main, under: root)
+        try git(["remote", "add", "upstream", main.path], in: main)
+
+        let repository = try await catalog.list(in: main)
+        XCTAssertEqual(repository.newWorktree, .noOrigin)
+        XCTAssertEqual(repository.newWorktree.unavailableReason,
+                       "This repository has no origin remote, so Quetzal can't create a worktree. Select an existing worktree.")
+    }
+
+    func testUnknownMainWorktreeCannotCreateWorktrees() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let checkout = root.appendingPathComponent("checkout", isDirectory: true)
+        let linked = root.appendingPathComponent("linked", isDirectory: true)
+        try initialize(checkout, under: root, arguments: ["--separate-git-dir", root.appendingPathComponent("metadata").path])
+        try git(["remote", "add", "origin", checkout.path], in: checkout)
+        try git(["worktree", "add", "--detach", linked.path], in: checkout)
+
+        let repository = try await catalog.list(in: linked)
+        XCTAssertEqual(repository.mainLocation, .unavailable)
+        XCTAssertEqual(repository.newWorktree, .mainUnknown)
+        XCTAssertNil(repository.mainWorktree)
     }
 
     @MainActor
@@ -173,7 +221,7 @@ final class GitWorktreeCatalogTests: XCTestCase {
     }
 
     private func initialize(_ repository: URL, under root: URL, arguments: [String] = []) throws {
-        try git(["init", "--quiet"] + arguments + [repository.path], in: root)
+        try git(["init", "--quiet", "--initial-branch=main"] + arguments + [repository.path], in: root)
         try git([
             "-c", "user.name=Quetzal", "-c", "user.email=quetzal@example.invalid", "-c", "commit.gpgSign=false",
             "commit", "--quiet", "--allow-empty", "-m", "Initial"

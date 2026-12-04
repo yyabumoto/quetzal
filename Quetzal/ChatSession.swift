@@ -62,9 +62,13 @@ final class ChatSession {
                                       effort: settings.effort ?? self.settings.effort)
     }
 
-    func start(worktree: URL, settings: ModelSettings, executable: URL, provider: Provider = .codex) async {
+    /// title names the session up front, so naming from the first message doesn't run.
+    /// notices become status messages at the top of the conversation once connected.
+    func start(worktree: URL, settings: ModelSettings, executable: URL, provider: Provider = .codex,
+               title: String? = nil, notices: [String] = []) async {
         guard phase == .setup else { return }
         phase = .connecting
+        if let title { self.title = title }
         self.provider = provider
         self.settings = settings
         self.worktree = worktree
@@ -89,6 +93,7 @@ final class ChatSession {
             guard generation == token, phase == .connecting else { return }
             threadID = thread
             phase = .ready
+            messages += notices.map { Message(author: .status, text: $0) }
             if let project, !project.ignoredFiles.isEmpty {
                 var text = "Project settings in this worktree are not applied, except permission deny and ask rules: "
                     + project.ignoredFiles.joined(separator: ", ") + "."
@@ -100,9 +105,12 @@ final class ChatSession {
         }
     }
 
-    func send(_ text: String) async {
+    /// Returns true when the CLI accepted the request: startTurn returned without an error while this connection stayed open.
+    /// The turn may already have completed or the CLI may have disconnected since.
+    @discardableResult
+    func send(_ text: String) async -> Bool {
         guard phase == .ready, let client, let threadID,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let token = generation
         let request = UUID()
         let turnSettings = settings
@@ -115,10 +123,11 @@ final class ChatSession {
         phase = .sending
         do {
             let id = try await client.startTurn(threadID: threadID, text: text, settings: turnSettings)
-            guard generation == token, submission == request, phase != .disconnected else { return }
-            began(id)
+            guard generation == token else { return false }
+            if submission == request, phase != .disconnected { began(id) }
+            return true
         } catch {
-            guard generation == token, submission == request else { return }
+            guard generation == token, submission == request else { return false }
             if turnID == nil {
                 if let namingRound {
                     if namingID == namingRound { cancelNaming() }
@@ -129,6 +138,7 @@ final class ChatSession {
                 if phase != .disconnected { phase = .ready }
             }
             notice = error.localizedDescription
+            return false
         }
     }
 
@@ -166,6 +176,12 @@ final class ChatSession {
     }
 
     func close() async {
+        await closeImmediately().value
+    }
+
+    /// Returns the session to setup right away and returns the task that closes the connection.
+    @discardableResult
+    func closeImmediately() -> Task<Void, Never> {
         generation = UUID()
         cancelNaming()
         title = nil
@@ -187,7 +203,7 @@ final class ChatSession {
         answering.removeAll()
         notice = nil
         draft = ""
-        await connection?.close()
+        return Task { await connection?.close() }
     }
 
     /// Starts naming from the message only while the session is unnamed, and returns the ID of this attempt.

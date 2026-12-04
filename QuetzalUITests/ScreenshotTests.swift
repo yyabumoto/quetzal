@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @MainActor
@@ -7,6 +8,7 @@ final class ScreenshotTests: XCTestCase {
         let holds: () -> Bool
         static func exists(_ element: XCUIElement) -> Self { Self { element.exists } }
         static func enabled(_ element: XCUIElement) -> Self { Self { element.exists && element.isEnabled } }
+        static func disabled(_ element: XCUIElement) -> Self { Self { element.exists && !element.isEnabled } }
         static func absent(_ element: XCUIElement) -> Self { Self { !element.exists } }
     }
 
@@ -17,6 +19,14 @@ final class ScreenshotTests: XCTestCase {
     func testNoRepositoryDark() { captureNoRepository("dark") }
     func testWorktreeSelectedLight() { captureWorktreeSelected("light") }
     func testWorktreeSelectedDark() { captureWorktreeSelected("dark") }
+    func testNewWorktreeLight() { captureNewWorktree("light") }
+    func testNewWorktreeDark() { captureNewWorktree("dark") }
+    func testNewWorktreeUnavailableLight() { captureNewWorktreeUnavailable("light") }
+    func testNewWorktreeUnavailableDark() { captureNewWorktreeUnavailable("dark") }
+    func testStartingLight() { captureStarting("light") }
+    func testStartingDark() { captureStarting("dark") }
+    func testStartupFailedLight() { captureStartupFailed("light") }
+    func testStartupFailedDark() { captureStartupFailed("dark") }
     func testSessionInProgressLight() { captureSessionInProgress("light") }
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
@@ -28,13 +38,44 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
-            [.exists(app.buttons["Open Repository…"]), .exists(app.staticTexts["Select a worktree in the sidebar."])]
+            [.exists(app.buttons["Open Repository…"]),
+             .exists(app.staticTexts["Open a repository in the sidebar to start a session."]),
+             .disabled(app.buttons["Send"])]
         }
     }
 
     private func captureWorktreeSelected(_ appearance: String) {
         capture("worktree-selected", appearance) { app in
-            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Start Session"])]
+            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"])]
+        }
+    }
+
+    private func captureNewWorktree(_ appearance: String) {
+        capture("new-worktree", appearance) { app in
+            [.exists(app.staticTexts[
+                "Sending the first message creates a branch and worktree from origin/main, named from the message."]),
+             .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureNewWorktreeUnavailable(_ appearance: String) {
+        capture("new-worktree-unavailable", appearance) { app in
+            [.exists(app.staticTexts[
+                "This repository has no origin remote, so Quetzal can't create a worktree. Select an existing worktree."]),
+             .disabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureStarting(_ appearance: String) {
+        capture("starting", appearance) { app in
+            [.exists(app.staticTexts["Creating feat/copy-agent-message…"]), .enabled(app.buttons["Cancel"])]
+        }
+    }
+
+    private func captureStartupFailed(_ appearance: String) {
+        capture("startup-failed", appearance) { app in
+            [.exists(app.staticTexts["Couldn't create the worktree: fatal: invalid reference: origin/main"]),
+             .enabled(app.buttons["Send"])]
         }
     }
 
@@ -72,12 +113,56 @@ final class ScreenshotTests: XCTestCase {
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(scenario)-\(appearance) did not reach its final state")
-        let attachment = XCTAttachment(data: app.windows.firstMatch.screenshot().pngRepresentation,
-                                       uniformTypeIdentifier: "public.png")
+        let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = "\(scenario)-\(appearance)"
         attachment.lifetime = .keepAlways
         add(attachment)
         app.terminate()
+        XCTAssertTrue(settled, "\(scenario)-\(appearance) kept changing for 5 seconds with \(excluded) progress frames "
+                      + "excluded; the attached screenshot may be mid-animation")
+    }
+
+    // Conditions can hold while an animation is still drawing, such as the focus ring
+    // shrinking onto the composer. Take screenshots until two in a row match, so the
+    // capture shows the settled window. Spinning progress indicators never settle, so
+    // their frames are left out of the comparison. An indeterminate spinner can appear as an
+    // activity indicator rather than a progress indicator, so both are left out.
+    private func settledScreenshot(
+        of app: XCUIApplication, timeout: TimeInterval
+    ) -> (png: Data, settled: Bool, excluded: Int) {
+        let window = app.windows.firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        var previous: Data?
+        while true {
+            let screenshot = window.screenshot()
+            let excluded = (app.progressIndicators.allElementsBoundByIndex
+                + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
+            let pixels = comparablePixels(of: screenshot, window: window.frame, excluding: excluded)
+            if let pixels, pixels == previous { return (screenshot.pngRepresentation, true, excluded.count) }
+            guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }
+            previous = pixels
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    /// The screenshot's RGBA pixels with each excluded frame (in screen points) painted over. nil if the image can't be read.
+    private func comparablePixels(of screenshot: XCUIScreenshot, window: CGRect, excluding frames: [CGRect]) -> Data? {
+        guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil), window.width > 0,
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                      bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let scale = CGFloat(image.width) / window.width
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        for frame in frames {
+            // Element frames are top-left based; the bitmap context is bottom-left based.
+            let rect = frame.offsetBy(dx: -window.minX, dy: -window.minY).insetBy(dx: -2, dy: -2)
+            context.fill(CGRect(x: rect.minX * scale, y: CGFloat(image.height) - rect.maxY * scale,
+                                width: rect.width * scale, height: rect.height * scale))
+        }
+        guard let data = context.data else { return nil }
+        return Data(bytes: data, count: image.height * image.width * 4)
     }
 
     // XCTNSPredicateExpectation stops evaluating a predicate once it holds, so separate

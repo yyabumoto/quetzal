@@ -61,7 +61,8 @@ struct ChatView: View {
                     if session.phase == .sending { Text("Sending…") }
                     if session.phase == .running { Text("Running…") }
                     if session.phase == .interrupting { Text("Interrupting…") }
-                    MessageInput(session: session, provider: session.provider)
+                    MessageInput(provider: session.provider, text: $session.draft, isEditable: session.phase == .ready,
+                                 action: messageAction)
                 }
                 SessionStatusLine(
                     provider: session.provider, providerSelection: nil,
@@ -71,6 +72,14 @@ struct ChatView: View {
                 .disabled(!session.canEditSettings)
             }
             .padding()
+        }
+    }
+
+    private var messageAction: MessageInput.Action {
+        if session.phase == .sending || session.phase == .running || session.phase == .interrupting {
+            .interrupt(enabled: session.canInterrupt, perform: { Task { await session.interrupt() } })
+        } else {
+            .send(enabled: session.canSend, help: "Send", perform: { Task { await session.send(session.draft) } })
         }
     }
 
@@ -93,34 +102,36 @@ struct ChatView: View {
 
 
 struct MessageInput: View {
-    @Bindable var session: ChatSession
-    let provider: Provider
-
-    private var showsInterrupt: Bool {
-        session.phase == .sending || session.phase == .running || session.phase == .interrupting
+    enum Action {
+        case send(enabled: Bool, help: String, perform: () -> Void)
+        case interrupt(enabled: Bool, perform: () -> Void)
     }
+
+    let provider: Provider
+    @Binding var text: String
+    let isEditable: Bool
+    let action: Action
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message \(provider.rawValue)", text: $session.draft, axis: .vertical)
+            TextField("Message \(provider.rawValue)", text: $text, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...6)
-                .disabled(session.phase != .ready)
+                .disabled(!isEditable)
 
-            let title: LocalizedStringKey = showsInterrupt ? "Interrupt" : "Send"
-            Button(title, systemImage: showsInterrupt ? "stop.fill" : "paperplane.fill") {
-                Task {
-                    if showsInterrupt {
-                        await session.interrupt()
-                    } else {
-                        await session.send(session.draft)
-                    }
-                }
+            switch action {
+            case let .send(enabled, help, perform):
+                Button("Send", systemImage: "paperplane.fill", action: perform)
+                    .labelStyle(.iconOnly)
+                    .help(help)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!enabled)
+            case let .interrupt(enabled, perform):
+                Button("Interrupt", systemImage: "stop.fill", action: perform)
+                    .labelStyle(.iconOnly)
+                    .help("Interrupt")
+                    .disabled(!enabled)
             }
-            .labelStyle(.iconOnly)
-            .help(title)
-            .keyboardShortcut(showsInterrupt || session.phase == .setup ? nil : KeyboardShortcut(.return, modifiers: .command))
-            .disabled(showsInterrupt ? !session.canInterrupt : !session.canSend)
         }
     }
 }

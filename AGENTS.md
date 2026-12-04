@@ -17,7 +17,7 @@ CI ([.github/workflows/build.yml](.github/workflows/build.yml)) runs only the bu
 
 ### UI screenshots
 
-The `QuetzalUITests` scheme launches Quetzal in fixed fixture states (no repository open, worktree selected, session in progress, pending approval, error notice, Settings) in light and dark appearance. Each state and appearance is its own test, which fails when the state is not reached, and attaches a PNG of the window named `<scenario>-<appearance>` (for example `pending-approval-dark`). The tests need no agent CLIs. `xcodebuild test -scheme Quetzal` does not run them.
+The `QuetzalUITests` scheme launches Quetzal in fixed fixture states (no repository open, worktree selected, New Worktree selected, New Worktree unavailable, starting, startup failed, session in progress, pending approval, error notice, Settings) in light and dark appearance. Each state and appearance is its own test, which fails when the state is not reached or the window keeps changing for 5 seconds after it (progress spinners aside), and attaches a PNG of the window named `<scenario>-<appearance>` (for example `pending-approval-dark`). The tests need no agent CLIs. `xcodebuild test -scheme Quetzal` does not run them.
 
 Run these commands one at a time from the repository root, each exactly as written: no `cd` prefix, `&&` chain, pipe, or redirect. Tools that let the developer allow a command outside the sandbox match the command line as written, and anything added around it stops the match. Replace `<output-dir>` with a path outside the repository that does not exist yet or is an empty directory, for example under `$TMPDIR`.
 
@@ -35,7 +35,7 @@ Prerequisites:
 - Automation Mode enabled without authentication. The developer sets this up once with `sudo automationmodetool enable-automationmode-without-authentication` and can undo it with `sudo automationmodetool disable-automationmode-without-authentication`.
 - Quetzal is not running. Launching the UI test app terminates a running Quetzal. This includes the Quetzal instance an agent session runs in: an agent started from Quetzal can't run the UI tests.
 
-If a prerequisite is not met (`automationmodetool` still reports that authentication is required outside the sandbox, `pgrep` prints a process ID, or xcodebuild cannot launch the app), stop and report it to the developer with the command or action needed. Don't work around it, for example by quitting Quetzal, changing system or sandbox settings yourself, or reporting the UI as checked without screenshots. If xcodebuild reports failed tests, the failing test names the state and appearance that was not reached.
+If a prerequisite is not met (`automationmodetool` still reports that authentication is required outside the sandbox, `pgrep` prints a process ID, or xcodebuild cannot launch the app), stop and report it to the developer with the command or action needed. Don't work around it, for example by quitting Quetzal, changing system or sandbox settings yourself, or reporting the UI as checked without screenshots. If xcodebuild reports failed tests, the failing test names the state and appearance that was not reached or did not settle.
 
 ## Specifications
 

@@ -1,0 +1,86 @@
+import Foundation
+@testable import Quetzal
+
+/// An AgentClient whose start and startTurn wait until the test resumes them with a result.
+actor ControlledAgentClient: AgentClient {
+    nonisolated let events: AsyncThrowingStream<AgentEvent, Error>
+    private let stream: AsyncThrowingStream<AgentEvent, Error>.Continuation
+    private var startCall: CheckedContinuation<String, Error>?
+    private var turnCall: CheckedContinuation<String, Error>?
+    private var startedWorktree: URL?
+    private var sentText: String?
+    private var startWaiters: [CheckedContinuation<URL?, Never>] = []
+    private var turnWaiters: [CheckedContinuation<String?, Never>] = []
+    private(set) var isClosed = false
+
+    init() {
+        (events, stream) = AsyncThrowingStream.makeStream()
+    }
+
+    func start(worktree: URL, settings: ModelSettings) async throws -> String {
+        guard !isClosed else { throw CancellationError() }
+        startedWorktree = worktree
+        for waiter in startWaiters { waiter.resume(returning: worktree) }
+        startWaiters.removeAll()
+        return try await withCheckedThrowingContinuation { startCall = $0 }
+    }
+
+    func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String {
+        guard !isClosed else { throw CancellationError() }
+        sentText = text
+        for waiter in turnWaiters { waiter.resume(returning: text) }
+        turnWaiters.removeAll()
+        return try await withCheckedThrowingContinuation { turnCall = $0 }
+    }
+
+    func interrupt(threadID: String, turnID: String) async throws {}
+
+    func answer(_ request: ApprovalRequest, allow: Bool) async throws {}
+
+    /// Returns the worktree start was called with, waiting until it is called. nil if the client closed first.
+    func waitForStart() async -> URL? {
+        if let startedWorktree { return startedWorktree }
+        if isClosed { return nil }
+        return await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    /// Returns the text startTurn was called with, waiting until it is called. nil if the client closed first.
+    func waitForTurn() async -> String? {
+        if let sentText { return sentText }
+        if isClosed { return nil }
+        return await withCheckedContinuation { turnWaiters.append($0) }
+    }
+
+    /// Returns the waiting start call. Does nothing if none is waiting.
+    func resumeStart(_ result: Result<String, Error>) {
+        let call = startCall
+        startCall = nil
+        call?.resume(with: result)
+    }
+
+    /// Returns the waiting startTurn call. Does nothing if none is waiting.
+    func resumeTurn(_ result: Result<String, Error>) {
+        let call = turnCall
+        turnCall = nil
+        call?.resume(with: result)
+    }
+
+    nonisolated func emit(_ event: AgentEvent) {
+        stream.yield(event)
+    }
+
+    nonisolated func finish(throwing error: Error?) {
+        stream.finish(throwing: error)
+    }
+
+    func close() async {
+        isClosed = true
+        resumeStart(.failure(CancellationError()))
+        resumeTurn(.failure(CancellationError()))
+        for waiter in startWaiters { waiter.resume(returning: nil) }
+        startWaiters.removeAll()
+        for waiter in turnWaiters { waiter.resume(returning: nil) }
+        turnWaiters.removeAll()
+        stream.finish()
+    }
+}

@@ -2,7 +2,8 @@
 
 ## Start a session and choose settings
 
-- Each window has its own worktree selection, CLI connection, and conversation. Choose Codex or Claude Code on the setup screen and start a session in the [selected worktree](worktrees.md). If Quetzal cannot find the CLI, you can choose its executable. While connecting, use **Cancel** to stop startup.
+- Each window has its own worktree selection, CLI connection, and conversation. The setup screen has a composer: type the first message, choose Codex or Claude Code and the model and effort below it, and send. Sending starts the CLI in the [selected worktree](worktrees.md), or in a [new worktree](worktrees.md#create-a-worktree) when **New Worktree** is selected, and sends the message as the session's first request. If Quetzal cannot find the CLI, it asks for the executable before anything else; canceling leaves the message in the composer.
+- While starting, a row in the setup screen shows the current step ("Naming the worktree…" and "Creating \<branch\>…" for a new worktree, then "Starting \<provider\>…") and **Cancel**. The composer, status line, and sidebar are disabled and the message stays in the composer. **Cancel** and closing the window stop startup and keep the message. If startup fails, the message stays in the composer and the reason appears in red below the worktree. When the CLI has accepted the request, the chat view opens with the message as the first user message.
 - **Settings** saves the default model and effort for each provider. Edits on the setup screen apply to the next session started with that provider. Blank or whitespace-only values defer to the CLI defaults. The model used for naming sessions is set separately in the **Naming** section.
 
 ## Compose messages and read the conversation

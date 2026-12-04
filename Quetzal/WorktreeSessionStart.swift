@@ -25,13 +25,6 @@ nonisolated enum WorkTarget: Sendable {
         }
     }
 
-    fileprivate var selection: WorktreeSelection? {
-        switch self {
-        case .existing(let selection): selection
-        case .newWorktree: nil
-        }
-    }
-
     // WorktreeSelection.id は選ぶたびに変わるので、項目とリポジトリで比べる。
     fileprivate func isSame(as other: WorkTarget) -> Bool {
         item == other.item && repository.identity == other.repository.identity
@@ -50,24 +43,99 @@ nonisolated extension RepositoryWorktrees {
     }
 }
 
+nonisolated struct SessionLaunch: Sendable {
+    let provider: Provider
+    let settings: ModelSettings
+}
+
+/// How the setup screen resolved the CLI executable right after Send.
+enum ExecutableChoice {
+    case found(URL)
+    /// The file panel was canceled.
+    case canceled
+    /// The chosen file isn't executable.
+    case notExecutable
+}
+
+nonisolated struct WorktreeStartServices: Sendable {
+    var base: @Sendable (RepositoryWorktrees) async throws -> NewWorktreeBase
+    var fetch: @Sendable (NewWorktreeBase) async throws -> String?
+    var takenNames: @Sendable (NewWorktreeBase, RepositoryWorktrees) async throws -> TakenNames
+    var create: @Sendable (WorkNames, NewWorktreeBase, RepositoryWorktrees, String?) async throws -> CreatedWorktree
+    var validate: @Sendable (WorktreeSelection) async throws -> URL
+
+    static let live: WorktreeStartServices = {
+        let creator = GitWorktreeCreator()
+        return WorktreeStartServices(
+            base: { try await creator.base(for: $0) },
+            fetch: { try await creator.fetch($0) },
+            takenNames: { try await creator.takenNames($0, in: $1) },
+            create: { try await creator.create($0, from: $1, in: $2, fetchError: $3) },
+            validate: { try await GitWorktreeCatalog().validate($0.worktree, in: $0.repository) }
+        )
+    }()
+}
+
+/// The worktree selection on the setup screen, and starting a session from its first message.
 @MainActor @Observable
 final class WorktreeSessionStart {
+    enum Step: Equatable {
+        case naming
+        case creating(branch: String)
+        case starting(Provider)
+
+        var label: String {
+            switch self {
+            case .naming: "Naming the worktree…"
+            case .creating(let branch): "Creating \(branch)…"
+            case .starting(let provider): "Starting \(provider.rawValue)…"
+            }
+        }
+    }
+
     private struct Attempt {
         let id = UUID()
-        let selection: WorktreeSelection
+        let session: ChatSession
+        /// Set once the CLI is being started, so canceling also closes the session.
+        var launched = false
     }
 
     private(set) var target: WorkTarget?
     private(set) var pendingTarget: WorkTarget?
+    /// A repository's list has loaded since it was opened.
+    private(set) var hasRepository = false
     private(set) var error: String?
-    private var attempt: Attempt?
+    private(set) var step: Step?
+    /// The setup screen's composer. Cleared only when the first request has started.
+    var draft = ""
+
+    @ObservationIgnored private let namer: WorkNamer
+    @ObservationIgnored private let services: WorktreeStartServices
+    @ObservationIgnored private var attempt: Attempt?
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    var isStarting: Bool { attempt != nil }
+    init(namer: WorkNamer, services: WorktreeStartServices = .live) {
+        self.namer = namer
+        self.services = services
+    }
+
+    var isStarting: Bool { step != nil }
     var selectedItem: WorktreeListItem? { (pendingTarget ?? target)?.item }
-    var canStart: Bool { target?.selection != nil && !isStarting }
+
+    /// Why Send is unavailable, other than a blank message. nil when it can send.
+    var unavailableReason: String? {
+        guard hasRepository else { return "Open a repository in the sidebar to start a session." }
+        guard let target else { return "Select a worktree in the sidebar." }
+        if case .newWorktree(let repository) = target { return repository.newWorktree.unavailableReason }
+        return nil
+    }
+
+    var canSend: Bool {
+        !isStarting && unavailableReason == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func request(_ next: WorkTarget, sessionActive: Bool) {
+        guard !isStarting else { return }
         if let target, target.isSame(as: next) { return }
         if sessionActive {
             pendingTarget = next
@@ -87,68 +155,161 @@ final class WorktreeSessionStart {
         pendingTarget = nil
     }
 
-    func begin() -> UUID? {
-        guard attempt == nil, let selection = target?.selection else { return nil }
-        let next = Attempt(selection: selection)
-        attempt = next
-        error = nil
-        return next.id
-    }
-
-    func finish(_ id: UUID, error: String? = nil) {
-        guard isCurrent(id) else { return }
-        invalidate()
-        self.error = error
-    }
-
     func repositoryOpened() {
-        invalidate()
         target = nil
         pendingTarget = nil
+        hasRepository = false
         error = nil
     }
 
-    func invalidate() {
-        task?.cancel()
-        task = nil
-        attempt = nil
+    func repositoryLoaded(_ repository: RepositoryWorktrees) {
+        hasRepository = true
+        target = .newWorktree(repository)
+        error = nil
     }
 
+    /// Starts a session with draft as its first message. Does nothing and returns nil unless canSend.
+    /// Clears the previous error, then calls executable, which may show a file panel.
+    /// onWorktreeCreated gets the list read again after creating a worktree: when the request has started on it,
+    /// or when startup failed after creating it.
     @discardableResult
-    func validateAndStart(
-        _ id: UUID,
-        validate: @escaping (WorktreeSelection) async throws -> URL,
-        launch: @escaping (URL) async -> Void
-    ) -> Task<Void, Never>? {
-        guard isCurrent(id), let selection = attempt?.selection, task == nil else { return nil }
-        let verification = Task {
+    func start(_ launch: SessionLaunch, session: ChatSession, executable: () -> ExecutableChoice,
+               onWorktreeCreated: @escaping (RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
+        guard canSend, let target else { return nil }
+        error = nil
+        let url: URL
+        switch executable() {
+        case .found(let found):
+            url = found
+        case .canceled:
+            return nil
+        case .notExecutable:
+            error = "Choose a file with execute permission."
+            return nil
+        }
+        let next = Attempt(session: session)
+        attempt = next
+        let message = draft
+        switch target {
+        case .newWorktree: step = .naming
+        case .existing: step = .starting(launch.provider)
+        }
+        let running = Task {
+            await run(next.id, target: target, message: message, launch: launch, executable: url,
+                      session: session, onWorktreeCreated: onWorktreeCreated)
+        }
+        task = running
+        return running
+    }
+
+    /// Stops startup. Keeps the message and shows no error. Returns the session to setup if the CLI was being started.
+    func cancel() {
+        guard let current = attempt else { return }
+        task?.cancel()
+        task = nil
+        if current.launched { current.session.closeImmediately() }
+        attempt = nil
+        step = nil
+    }
+
+    private func run(_ id: UUID, target: WorkTarget, message: String, launch: SessionLaunch, executable: URL,
+                     session: ChatSession, onWorktreeCreated: @escaping (RepositoryWorktrees) -> Void) async {
+        let directory: URL
+        var title: String?
+        var notices: [String] = []
+        var created: CreatedWorktree?
+        switch target {
+        case .existing(let selection):
             do {
-                let directory = try await validate(selection)
-                guard !Task.isCancelled, isCurrent(id) else { return }
-                task = nil
-                attempt = nil
-                await launch(directory)
+                directory = try await services.validate(selection)
             } catch {
-                guard !Task.isCancelled, isCurrent(id) else { return }
-                task = nil
-                attempt = nil
-                target = nil
+                guard isCurrent(id) else { return }
+                finish()
+                self.target = nil
                 self.error = error.localizedDescription
+                return
+            }
+            guard isCurrent(id) else { return }
+        case .newWorktree(let repository):
+            do {
+                let base = try await services.base(repository)
+                guard isCurrent(id) else { return }
+                let names = try await namer.names(for: message, provider: launch.provider, executable: executable)
+                guard isCurrent(id) else { return }
+                var unique = try await uniqued(names, base: base, repository: repository)
+                guard isCurrent(id) else { return }
+                step = .creating(branch: unique.branch)
+                let fetchError = try await services.fetch(base)
+                guard isCurrent(id) else { return }
+                // Fetching can add remote-tracking branches that the names now collide with.
+                unique = try await uniqued(names, base: base, repository: repository)
+                guard isCurrent(id) else { return }
+                step = .creating(branch: unique.branch)
+                let worktree = try await services.create(unique, base, repository, fetchError)
+                guard isCurrent(id) else { return }
+                created = worktree
+                directory = worktree.directory
+                title = unique.session
+                if let fetchError {
+                    notices.append("Couldn't fetch \(base.startPoint), so this worktree was created from the last fetched "
+                                   + "\(base.startPoint). \(fetchError)")
+                }
+                step = .starting(launch.provider)
+            } catch {
+                guard isCurrent(id) else { return }
+                finish()
+                self.error = error.localizedDescription
+                return
             }
         }
-        task = verification
-        return verification
+
+        attempt?.launched = true
+        await session.start(worktree: directory, settings: launch.settings, executable: executable,
+                            provider: launch.provider, title: title, notices: notices)
+        guard isCurrent(id) else { return }
+        if session.phase == .ready {
+            let accepted = await session.send(message)
+            guard isCurrent(id) else { return }
+            if accepted {
+                finish()
+                draft = ""
+                if let created {
+                    onWorktreeCreated(created.selection.repository)
+                    self.target = .existing(created.selection)
+                }
+                return
+            }
+        }
+        // notice is cleared by closeImmediately, so read it first.
+        let reason = session.notice ?? "Couldn't start \(launch.provider.rawValue)."
+        session.closeImmediately()
+        finish()
+        error = reason
+        if let created {
+            onWorktreeCreated(created.selection.repository)
+            self.target = .newWorktree(created.selection.repository)
+        }
+    }
+
+    private func uniqued(_ names: WorkNames, base: NewWorktreeBase, repository: RepositoryWorktrees) async throws -> WorkNames {
+        let taken = try await services.takenNames(base, repository)
+        guard let unique = names.uniqued(avoiding: taken) else { throw NewWorktreeError.namesTaken(branch: names.branch) }
+        return unique
+    }
+
+    private func finish() {
+        attempt = nil
+        task = nil
+        step = nil
     }
 
     private func select(_ next: WorkTarget) {
         if let target, target.isSame(as: next) { return }
-        invalidate()
         target = next
         error = nil
     }
 
     private func isCurrent(_ id: UUID) -> Bool {
-        guard let attempt else { return false }
-        return attempt.id == id && attempt.selection.id == target?.selection?.id
+        !Task.isCancelled && attempt?.id == id
     }
 }

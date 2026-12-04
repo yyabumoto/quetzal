@@ -6,7 +6,8 @@ struct ContentView: View {
     @State private var sidebar: WorktreeSidebarModel
 
     init() {
-        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(), sidebar: WorktreeSidebarModel())
+        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live),
+                  sidebar: WorktreeSidebarModel())
     }
 
     init(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) {
@@ -20,19 +21,15 @@ struct ContentView: View {
             WorktreeSidebar(model: sidebar, selectedItem: worktreeStart.selectedItem,
                             canOpenRepository: session.phase == .setup,
                             onSelect: { worktreeStart.request($0, sessionActive: session.phase != .setup) },
-                            onRepositoryOpened: worktreeStart.repositoryOpened)
+                            onRepositoryOpened: worktreeStart.repositoryOpened,
+                            onRepositoryLoaded: worktreeStart.repositoryLoaded)
+                .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             Group {
-                switch session.phase {
-                case .setup:
-                    StartView(state: worktreeStart, session: session)
-                case .connecting:
-                    VStack(spacing: 12) {
-                        ProgressView("Starting \(session.provider.rawValue)…")
-                        Button("Cancel") { Task { await session.close() } }
-                    }
-                default:
+                if session.phase == .setup || worktreeStart.isStarting {
+                    StartView(state: worktreeStart, session: session, onWorktreeCreated: sidebar.show)
+                } else {
                     ChatView(session: session)
                 }
             }
@@ -49,6 +46,7 @@ struct ContentView: View {
             Text(switchMessage(target))
         }
         .onDisappear {
+            worktreeStart.cancel()
             sidebar.cancel()
             Task { await session.close() }
         }
@@ -72,8 +70,9 @@ struct ContentView: View {
 }
 
 struct StartView: View {
-    let state: WorktreeSessionStart
+    @Bindable var state: WorktreeSessionStart
     let session: ChatSession
+    let onWorktreeCreated: (RepositoryWorktrees) -> Void
     @State private var provider = Provider.codex
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()
@@ -82,15 +81,22 @@ struct StartView: View {
         VStack(spacing: 0) {
             Form {
                 worktree
-                if let error = state.error { Text(error).foregroundStyle(.red) }
-                Button("Start Session") { startSession() }
-                    .disabled(!state.canStart)
-                    .keyboardShortcut(.defaultAction)
+                if let step = state.step {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(step.label)
+                        Spacer()
+                        Button("Cancel", action: state.cancel)
+                    }
+                } else if let error = state.error {
+                    Text(error).foregroundStyle(.red)
+                }
             }
             .formStyle(.grouped)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
-                MessageInput(session: session, provider: provider)
+                MessageInput(provider: provider, text: $state.draft, isEditable: !state.isStarting,
+                             action: .send(enabled: state.canSend, help: state.unavailableReason ?? "Send", perform: send))
                 SessionStatusLine(
                     provider: provider, providerSelection: $provider, settings: statusSettings,
                     saved: ModelSettings(model: defaultModel, effort: defaultEffort)
@@ -100,23 +106,33 @@ struct StartView: View {
             }
             .padding()
         }
-        .onDisappear(perform: state.invalidate)
     }
 
     @ViewBuilder
     private var worktree: some View {
-        switch state.target {
-        case nil:
-            Text("Select a worktree in the sidebar.").foregroundStyle(.secondary)
-        case .existing(let selection):
-            LabeledContent("Worktree") {
-                Text(verbatim: selection.worktree.directory.path).textSelection(.enabled)
+        if !state.hasRepository {
+            Text("Open a repository in the sidebar to start a session.").foregroundStyle(.secondary)
+        } else {
+            switch state.target {
+            case nil:
+                Text("Select a worktree in the sidebar.").foregroundStyle(.secondary)
+            case .existing(let selection):
+                LabeledContent("Worktree") {
+                    Text(verbatim: selection.worktree.directory.path).textSelection(.enabled)
+                }
+            case .newWorktree(let repository):
+                LabeledContent("Worktree") { Text("New Worktree") }
+                Text(repository.newWorktree.unavailableReason ?? newWorktreeDescription(repository.newWorktree))
+                    .foregroundStyle(.secondary)
             }
-        case .newWorktree:
-            LabeledContent("Worktree") { Text("New Worktree") }
-            Text("Quetzal can't create worktrees. Select an existing worktree to start a session.")
-                .foregroundStyle(.secondary)
         }
+    }
+
+    private func newWorktreeDescription(_ support: NewWorktreeSupport) -> String {
+        guard case .available(let branch?) = support else {
+            return "Sending the first message creates a branch and worktree from origin's default branch, named from the message."
+        }
+        return "Sending the first message creates a branch and worktree from origin/\(branch), named from the message."
     }
 
     @AppStorage(Provider.codex.key("model")) private var codexModel = ""
@@ -124,7 +140,7 @@ struct StartView: View {
     @AppStorage(Provider.claudeCode.key("model")) private var claudeModel = ""
     @AppStorage(Provider.claudeCode.key("effort")) private var claudeEffort = ""
 
-    private var draft: SessionSettingsDraft { provider == .codex ? codexDraft : claudeDraft }
+    private var settingsDraft: SessionSettingsDraft { provider == .codex ? codexDraft : claudeDraft }
     private var defaultModel: String { provider == .codex ? codexModel : claudeModel }
     private var defaultEffort: String { provider == .codex ? codexEffort : claudeEffort }
 
@@ -142,34 +158,22 @@ struct StartView: View {
         )
     }
 
-    private func startSession() {
-        guard let id = state.begin() else { return }
+    private func send() {
         let provider = self.provider
-        let settings = draft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
-        var executable = provider == .codex ? CodexClient.findExecutable() : ClaudeCodeClient.findExecutable()
-        if executable == nil {
-            let panel = NSOpenPanel()
-            panel.message = "Choose the \(provider.rawValue) CLI executable to start this session."
-            panel.prompt = "Use \(provider.rawValue)"
-            panel.canChooseDirectories = false
-            guard panel.runModal() == .OK, let chosen = panel.url else {
-                state.finish(id)
-                return
-            }
-            guard ChildProcess.isExecutable(chosen) else {
-                state.finish(id, error: "Choose a file with execute permission.")
-                return
-            }
-            executable = chosen
+        let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
+        state.start(SessionLaunch(provider: provider, settings: settings), session: session,
+                    executable: { Self.chooseExecutable(provider) }, onWorktreeCreated: onWorktreeCreated)
+    }
+
+    private static func chooseExecutable(_ provider: Provider) -> ExecutableChoice {
+        if let found = provider == .codex ? CodexClient.findExecutable() : ClaudeCodeClient.findExecutable() {
+            return .found(found)
         }
-        guard let executable else {
-            state.finish(id)
-            return
-        }
-        state.validateAndStart(id, validate: { selected in
-            try await GitWorktreeCatalog().validate(selected.worktree, in: selected.repository)
-        }, launch: { directory in
-            await session.start(worktree: directory, settings: settings, executable: executable, provider: provider)
-        })
+        let panel = NSOpenPanel()
+        panel.message = "Choose the \(provider.rawValue) CLI executable to start this session."
+        panel.prompt = "Use \(provider.rawValue)"
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let chosen = panel.url else { return .canceled }
+        return ChildProcess.isExecutable(chosen) ? .found(chosen) : .notExecutable
     }
 }

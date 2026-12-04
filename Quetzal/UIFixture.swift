@@ -5,6 +5,10 @@ struct UIFixture: Equatable {
     enum Scenario: String, CaseIterable {
         case noRepository = "no-repository"
         case worktreeSelected = "worktree-selected"
+        case newWorktree = "new-worktree"
+        case newWorktreeUnavailable = "new-worktree-unavailable"
+        case starting
+        case startupFailed = "startup-failed"
         case sessionInProgress = "session-in-progress"
         case pendingApproval = "pending-approval"
         case errorNotice = "error-notice"
@@ -48,7 +52,13 @@ struct UIFixture: Equatable {
                                         device: 1, inode: 1),
         entries: [GitWorktree(directory: folder, isPrunable: false),
                   GitWorktree(directory: sidebarWorktree, isPrunable: false)],
-        mainLocation: .confirmed
+        mainLocation: .confirmed,
+        newWorktree: .available(defaultBranch: "main")
+    )
+
+    static let repositoryWithoutOrigin = RepositoryWorktrees(
+        openedFolder: repository.openedFolder, identity: repository.identity, entries: repository.entries,
+        mainLocation: repository.mainLocation, newWorktree: .noOrigin
     )
 
     /// `@AppStorage` store for fixture windows, so screenshots show the same saved model and effort
@@ -61,6 +71,9 @@ struct UIFixture: Equatable {
         defaults.set(settings.effort, forKey: Provider.codex.key("effort"))
         return defaults
     }()
+
+    static let message = "Add a Copy button to each agent message so I can copy the response."
+    static let proposal = NameProposal(type: "feat", slug: "copy-agent-message", title: "Copy agent messages")
 
     static let firstPrompt = "Summarize the open issues in this repository."
     static let firstReply = "There are three open issues: the sidebar empty state, the status line layout, and screenshot capture."
@@ -77,7 +90,7 @@ struct UIFixture: Equatable {
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
-        case .noRepository, .worktreeSelected, .settings:
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .settings:
             return []
         case .sessionInProgress:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -101,8 +114,29 @@ struct UIFixture: Equatable {
         return ChatSession(namer: .fallbackOnly) { _, _ in FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect) }
     }
 
+    func makeWorktreeStart() -> WorktreeSessionStart {
+        let proposal = Self.proposal, folder = Self.folder
+        let holdsFetch = scenario == .starting, failsCreation = scenario == .startupFailed
+        let namer = WorkNamer(model: { _ in nil }, propose: { _ in proposal })
+        let services = WorktreeStartServices(
+            base: { _ in NewWorktreeBase(main: folder, defaultBranch: "main") },
+            fetch: { _ in
+                // Keeps the starting scenario on "Creating <branch>…" until the window closes.
+                if holdsFetch { try await Task.sleep(for: .seconds(3600)) }
+                return nil
+            },
+            takenNames: { _, _ in .none },
+            create: { _, _, _, _ in
+                throw NewWorktreeError.git(failsCreation ? "fatal: invalid reference: origin/main"
+                                                         : "fatal: the UI fixture can't create worktrees")
+            },
+            validate: { $0.worktree.directory }
+        )
+        return WorktreeSessionStart(namer: namer, services: services)
+    }
+
     func makeSidebar() -> WorktreeSidebarModel {
-        let repository = Self.repository
+        let repository = scenario == .newWorktreeUnavailable ? Self.repositoryWithoutOrigin : Self.repository
         return WorktreeSidebarModel { _ in repository }
     }
 
@@ -110,11 +144,31 @@ struct UIFixture: Equatable {
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) async {
         guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
-        await sidebar.open(Self.folder).value
+        await sidebar.open(Self.folder, onLoaded: worktreeStart.repositoryLoaded).value
+        switch scenario {
+        case .newWorktree, .newWorktreeUnavailable:
+            worktreeStart.draft = Self.message
+            return
+        case .starting, .startupFailed:
+            worktreeStart.draft = Self.message
+            worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
+                                executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
+                                onWorktreeCreated: sidebar.show)
+            _ = await wait(until: deadline) {
+                scenario == .starting ? worktreeStart.step == .creating(branch: "feat/copy-agent-message")
+                                      : worktreeStart.error != nil
+            }
+            return
+        default:
+            break
+        }
         guard case .loaded(let repository) = sidebar.contents,
               let target = repository.target(for: .worktree(Self.folder)) else { return }
         worktreeStart.request(target, sessionActive: false)
-        guard scenario != .worktreeSelected else { return }
+        guard scenario != .worktreeSelected else {
+            worktreeStart.draft = Self.message
+            return
+        }
 
         await session.start(worktree: Self.folder, settings: Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
@@ -124,7 +178,8 @@ struct UIFixture: Equatable {
         }
         _ = await wait(until: deadline) {
             switch scenario {
-            case .noRepository, .worktreeSelected, .settings: true
+            case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
+                 .settings: true
             case .sessionInProgress: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -195,12 +250,13 @@ actor FixtureAgentClient: AgentClient {
 struct UIFixtureRoot: View {
     let fixture: UIFixture
     @State private var session: ChatSession
-    @State private var worktreeStart = WorktreeSessionStart()
+    @State private var worktreeStart: WorktreeSessionStart
     @State private var sidebar: WorktreeSidebarModel
 
     init(fixture: UIFixture) {
         self.fixture = fixture
         _session = State(initialValue: fixture.makeSession())
+        _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _sidebar = State(initialValue: fixture.makeSidebar())
     }
 

@@ -12,6 +12,7 @@ struct WorktreeSidebar: View {
     let canOpenRepository: Bool
     let onSelect: (WorkTarget) -> Void
     let onRepositoryOpened: () -> Void
+    let onRepositoryLoaded: (RepositoryWorktrees) -> Void
 
     var body: some View {
         if case .empty = model.contents {
@@ -111,6 +112,6 @@ struct WorktreeSidebar: View {
         guard panel.runModal() == .OK, let folder = panel.url else { return }
 
         onRepositoryOpened()
-        model.open(folder)
+        model.open(folder, onLoaded: onRepositoryLoaded)
     }
 }
