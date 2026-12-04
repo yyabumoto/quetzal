@@ -101,6 +101,18 @@ final class GitWorktreeCatalogTests: XCTestCase {
         XCTAssertEqual(shared.mainLocation, .confirmed)
     }
 
+    func testMissingFolderSaysItNoLongerExists() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let missing = root.appendingPathComponent("old-project", isDirectory: true)
+        do {
+            _ = try await catalog.list(in: missing)
+            XCTFail("Listing a missing folder must fail.")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Couldn't open \(missing.path): the folder no longer exists.")
+        }
+    }
+
     func testReplacedRepositoryAtSamePathCannotStart() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -104,6 +104,10 @@ nonisolated struct GitWorktreeCatalog: Sendable {
     }
 
     private func listWorktrees(in folder: URL) async throws -> RepositoryWorktrees {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw CatalogError.folderMissing(folder)
+        }
         let identity = try await repositoryIdentity(in: folder)
         let records = try Self.parse(try await git(["worktree", "list", "--porcelain", "-z"], in: folder))
         let first = records[0]
@@ -263,6 +267,7 @@ nonisolated struct GitWorktreeCatalog: Sendable {
 
     private enum CatalogError: LocalizedError {
         case gitUnavailable, gitFailed, unexpectedOutput, repositoryChanged, worktreeUnavailable
+        case folderMissing(URL)
 
         var errorDescription: String? {
             switch self {
@@ -276,6 +281,8 @@ nonisolated struct GitWorktreeCatalog: Sendable {
                 "The repository changed while it was open. Open it again to refresh the list."
             case .worktreeUnavailable:
                 "This worktree is no longer available. Open the repository and select a worktree again."
+            case .folderMissing(let folder):
+                "Couldn't open \(folder.path): the folder no longer exists."
             }
         }
     }
