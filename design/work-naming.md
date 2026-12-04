@@ -1,10 +1,11 @@
 # Session, worktree, and branch names
 
-Quetzal derives a session name, a worktree name, and a branch name from the first message of a session. The [chat header](chat-sessions.md) shows the session name. Creating a worktree and its branch with these names belongs to the flow that starts a session from the first message; until then, only the session name is visible.
+Quetzal derives a session name, a worktree name, and a branch name from the first message of a session. The [chat header](chat-sessions.md) shows the session name. On **New Worktree**, Quetzal [creates the branch and worktree](worktrees.md#create-a-worktree) with these names.
 
 ## When names are generated
 
-- Sending the first message starts naming in parallel with the request. Naming runs only while the session has no name, so later messages do not rename it.
+- On **New Worktree**, Quetzal waits for the names before creating the worktree and starting the CLI, and the generated session name becomes the session's name.
+- In an existing worktree, sending the first message starts naming in parallel with the request. Naming runs only while the session has no name, so later messages do not rename it.
 - If the first message returns to the composer because the request did not start, Quetzal cancels naming and discards any name it already set. The next message that is sent starts naming again.
 - Ending the session cancels naming. A naming result from an ended session or a canceled attempt never changes the header.
 
@@ -31,8 +32,8 @@ Quetzal derives a session name, a worktree name, and a branch name from the firs
 
 ## Avoiding existing names
 
-- Before a worktree and branch are created, the names are checked against existing branches (local branches and remote-tracking branches without the remote name) and existing worktree folder names. Comparisons ignore case. A branch also collides with a branch that would be its parent or child, such as `feat` and `feat/x`.
+- Before a worktree and branch are created, the names are checked against existing branches (local branches and remote-tracking branches without the remote name), existing worktree folder names, and names of entries already in `.worktrees/`. The check runs again after fetching, so a branch the fetch added is avoided too. Comparisons ignore case. A branch also collides with a branch that would be its parent or child, such as `feat` and `feat/x`.
 - If a branch named after the type exists, such as `feat`, the type is replaced with its Conventional Branch alias (`feat` → `feature`, `fix` → `bugfix`). If there is no alias or the alias is also taken, the names cannot be used.
 - If the description collides, Quetzal appends `-2`, `-3`, and so on up to `-99`, shortening the description to stay within 48 characters, and uses the first number that is free for both the branch and the worktree. If all are taken, the names cannot be used and creation fails.
 
-See [WorkNaming.swift](../Quetzal/WorkNaming.swift), [NameGenerator.swift](../Quetzal/NameGenerator.swift), [NamingSettings.swift](../Quetzal/NamingSettings.swift), and [ChatSession.swift](../Quetzal/ChatSession.swift).
+See [WorkNaming.swift](../Quetzal/WorkNaming.swift), [NameGenerator.swift](../Quetzal/NameGenerator.swift), [NamingSettings.swift](../Quetzal/NamingSettings.swift), [ChatSession.swift](../Quetzal/ChatSession.swift), and [WorktreeSessionStart.swift](../Quetzal/WorktreeSessionStart.swift).
