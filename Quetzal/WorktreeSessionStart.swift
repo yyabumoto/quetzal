@@ -111,7 +111,7 @@ final class WorktreeSessionStart {
 
     private(set) var target: WorkTarget?
     private(set) var pendingTarget: WorkTarget?
-    /// A repository's list has loaded since it was opened.
+    /// The repository list isn't empty. Set by the window through repositoriesChanged.
     private(set) var hasRepository = false
     private(set) var error: String?
     private(set) var step: Step?
@@ -122,6 +122,8 @@ final class WorktreeSessionStart {
     @ObservationIgnored private let services: WorktreeStartServices
     @ObservationIgnored private var attempt: Attempt?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The repository this window last opened, whose New Worktree is selected when it loads.
+    @ObservationIgnored private var opening: UUID?
 
     init(namer: WorkNamer, services: WorktreeStartServices = .live) {
         self.namer = namer
@@ -145,12 +147,8 @@ final class WorktreeSessionStart {
 
     func request(_ next: WorkTarget, sessionActive: Bool) {
         guard !isStarting else { return }
-        if let target, target.isSame(as: next) { return }
-        if sessionActive {
-            pendingTarget = next
-        } else {
-            select(next)
-        }
+        opening = nil
+        choose(next, sessionActive: sessionActive)
     }
 
     // アラートのボタンの処理と isPresented の setter（cancelSwitch）はどちらが先に
@@ -164,17 +162,36 @@ final class WorktreeSessionStart {
         pendingTarget = nil
     }
 
-    func repositoryOpened() {
-        target = nil
-        pendingTarget = nil
-        hasRepository = false
-        error = nil
+    /// Marks that this window opened a repository. A later request() or beginOpening() cancels the selection
+    /// that would follow this one.
+    func beginOpening() -> UUID {
+        let token = UUID()
+        opening = token
+        return token
     }
 
-    func repositoryLoaded(_ repository: RepositoryWorktrees, in id: RepositoryID) {
-        hasRepository = true
-        target = .newWorktree(repository, id)
-        error = nil
+    /// Selects target, or asks to switch when sessionActive, unless the token is no longer current.
+    /// Does nothing while starting, and the token is spent either way.
+    func finishOpening(_ token: UUID, target next: WorkTarget, sessionActive: Bool) {
+        guard opening == token else { return }
+        opening = nil
+        guard !isStarting else { return }
+        choose(next, sessionActive: sessionActive)
+    }
+
+    /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
+    /// when their repository is gone.
+    @discardableResult
+    func repositoriesChanged(_ repositories: RepositoryList, session: ChatSession) -> Task<Void, Never>? {
+        hasRepository = !repositories.entries.isEmpty
+        if let target, repositories.entry(target.repositoryID) == nil {
+            self.target = nil
+            error = nil
+        }
+        if let pendingTarget, repositories.entry(pendingTarget.repositoryID) == nil {
+            self.pendingTarget = nil
+        }
+        return nil
     }
 
     /// Starts a session with draft as its first message. Does nothing and returns nil unless canSend.
@@ -310,6 +327,15 @@ final class WorktreeSessionStart {
         attempt = nil
         task = nil
         step = nil
+    }
+
+    private func choose(_ next: WorkTarget, sessionActive: Bool) {
+        if let target, target.isSame(as: next) { return }
+        if sessionActive {
+            pendingTarget = next
+        } else {
+            select(next)
+        }
     }
 
     private func select(_ next: WorkTarget) {

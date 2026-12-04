@@ -1,34 +1,31 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(RepositoryList.self) private var repositories
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
-    @State private var sidebar: WorktreeSidebarModel
 
     init() {
-        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live),
-                  sidebar: WorktreeSidebarModel())
+        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live))
     }
 
-    init(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) {
+    init(session: ChatSession, worktreeStart: WorktreeSessionStart) {
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
-        _sidebar = State(initialValue: sidebar)
     }
 
     var body: some View {
         NavigationSplitView {
-            WorktreeSidebar(model: sidebar, selectedItem: worktreeStart.selectedItem,
-                            canOpenRepository: session.phase == .setup,
+            WorktreeSidebar(repositories: repositories, selectedItem: worktreeStart.selectedItem,
                             onSelect: { worktreeStart.request($0, sessionActive: session.phase != .setup) },
-                            onRepositoryOpened: worktreeStart.repositoryOpened,
-                            onRepositoryLoaded: { worktreeStart.repositoryLoaded($0, in: sidebar.repositoryID) })
+                            onOpen: open)
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             Group {
                 if session.phase == .setup || worktreeStart.isStarting {
-                    StartView(state: worktreeStart, session: session, onWorktreeCreated: { sidebar.show($1) })
+                    StartView(state: worktreeStart, session: session,
+                              onWorktreeCreated: { repositories.show($1, in: $0) })
                 } else {
                     ChatView(session: session)
                 }
@@ -45,10 +42,24 @@ struct ContentView: View {
         } message: { target in
             Text(switchMessage(target))
         }
+        .onChange(of: repositories.version, initial: true) {
+            worktreeStart.repositoriesChanged(repositories, session: session)
+        }
+        .task { repositories.loadSaved() }
         .onDisappear {
             worktreeStart.cancel()
-            sidebar.cancel()
             Task { await session.close() }
+        }
+    }
+
+    /// Adds the folder to the list and selects its New Worktree once it loads, unless this window chose
+    /// something else in the meantime.
+    private func open(_ folder: URL) {
+        let token = worktreeStart.beginOpening()
+        let opening = repositories.open(folder)
+        Task {
+            guard let id = await opening.value, let target = repositories.target(for: .newWorktree(id)) else { return }
+            worktreeStart.finishOpening(token, target: target, sessionActive: session.phase != .setup)
         }
     }
 

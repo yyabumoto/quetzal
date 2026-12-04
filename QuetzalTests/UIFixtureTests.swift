@@ -7,7 +7,9 @@ final class UIFixtureTests: XCTestCase {
     private struct Models {
         let session: ChatSession
         let worktreeStart: WorktreeSessionStart
-        let sidebar: WorktreeSidebarModel
+        let repositories: RepositoryList
+
+        @MainActor var repositoryID: RepositoryID? { repositories.entries.first?.id }
     }
 
     private func fixture(_ scenario: UIFixture.Scenario) -> UIFixture {
@@ -17,13 +19,13 @@ final class UIFixtureTests: XCTestCase {
     private func prepared(_ scenario: UIFixture.Scenario) async -> Models {
         let fixture = fixture(scenario)
         let models = Models(session: fixture.makeSession(), worktreeStart: fixture.makeWorktreeStart(),
-                            sidebar: fixture.makeSidebar())
-        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, sidebar: models.sidebar)
+                            repositories: fixture.makeRepositories())
+        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, repositories: models.repositories)
         return models
     }
 
-    private func entries(_ sidebar: WorktreeSidebarModel) -> [URL]? {
-        guard case .loaded(let repository) = sidebar.contents else { return nil }
+    private func entries(_ repositories: RepositoryList) -> [URL]? {
+        guard repositories.entries.count == 1, case .loaded(let repository) = repositories.entries[0].contents else { return nil }
         return repository.entries.map(\.directory)
     }
 
@@ -60,22 +62,22 @@ final class UIFixtureTests: XCTestCase {
 
     func testNoRepository() async {
         let models = await prepared(.noRepository)
-        guard case .empty = models.sidebar.contents else { return XCTFail("The sidebar must stay empty.") }
+        XCTAssertTrue(models.repositories.entries.isEmpty, "The sidebar must stay empty.")
         XCTAssertNil(models.worktreeStart.target)
         XCTAssertEqual(models.session.phase, .setup)
     }
 
     func testSettingsLeavesModelsUntouched() async {
         let models = await prepared(.settings)
-        guard case .empty = models.sidebar.contents else { return XCTFail("The sidebar must stay empty.") }
+        XCTAssertTrue(models.repositories.entries.isEmpty, "The sidebar must stay empty.")
         XCTAssertNil(models.worktreeStart.target)
         XCTAssertEqual(models.session.phase, .setup)
     }
 
     func testWorktreeSelected() async {
         let models = await prepared(.worktreeSelected)
-        XCTAssertEqual(entries(models.sidebar), [UIFixture.folder, UIFixture.sidebarWorktree])
-        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(models.sidebar.repositoryID, UIFixture.folder))
+        XCTAssertEqual(entries(models.repositories), [UIFixture.folder, UIFixture.sidebarWorktree])
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .worktree($0, UIFixture.folder) })
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
         XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
@@ -83,7 +85,7 @@ final class UIFixtureTests: XCTestCase {
 
     func testNewWorktree() async {
         let models = await prepared(.newWorktree)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
         XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
@@ -91,7 +93,7 @@ final class UIFixtureTests: XCTestCase {
 
     func testNewWorktreeUnavailable() async {
         let models = await prepared(.newWorktreeUnavailable)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         XCTAssertFalse(models.worktreeStart.canSend)
         XCTAssertEqual(models.worktreeStart.unavailableReason, NewWorktreeSupport.noOrigin.unavailableReason)
     }
@@ -100,7 +102,7 @@ final class UIFixtureTests: XCTestCase {
         let models = await prepared(.starting)
         XCTAssertEqual(models.worktreeStart.step, .creating(branch: "feat/copy-agent-message"))
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         models.worktreeStart.cancel()
         XCTAssertFalse(models.worktreeStart.isStarting)
     }
@@ -110,7 +112,7 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertFalse(models.worktreeStart.isStarting)
         XCTAssertEqual(models.worktreeStart.error, "Couldn't create the worktree: fatal: invalid reference: origin/main")
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         XCTAssertEqual(models.session.phase, .setup)
     }
 

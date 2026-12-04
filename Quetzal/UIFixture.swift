@@ -135,16 +135,23 @@ struct UIFixture: Equatable {
         return WorktreeSessionStart(namer: namer, services: services)
     }
 
-    func makeSidebar() -> WorktreeSidebarModel {
+    /// A list saved in the fixture store. The saved list is cleared first, so a list made earlier in the same
+    /// process doesn't leak into this one.
+    func makeRepositories() -> RepositoryList {
         let repository = scenario == .newWorktreeUnavailable ? Self.repositoryWithoutOrigin : Self.repository
-        return WorktreeSidebarModel { _ in repository }
+        Self.defaults.removeObject(forKey: RepositoryList.storageKey)
+        return RepositoryList(store: Self.defaults) { _ in repository }
     }
 
     /// Drives the real models into `scenario` and returns once its final state is reached or 5 seconds pass.
-    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) async {
+    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList) async {
         guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
-        await sidebar.open(Self.folder, onLoaded: { worktreeStart.repositoryLoaded($0, in: sidebar.repositoryID) }).value
+        let token = worktreeStart.beginOpening()
+        guard let id = await repositories.open(Self.folder).value,
+              let opened = repositories.target(for: .newWorktree(id)) else { return }
+        worktreeStart.repositoriesChanged(repositories, session: session)
+        worktreeStart.finishOpening(token, target: opened, sessionActive: false)
         switch scenario {
         case .newWorktree, .newWorktreeUnavailable:
             worktreeStart.draft = Self.message
@@ -153,7 +160,7 @@ struct UIFixture: Equatable {
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
-                                onWorktreeCreated: { sidebar.show($1) })
+                                onWorktreeCreated: { repositories.show($1, in: $0) })
             _ = await wait(until: deadline) {
                 scenario == .starting ? worktreeStart.step == .creating(branch: "feat/copy-agent-message")
                                       : worktreeStart.error != nil
@@ -162,8 +169,7 @@ struct UIFixture: Equatable {
         default:
             break
         }
-        guard case .loaded(let repository) = sidebar.contents,
-              let target = repository.target(for: .worktree(sidebar.repositoryID, Self.folder), in: sidebar.repositoryID) else { return }
+        guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return }
         worktreeStart.request(target, sessionActive: false)
         guard scenario != .worktreeSelected else {
             worktreeStart.draft = Self.message
@@ -251,13 +257,13 @@ struct UIFixtureRoot: View {
     let fixture: UIFixture
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
-    @State private var sidebar: WorktreeSidebarModel
+    @State private var repositories: RepositoryList
 
     init(fixture: UIFixture) {
         self.fixture = fixture
         _session = State(initialValue: fixture.makeSession())
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
-        _sidebar = State(initialValue: fixture.makeSidebar())
+        _repositories = State(initialValue: fixture.makeRepositories())
     }
 
     var body: some View {
@@ -267,8 +273,9 @@ struct UIFixtureRoot: View {
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
-            ContentView(session: session, worktreeStart: worktreeStart, sidebar: sidebar)
-                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, sidebar: sidebar) }
+            ContentView(session: session, worktreeStart: worktreeStart)
+                .environment(repositories)
+                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, repositories: repositories) }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
                 .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)
