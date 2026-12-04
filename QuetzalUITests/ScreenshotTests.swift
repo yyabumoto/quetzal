@@ -113,29 +113,34 @@ final class ScreenshotTests: XCTestCase {
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(scenario)-\(appearance) did not reach its final state")
-        let (png, settled) = settledScreenshot(of: app, timeout: 5)
+        let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = "\(scenario)-\(appearance)"
         attachment.lifetime = .keepAlways
         add(attachment)
         app.terminate()
-        XCTAssertTrue(settled, "\(scenario)-\(appearance) kept changing for 5 seconds; the attached screenshot may be mid-animation")
+        XCTAssertTrue(settled, "\(scenario)-\(appearance) kept changing for 5 seconds with \(excluded) progress frames "
+                      + "excluded; the attached screenshot may be mid-animation")
     }
 
     // Conditions can hold while an animation is still drawing, such as the focus ring
     // shrinking onto the composer. Take screenshots until two in a row match, so the
     // capture shows the settled window. Spinning progress indicators never settle, so
-    // their frames are left out of the comparison.
-    private func settledScreenshot(of app: XCUIApplication, timeout: TimeInterval) -> (png: Data, settled: Bool) {
+    // their frames are left out of the comparison. An indeterminate spinner can appear as an
+    // activity indicator rather than a progress indicator, so both are left out.
+    private func settledScreenshot(
+        of app: XCUIApplication, timeout: TimeInterval
+    ) -> (png: Data, settled: Bool, excluded: Int) {
         let window = app.windows.firstMatch
         let deadline = Date().addingTimeInterval(timeout)
         var previous: Data?
         while true {
             let screenshot = window.screenshot()
-            let pixels = comparablePixels(of: screenshot, window: window.frame,
-                                          excluding: app.progressIndicators.allElementsBoundByIndex.map(\.frame))
-            if let pixels, pixels == previous { return (screenshot.pngRepresentation, true) }
-            guard Date() < deadline else { return (screenshot.pngRepresentation, false) }
+            let excluded = (app.progressIndicators.allElementsBoundByIndex
+                + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
+            let pixels = comparablePixels(of: screenshot, window: window.frame, excluding: excluded)
+            if let pixels, pixels == previous { return (screenshot.pngRepresentation, true, excluded.count) }
+            guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }
             previous = pixels
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
