@@ -83,7 +83,7 @@ final class RepositoryEntry: Identifiable {
     }
 
     let id: RepositoryID
-    let folder: URL
+    fileprivate(set) var folder: URL
     var title: String { folder.lastPathComponent }
     /// Change it with RepositoryList.setExpanded, which saves it.
     fileprivate(set) var isExpanded: Bool
@@ -287,13 +287,22 @@ final class RepositoryList {
         entry.checksDuplicate = false
         if checksDuplicate, case .loaded(let repository) = result,
            let listed = entries.first(where: { $0 !== entry && $0.loadedIdentity == repository.identity }) {
-            // Another worktree folder of a listed repository: keep the listed entry, read from its own folder,
-            // because the main worktree is found from the opened folder.
+            // Another worktree folder of a listed repository keeps the listed entry. The main worktree is found
+            // from the opened folder, so the listed entry is read again from its own folder, unless the opened
+            // folder confirms a main worktree the listed folder couldn't: then the entry takes that folder and list.
             entry.replacement = listed
             entries.removeAll { $0 === entry }
             setExpanded(listed.id, true)
-            startLoading(listed)
-            changed()
+            if repository.mainLocation == .confirmed, listed.loadedMainLocation != .confirmed {
+                stopLoading(listed)
+                listed.folder = entry.folder
+                listed.contents = .loaded(repository)
+                changed()
+                resumeWaiters(of: listed)
+            } else {
+                startLoading(listed)
+                changed()
+            }
             resumeWaiters(of: entry)
             return
         }
@@ -347,5 +356,10 @@ private extension RepositoryEntry {
     var loadedIdentity: GitRepositoryIdentity? {
         guard case .loaded(let repository) = contents else { return nil }
         return repository.identity
+    }
+
+    var loadedMainLocation: MainWorktreeLocation? {
+        guard case .loaded(let repository) = contents else { return nil }
+        return repository.mainLocation
     }
 }

@@ -311,6 +311,35 @@ final class RepositoryListTests: XCTestCase {
         XCTAssertEqual(loadedEntries(list.entries[0]), [first, linked])
     }
 
+    func testOpeningTheConfirmedMainWorktreeReplacesTheEntrysFolder() async throws {
+        let list = makeList()
+        let linked = URL(fileURLWithPath: "/temporary/first-linked", isDirectory: true)
+        let candidate = RepositoryWorktrees(
+            openedFolder: linked, identity: repository(first).identity,
+            entries: [GitWorktree(directory: first, isPrunable: false), GitWorktree(directory: linked, isPrunable: false)],
+            mainLocation: .gitCandidate, newWorktree: .mainUnknown)
+        let id = try await opened(list, linked, candidate)
+        _ = try await opened(list, second)
+        list.setExpanded(id, false)
+
+        let task = list.open(first)
+        try await waitForCalls(3)
+        catalog.resume(2, .success(repository(first, worktrees: [linked.path])))
+        let reused = await task.value
+        XCTAssertEqual(reused, id)
+        XCTAssertEqual(list.entries.map(\.id).first, id)
+        XCTAssertEqual(list.entries.count, 2)
+        XCTAssertEqual(list.entries[0].folder, first)
+        XCTAssertEqual(list.entries[0].title, "first")
+        XCTAssertTrue(list.entries[0].isExpanded)
+        XCTAssertEqual(loadedEntries(list.entries[0]), [first, linked])
+        guard case .loaded(let repository) = list.entries[0].contents else { return XCTFail("The entry must be loaded.") }
+        XCTAssertEqual(repository.mainLocation, .confirmed)
+        XCTAssertEqual(catalog.calls.count, 3, "The listed entry isn't read again from its old folder.")
+        XCTAssertEqual(saved()?.map(\.path), [first.path, second.path])
+        XCTAssertEqual(saved()?.first?.id, id)
+    }
+
     func testLateResultsAreDiscarded() async throws {
         let list = makeList()
         let id = try await opened(list, first)
