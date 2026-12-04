@@ -97,6 +97,7 @@ final class WorktreeSidebarModelTests: XCTestCase {
     private func repository(_ folder: URL) -> RepositoryWorktrees {
         let identity = GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git"), device: 1, inode: 1)
         return RepositoryWorktrees(openedFolder: folder, identity: identity,
-                                   entries: [GitWorktree(directory: folder, isPrunable: false)], mainLocation: .confirmed)
+                                   entries: [GitWorktree(directory: folder, isPrunable: false)], mainLocation: .confirmed,
+                                   newWorktree: .available(defaultBranch: "main"))
     }
 }

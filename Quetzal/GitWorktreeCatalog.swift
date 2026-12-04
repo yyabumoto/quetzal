@@ -11,6 +11,38 @@ nonisolated struct RepositoryWorktrees: Sendable {
     let identity: GitRepositoryIdentity
     let entries: [GitWorktree]
     let mainLocation: MainWorktreeLocation
+    let newWorktree: NewWorktreeSupport
+
+    /// entries[0] when mainLocation is .confirmed or .gitCandidate.
+    var mainWorktree: GitWorktree? {
+        switch mainLocation {
+        case .confirmed, .gitCandidate: entries.first
+        case .bare, .unavailable: nil
+        }
+    }
+}
+
+nonisolated enum NewWorktreeSupport: Equatable, Sendable {
+    /// defaultBranch is what refs/remotes/origin/HEAD points to after "origin/", for example "main". nil when it isn't set.
+    case available(defaultBranch: String?)
+    case bare
+    case mainUnknown
+    case noOrigin
+
+    /// Why New Worktree can't start a session, shown on the setup screen and as the help of Send. nil when available.
+    var unavailableReason: String? {
+        switch self {
+        case .available:
+            nil
+        case .bare:
+            "Quetzal can't create worktrees in a bare repository. Select an existing worktree."
+        case .mainUnknown:
+            "Git could not locate the main worktree, so Quetzal can't create a worktree. "
+                + "Open the main worktree's folder directly, or select an existing worktree."
+        case .noOrigin:
+            "This repository has no origin remote, so Quetzal can't create a worktree. Select an existing worktree."
+        }
+    }
 }
 
 nonisolated enum MainWorktreeLocation: Equatable, Sendable {
@@ -84,11 +116,43 @@ nonisolated struct GitWorktreeCatalog: Sendable {
             if let main { entries.insert(main, at: 0) }
         }
 
+        let support: NewWorktreeSupport
+        if first.isBare {
+            support = .bare
+        } else if location == .unavailable {
+            support = .mainUnknown
+        } else if try await hasOrigin(in: folder) {
+            support = .available(defaultBranch: try await defaultBranch(in: folder))
+        } else {
+            support = .noOrigin
+        }
+
         try Task.checkCancellation()
         guard (try? await repositoryIdentity(in: folder)) == identity else {
             throw CatalogError.repositoryChanged
         }
-        return RepositoryWorktrees(openedFolder: folder, identity: identity, entries: entries, mainLocation: location)
+        return RepositoryWorktrees(openedFolder: folder, identity: identity, entries: entries, mainLocation: location,
+                                   newWorktree: support)
+    }
+
+    func hasOrigin(in folder: URL) async throws -> Bool {
+        let output = try await git(["remote"], in: folder)
+        return String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).contains("origin")
+    }
+
+    /// The branch refs/remotes/origin/HEAD points to, without "origin/". nil when it isn't set or points elsewhere.
+    func defaultBranch(in folder: URL) async throws -> String? {
+        let output: GitOutput
+        do {
+            output = try await GitCommand.run(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], in: folder)
+        } catch is GitCommandError {
+            throw CatalogError.gitUnavailable
+        }
+        let prefix = "refs/remotes/origin/"
+        guard output.status == 0,
+              let reference = String(bytes: output.stdout, encoding: .utf8)?.trimmingCharacters(in: .newlines),
+              reference.hasPrefix(prefix), reference.count > prefix.count else { return nil }
+        return String(reference.dropFirst(prefix.count))
     }
 
     private func findMain(

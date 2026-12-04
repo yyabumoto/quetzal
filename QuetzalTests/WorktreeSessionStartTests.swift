@@ -250,7 +250,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         let worktree = GitWorktree(directory: folder, isPrunable: false)
         let identity = GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git"), device: 1, inode: 1)
-        let repository = RepositoryWorktrees(openedFolder: folder, identity: identity, entries: [worktree], mainLocation: .confirmed)
+        let repository = RepositoryWorktrees(openedFolder: folder, identity: identity, entries: [worktree],
+                                             mainLocation: .confirmed, newWorktree: .available(defaultBranch: "main"))
         return WorktreeSelection(worktree: worktree, repository: repository)
     }
 
@@ -258,7 +259,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         let folders = paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let identity = GitRepositoryIdentity(commonDirectory: folders[0].appendingPathComponent(".git"), device: 1, inode: 1)
         let entries = zip(paths, folders).map { GitWorktree(directory: $1, isPrunable: prunable.contains($0)) }
-        return RepositoryWorktrees(openedFolder: folders[0], identity: identity, entries: entries, mainLocation: .confirmed)
+        return RepositoryWorktrees(openedFolder: folders[0], identity: identity, entries: entries, mainLocation: .confirmed,
+                                   newWorktree: .available(defaultBranch: "main"))
     }
 
     private func target(_ path: String, in repository: RepositoryWorktrees) throws -> WorkTarget {

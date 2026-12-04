@@ -48,7 +48,8 @@ struct UIFixture: Equatable {
                                         device: 1, inode: 1),
         entries: [GitWorktree(directory: folder, isPrunable: false),
                   GitWorktree(directory: sidebarWorktree, isPrunable: false)],
-        mainLocation: .confirmed
+        mainLocation: .confirmed,
+        newWorktree: .available(defaultBranch: "main")
     )
 
     /// `@AppStorage` store for fixture windows, so screenshots show the same saved model and effort
