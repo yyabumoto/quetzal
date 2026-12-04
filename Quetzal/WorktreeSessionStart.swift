@@ -115,6 +115,8 @@ final class WorktreeSessionStart {
     private(set) var hasRepository = false
     private(set) var error: String?
     private(set) var step: Step?
+    /// The repository the CLI was last started in. Registers the session until it returns to setup.
+    private var launchedRepository: RepositoryID?
     /// The setup screen's composer. Cleared only when the first request has started.
     var draft = ""
 
@@ -179,10 +181,24 @@ final class WorktreeSessionStart {
         choose(next, sessionActive: sessionActive)
     }
 
+    /// The repository to register as having this window's session: the repository startup began in while starting,
+    /// the repository the session was started in while phase isn't .setup, otherwise nil. Never reads target.
+    func sessionRepository(_ phase: ChatSession.Phase) -> RepositoryID? {
+        if let attempt { return attempt.repository }
+        return phase == .setup ? nil : launchedRepository
+    }
+
     /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
-    /// when their repository is gone.
+    /// when their repository is gone. If startup began in a removed repository, cancels it. If session isn't in setup
+    /// and was started in a removed repository, closes it and returns the closing task; otherwise returns nil.
     @discardableResult
     func repositoriesChanged(_ repositories: RepositoryList, session: ChatSession) -> Task<Void, Never>? {
+        var closing: Task<Void, Never>?
+        if let attempt, repositories.entry(attempt.repository) == nil {
+            cancel()
+        } else if session.phase != .setup, let launchedRepository, repositories.entry(launchedRepository) == nil {
+            closing = session.closeImmediately()
+        }
         hasRepository = !repositories.entries.isEmpty
         if let target, repositories.entry(target.repositoryID) == nil {
             self.target = nil
@@ -191,7 +207,7 @@ final class WorktreeSessionStart {
         if let pendingTarget, repositories.entry(pendingTarget.repositoryID) == nil {
             self.pendingTarget = nil
         }
-        return nil
+        return closing
     }
 
     /// Starts a session with draft as its first message. Does nothing and returns nil unless canSend.
@@ -290,6 +306,7 @@ final class WorktreeSessionStart {
         }
 
         attempt?.launched = true
+        launchedRepository = attempt?.repository
         await session.start(worktree: directory, settings: launch.settings, executable: executable,
                             provider: launch.provider, title: title, notices: notices)
         guard isCurrent(id) else { return }

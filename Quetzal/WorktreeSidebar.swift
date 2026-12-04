@@ -17,6 +17,7 @@ struct WorktreeSidebar: View {
     let selectedItem: WorktreeListItem?
     let onSelect: (WorkTarget) -> Void
     let onOpen: (URL) -> Void
+    let onRemove: (RepositoryID) -> Void
 
     var body: some View {
         if repositories.entries.isEmpty {
@@ -76,6 +77,9 @@ struct WorktreeSidebar: View {
             .contentShape(Rectangle())
             .draggable(entry.id.rawValue.uuidString)
             .dropDestination(for: String.self) { items, _ in move(items, before: entry.id) }
+            .contextMenu {
+                Button("Remove from Sidebar") { onRemove(entry.id) }
+            }
     }
 
     @ViewBuilder

@@ -679,6 +679,110 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
     }
 
+    // MARK: - Removed repositories
+
+    /// Starts a session in the main worktree and waits until the first request is accepted.
+    private func startSession(_ setup: Setup) async throws {
+        setup.fakes.validate = HeldStep(returning: mainFolder)
+        setup.state.request(try target("/temporary/main", in: setup.repository), sessionActive: false)
+        let task = start(setup)
+        _ = await setup.fakes.client.waitForStart()
+        await setup.fakes.client.resumeStart(.success("thread"))
+        _ = await setup.fakes.client.waitForTurn()
+        await setup.fakes.client.resumeTurn(.success("turn"))
+        await task?.value
+    }
+
+    func testRemovingTheStartupRepositoryCancelsStartup() async throws {
+        for launching in [false, true] {
+            let setup = setup()
+            if !launching { setup.fakes.base = .held }
+            let state = setup.state
+            let task = try XCTUnwrap(start(setup))
+            if launching {
+                _ = await setup.fakes.client.waitForStart()
+            } else {
+                try await waitFor { setup.fakes.base.calls.count == 1 }
+                XCTAssertEqual(state.step, .naming)
+            }
+            XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+
+            XCTAssertNil(state.repositoriesChanged(repositoryList([RepositoryID()]), session: setup.session))
+            XCTAssertNil(state.step, "\(launching)")
+            XCTAssertNil(state.error, "\(launching)")
+            XCTAssertNil(state.target, "\(launching)")
+            XCTAssertEqual(setup.session.phase, .setup, "\(launching)")
+            XCTAssertNil(state.sessionRepository(setup.session.phase), "\(launching)")
+            if launching {
+                try await waitFor { await setup.fakes.client.isClosed }
+            } else {
+                setup.fakes.base.resume(.failure(CancellationError()))
+            }
+            await task.value
+            XCTAssertNil(state.error, "\(launching)")
+        }
+    }
+
+    func testRemovingTheSessionRepositoryClosesTheSession() async throws {
+        let setup = setup()
+        try await startSession(setup)
+        XCTAssertEqual(setup.session.phase, .running)
+        let other = RepositoryID()
+
+        XCTAssertNil(setup.state.repositoriesChanged(repositoryList([repositoryID]), session: setup.session))
+        XCTAssertEqual(setup.session.phase, .running)
+        let closing = try XCTUnwrap(setup.state.repositoriesChanged(repositoryList([other]), session: setup.session))
+        XCTAssertEqual(setup.session.phase, .setup)
+        XCTAssertNil(setup.state.target)
+        await closing.value
+        let closed = await setup.fakes.client.isClosed
+        XCTAssertTrue(closed)
+    }
+
+    func testRemovingTheSessionRepositoryAfterSwitchingKeepsTheNewTarget() async throws {
+        let setup = setup()
+        try await startSession(setup)
+        let other = RepositoryID()
+        let next = WorkTarget.newWorktree(repository(["/temporary/other"]), other)
+        setup.state.request(next, sessionActive: true)
+        setup.state.confirmSwitch(to: next)
+
+        let closing = setup.state.repositoriesChanged(repositoryList([other]), session: setup.session)
+        XCTAssertNotNil(closing)
+        await closing?.value
+        XCTAssertEqual(setup.state.target?.item, .newWorktree(other))
+        XCTAssertEqual(setup.session.phase, .setup)
+    }
+
+    func testSessionRepositoryFollowsStartupAndTheStartedSession() async throws {
+        XCTAssertNil(WorktreeSessionStart(namer: .fallbackOnly).sessionRepository(.setup))
+        let setup = setup()
+        let state = setup.state
+        XCTAssertNil(state.sessionRepository(setup.session.phase), "Selecting alone doesn't register a session.")
+
+        setup.fakes.base = .held
+        let token = state.beginOpening()
+        let task = start(setup)
+        state.finishOpening(token, target: .newWorktree(repository(["/temporary/other"]), RepositoryID()), sessionActive: false)
+        XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+        state.cancel()
+        try await waitFor { setup.fakes.base.calls.count == 1 }
+        setup.fakes.base.resume(.failure(CancellationError()))
+        await task?.value
+        XCTAssertNil(state.sessionRepository(setup.session.phase))
+
+        try await startSession(setup)
+        XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+        let other = RepositoryID()
+        let next = WorkTarget.newWorktree(repository(["/temporary/other"]), other)
+        state.request(next, sessionActive: true)
+        state.confirmSwitch(to: next)
+        XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+        XCTAssertEqual(state.sessionRepository(.disconnected), repositoryID)
+        await setup.session.close()
+        XCTAssertNil(state.sessionRepository(setup.session.phase))
+    }
+
     func testTargetForListItem() throws {
         let repository = repository(["/temporary/main", "/temporary/gone"], prunable: ["/temporary/gone"])
         let main = URL(fileURLWithPath: "/temporary/main", isDirectory: true)

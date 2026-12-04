@@ -4,21 +4,25 @@ struct ContentView: View {
     @Environment(RepositoryList.self) private var repositories
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
+    @State private var windowID = UUID()
+    /// The repository whose removal waits for confirmation.
+    @State private var removing: RepositoryID?
 
     init() {
         self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live))
     }
 
-    init(session: ChatSession, worktreeStart: WorktreeSessionStart) {
+    init(session: ChatSession, worktreeStart: WorktreeSessionStart, removing: RepositoryID? = nil) {
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
+        _removing = State(initialValue: removing)
     }
 
     var body: some View {
         NavigationSplitView {
             WorktreeSidebar(repositories: repositories, selectedItem: worktreeStart.selectedItem,
                             onSelect: { worktreeStart.request($0, sessionActive: session.phase != .setup) },
-                            onOpen: open)
+                            onOpen: open, onRemove: remove)
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
@@ -42,12 +46,23 @@ struct ContentView: View {
         } message: { target in
             Text(switchMessage(target))
         }
+        .alert(Text(removeTitle), isPresented: removeAlert, presenting: removing) { id in
+            Button("Remove", role: .destructive) { repositories.remove(id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("A session is running in this repository. Removing it ends the session, and the conversation can't be "
+                 + "restored. The folder isn't changed.")
+        }
+        .onChange(of: worktreeStart.sessionRepository(session.phase), initial: true) { _, id in
+            repositories.setSession(in: id, window: windowID)
+        }
         .onChange(of: repositories.version, initial: true) {
             worktreeStart.repositoriesChanged(repositories, session: session)
         }
         .task { repositories.loadSaved() }
         .onDisappear {
             worktreeStart.cancel()
+            repositories.setSession(in: nil, window: windowID)
             Task { await session.close() }
         }
     }
@@ -61,6 +76,26 @@ struct ContentView: View {
             guard let id = await opening.value, let target = repositories.target(for: .newWorktree(id)) else { return }
             worktreeStart.finishOpening(token, target: target, sessionActive: session.phase != .setup)
         }
+    }
+
+    /// Removes the repository from the list, asking first when a window has its session or startup in it.
+    private func remove(_ id: RepositoryID) {
+        if repositories.hasSession(in: id) {
+            removing = id
+        } else {
+            repositories.remove(id)
+        }
+    }
+
+    private var removeTitle: String {
+        "Remove “\(removing.flatMap { repositories.entry($0)?.title } ?? "")” from the sidebar?"
+    }
+
+    private var removeAlert: Binding<Bool> {
+        Binding(
+            get: { removing != nil },
+            set: { if !$0 { removing = nil } }
+        )
     }
 
     private func switchMessage(_ target: WorkTarget) -> String {
