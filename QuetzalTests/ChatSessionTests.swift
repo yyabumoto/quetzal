@@ -38,12 +38,15 @@ final class ChatSessionTests: XCTestCase {
         let session = ChatSession(namer: .fallbackOnly)
         await session.start(worktree: server.folder, settings: settings, executable: server.executable)
         XCTAssertEqual(session.phase, .ready)
-        await session.send(" \n")
+        let blank = await session.send(" \n")
+        XCTAssertFalse(blank)
         XCTAssertTrue(session.messages.isEmpty)
-        await session.send("1")
+        let accepted = await session.send("1")
+        XCTAssertTrue(accepted)
         XCTAssertEqual(session.phase, .ready)
         XCTAssertEqual(session.messages.map(\.text), ["1", "first part", "second!", "final only"])
-        await session.send("2")
+        let rejected = await session.send("2")
+        XCTAssertFalse(rejected)
         XCTAssertEqual(session.draft, "2")
         XCTAssertEqual(session.notice, "Invalid effort")
         XCTAssertTrue(session.canSend)
@@ -133,7 +136,7 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertTrue(session.canInterrupt)
         await session.send("spurious")
         await session.interrupt()
-        await send.value
+        _ = await send.value
         XCTAssertEqual(session.phase, .ready)
         XCTAssertNil(session.notice)
         XCTAssertTrue(session.approvals.isEmpty)
@@ -193,6 +196,68 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(errno, ESRCH)
         XCTAssertEqual(session.phase, .ready)
         XCTAssertEqual(session.worktree, next.folder)
+        await withinDeadline("Close session") { await session.close() }
+    }
+
+    func testClosingImmediatelyReturnsToSetupBeforeTheChildIsReaped() async throws {
+        let server = try MockServer("""
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        with open("pid.tmp", "w") as marker:
+            marker.write(str(os.getpid()))
+        os.rename("pid.tmp", "pid")
+        read()
+        time.sleep(60)
+        """)
+        defer { try? server.remove() }
+        let session = ChatSession(namer: .fallbackOnly)
+        let starting = Task { await session.start(worktree: server.folder, settings: settings, executable: server.executable) }
+        let pidFile = server.folder.appendingPathComponent("pid")
+        try await waitFor { FileManager.default.fileExists(atPath: pidFile.path) }
+        let pid = try XCTUnwrap(Int32(String(contentsOf: pidFile, encoding: .utf8)))
+        let closing = session.closeImmediately()
+        XCTAssertEqual(session.phase, .setup)
+        XCTAssertNil(session.notice)
+        XCTAssertNil(session.worktree)
+        XCTAssertTrue(session.messages.isEmpty)
+        await withinDeadline("Close session") { await closing.value }
+        await starting.value
+        XCTAssertEqual(kill(pid, 0), -1)
+        XCTAssertEqual(errno, ESRCH)
+        XCTAssertEqual(session.phase, .setup)
+    }
+
+    func testClosingWhileWaitingForTurnStartRejectsTheRequest() async throws {
+        let server = try MockServer("start()\nreq = turn(1)\ntime.sleep(60)")
+        defer { try? server.remove() }
+        let session = ChatSession(namer: .fallbackOnly)
+        await session.start(worktree: server.folder, settings: settings, executable: server.executable)
+        let sending = Task { await session.send("1") }
+        try await waitFor { session.phase == .sending }
+        let closing = session.closeImmediately()
+        XCTAssertEqual(session.phase, .setup)
+        XCTAssertTrue(session.messages.isEmpty)
+        XCTAssertEqual(session.draft, "")
+        let accepted = await sending.value
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(session.phase, .setup)
+        XCTAssertNil(session.notice)
+        await withinDeadline("Close session") { await closing.value }
+    }
+
+    func testRequestAcceptedJustBeforeDisconnectCountsAsStarted() async throws {
+        let server = try MockServer(#"""
+        start()
+        req = turn(1)
+        response(req,{"turn":{"id":"1"}})
+        print("bad json", flush=True)
+        """#)
+        defer { try? server.remove() }
+        let session = ChatSession(namer: .fallbackOnly)
+        await session.start(worktree: server.folder, settings: settings, executable: server.executable)
+        let accepted = await session.send("1")
+        XCTAssertTrue(accepted)
+        try await waitFor { session.phase == .disconnected }
+        XCTAssertEqual(session.messages.map(\.text), ["1"])
         await withinDeadline("Close session") { await session.close() }
     }
 
@@ -343,9 +408,10 @@ final class ChatSessionTests: XCTestCase {
                 try Data("{}".utf8).write(to: server.folder.appendingPathComponent(".mcp.json"))
             }
             let session = ChatSession(namer: .fallbackOnly)
-            await session.start(worktree: server.folder, settings: settings, executable: server.executable, provider: .claudeCode)
+            await session.start(worktree: server.folder, settings: settings, executable: server.executable, provider: .claudeCode,
+                                notices: ["First notice.", "Second notice."])
             XCTAssertEqual(session.phase, .ready)
-            XCTAssertEqual(session.messages.map(\.text), expected)
+            XCTAssertEqual(session.messages.map(\.text), ["First notice.", "Second notice."] + expected)
             XCTAssertTrue(session.messages.allSatisfy { $0.author == .status })
             await withinDeadline("Close session") { await session.close() }
         }
@@ -454,6 +520,23 @@ extension ChatSessionTests {
         XCTAssertNil(session.title)
     }
 
+    func testGivenTitleSkipsNaming() async throws {
+        let server = try MockServer("start()\nreq = turn(1)\nresponse(req,{\"turn\":{\"id\":\"1\"}})\ncompleted(1)\ntime.sleep(60)")
+        defer { try? server.remove() }
+        let probe = NamingProbe()
+        let session = ChatSession(namer: probe.namer)
+        await session.start(worktree: server.folder, settings: settings, executable: server.executable, title: "Given name")
+        XCTAssertEqual(session.title, "Given name")
+        let accepted = await session.send("1")
+        XCTAssertTrue(accepted)
+        try await waitFor { session.phase == .ready }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(probe.messages.isEmpty)
+        XCTAssertEqual(session.title, "Given name")
+        await withinDeadline("Close session") { await session.close() }
+        XCTAssertNil(session.title)
+    }
+
     func testFailedNamingUsesFirstLine() async throws {
         let server = try MockServer("start()\nreq = turn(1)\nresponse(req,{\"turn\":{\"id\":\"1\"}})\ncompleted(1)\ntime.sleep(60)")
         defer { try? server.remove() }
@@ -485,7 +568,8 @@ extension ChatSessionTests {
         let probe = NamingProbe()
         let session = ChatSession(namer: probe.namer)
         await session.start(worktree: server.folder, settings: settings, executable: server.executable)
-        await session.send("first")
+        let rejected = await session.send("first")
+        XCTAssertFalse(rejected)
         XCTAssertEqual(session.draft, "first")
         XCTAssertEqual(session.notice, "Busy")
         XCTAssertEqual(probe.messages, ["first"])
@@ -519,7 +603,7 @@ extension ChatSessionTests {
         await session.start(worktree: server.folder, settings: settings, executable: server.executable)
         let sending = Task { await session.send("first") }
         try await waitFor { session.title == "first" }
-        await sending.value
+        _ = await sending.value
         XCTAssertEqual(session.draft, "first")
         XCTAssertNil(session.title)
         await session.send("second")
