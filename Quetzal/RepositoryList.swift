@@ -17,6 +17,63 @@ nonisolated struct SavedRepository: Codable, Equatable, Sendable {
     var isExpanded: Bool
 }
 
+/// A window's selection as saved in scene storage. repository == nil means nothing was selected.
+nonisolated struct SavedSelection: Codable, Equatable, Sendable {
+    let repository: RepositoryID?
+    /// GitWorktree.directory.path of the selected worktree. nil selects New Worktree.
+    /// Compared as a string with GitWorktree.directory.path, never turned back into a URL.
+    let worktree: String?
+
+    static let nothing = SavedSelection(repository: nil, worktree: nil)
+
+    init(repository: RepositoryID?, worktree: String?) {
+        self.repository = repository
+        self.worktree = worktree
+    }
+
+    init(_ target: WorkTarget?) {
+        switch target {
+        case nil: self.init(repository: nil, worktree: nil)
+        case .existing(let selection, let id): self.init(repository: id, worktree: selection.worktree.directory.path)
+        case .newWorktree(_, let id): self.init(repository: id, worktree: nil)
+        }
+    }
+
+    /// The value written to scene storage.
+    var json: String {
+        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+}
+
+extension SavedSelection {
+    /// The selection a window restores from its scene storage value. "" means the window saved nothing yet,
+    /// so it takes the selection last saved by any window, once per launch. nil when there is nothing to restore
+    /// or the value can't be read.
+    @MainActor init?(sceneValue: String, repositories: RepositoryList) {
+        if sceneValue.isEmpty {
+            guard let last = repositories.takeLastSelection() else { return nil }
+            self = last
+        } else {
+            guard let saved = try? JSONDecoder().decode(SavedSelection.self, from: Data(sceneValue.utf8)) else { return nil }
+            self = saved
+        }
+    }
+}
+
+/// One choice of a target in a window. id differs for every choice, so choosing the same target again
+/// after another window saved LastSelection writes it again.
+nonisolated struct SelectionChoice: Equatable, Sendable {
+    let selection: SavedSelection
+    let id: UUID
+}
+
+enum SelectionRestoration {
+    /// The repository is still loading. Try again when it changes.
+    case wait
+    case select(WorkTarget)
+    case nothing
+}
+
 @MainActor @Observable
 final class RepositoryEntry: Identifiable {
     enum Contents {
@@ -50,6 +107,7 @@ final class RepositoryEntry: Identifiable {
 @MainActor @Observable
 final class RepositoryList {
     static let storageKey = "Repositories"
+    static let lastSelectionKey = "LastSelection"
 
     private(set) var entries: [RepositoryEntry] = []
     /// Increases whenever entries, their order, or any entry's contents change. Windows watch it to re-evaluate
@@ -60,6 +118,7 @@ final class RepositoryList {
     @ObservationIgnored private let list: @Sendable (URL) async throws -> RepositoryWorktrees
     @ObservationIgnored private var loadedSaved = false
     @ObservationIgnored private var sessions: [UUID: RepositoryID] = [:]
+    @ObservationIgnored private var lastSelection: SavedSelection?
 
     init(store: UserDefaults = .standard,
          list: @escaping @Sendable (URL) async throws -> RepositoryWorktrees = { try await GitWorktreeCatalog().list(in: $0) }) {
@@ -71,6 +130,9 @@ final class RepositoryList {
             entries = saved.filter { $0.path.hasPrefix("/") }.map {
                 RepositoryEntry(id: $0.id, folder: URL(fileURLWithPath: $0.path, isDirectory: true), isExpanded: $0.isExpanded)
             }
+        }
+        if let data = store.data(forKey: Self.lastSelectionKey) {
+            lastSelection = try? JSONDecoder().decode(SavedSelection.self, from: data)
         }
     }
 
@@ -156,6 +218,35 @@ final class RepositoryList {
     func target(for item: WorktreeListItem) -> WorkTarget? {
         guard let entry = entry(item.repository), case .loaded(let repository) = entry.contents else { return nil }
         return repository.target(for: item, in: entry.id)
+    }
+
+    func restoration(of saved: SavedSelection) -> SelectionRestoration {
+        guard let id = saved.repository, let entry = entry(id) else { return .nothing }
+        switch entry.contents {
+        case .loading:
+            return .wait
+        case .failed:
+            return .nothing
+        case .loaded(let repository):
+            guard let path = saved.worktree else { return .select(.newWorktree(repository, id)) }
+            guard let worktree = repository.entries.first(where: { $0.directory.path == path && !$0.isPrunable }) else {
+                return .nothing
+            }
+            return .select(.existing(WorktreeSelection(worktree: worktree, repository: repository), id))
+        }
+    }
+
+    /// Writes the selection a window last saved. Doesn't change what takeLastSelection returns.
+    func saveLastSelection(_ selection: SavedSelection) {
+        guard let data = try? JSONEncoder().encode(selection) else { return }
+        store.set(data, forKey: Self.lastSelectionKey)
+    }
+
+    /// The LastSelection read from the store when this list was created. Returns it on the first call only,
+    /// nil afterwards and when nothing was stored.
+    func takeLastSelection() -> SavedSelection? {
+        defer { lastSelection = nil }
+        return lastSelection
     }
 
     /// Window registry of where a session runs. repository nil clears the window's registration.

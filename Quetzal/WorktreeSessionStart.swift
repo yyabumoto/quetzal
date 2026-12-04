@@ -100,6 +100,12 @@ final class WorktreeSessionStart {
         }
     }
 
+    private enum Restoration: Equatable {
+        case notBegun
+        case waiting(SavedSelection)
+        case ended
+    }
+
     private struct Attempt {
         let id = UUID()
         let session: ChatSession
@@ -117,6 +123,11 @@ final class WorktreeSessionStart {
     private(set) var step: Step?
     /// The repository the CLI was last started in. Registers the session until it returns to setup.
     private var launchedRepository: RepositoryID?
+    private var restoration = Restoration.notBegun
+    /// The last target this window chose, for LastSelection. Changes, with a new id, only when target becomes
+    /// non-nil through request, confirmSwitch, finishOpening, a restoration that selects, or a started worktree.
+    /// Clearing the target, a restoration that selects nothing, and pendingTarget never change it.
+    private(set) var lastChoice: SelectionChoice?
     /// The setup screen's composer. Cleared only when the first request has started.
     var draft = ""
 
@@ -150,7 +161,26 @@ final class WorktreeSessionStart {
     func request(_ next: WorkTarget, sessionActive: Bool) {
         guard !isStarting else { return }
         opening = nil
+        restoration = .ended
         choose(next, sessionActive: sessionActive)
+    }
+
+    /// What the window should write to scene storage. nil while a restoration is waiting or hasn't begun,
+    /// so a window never overwrites its saved selection before restoring it.
+    var selectionToSave: SavedSelection? {
+        restoration == .ended ? SavedSelection(target) : nil
+    }
+
+    /// Starts restoring saved, once per window. nil ends restoration right away with nothing selected.
+    /// The selection is applied by repositoriesChanged when restoration(of:) gives .select or .nothing.
+    func beginRestoring(_ saved: SavedSelection?, in repositories: RepositoryList) {
+        guard restoration == .notBegun else { return }
+        guard let saved, saved != .nothing else {
+            restoration = .ended
+            return
+        }
+        restoration = .waiting(saved)
+        continueRestoring(repositories)
     }
 
     // アラートのボタンの処理と isPresented の setter（cancelSwitch）はどちらが先に
@@ -169,6 +199,7 @@ final class WorktreeSessionStart {
     func beginOpening() -> UUID {
         let token = UUID()
         opening = token
+        restoration = .ended
         return token
     }
 
@@ -177,6 +208,7 @@ final class WorktreeSessionStart {
     func finishOpening(_ token: UUID, target next: WorkTarget, sessionActive: Bool) {
         guard opening == token else { return }
         opening = nil
+        restoration = .ended
         guard !isStarting else { return }
         choose(next, sessionActive: sessionActive)
     }
@@ -191,6 +223,7 @@ final class WorktreeSessionStart {
     /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
     /// when their repository is gone. If startup began in a removed repository, cancels it. If session isn't in setup
     /// and was started in a removed repository, closes it and returns the closing task; otherwise returns nil.
+    /// Then re-evaluates a waiting restoration.
     @discardableResult
     func repositoriesChanged(_ repositories: RepositoryList, session: ChatSession) -> Task<Void, Never>? {
         var closing: Task<Void, Never>?
@@ -207,7 +240,22 @@ final class WorktreeSessionStart {
         if let pendingTarget, repositories.entry(pendingTarget.repositoryID) == nil {
             self.pendingTarget = nil
         }
+        continueRestoring(repositories)
         return closing
+    }
+
+    private func continueRestoring(_ repositories: RepositoryList) {
+        guard case .waiting(let saved) = restoration else { return }
+        switch repositories.restoration(of: saved) {
+        case .wait:
+            return
+        case .select(let next):
+            restoration = .ended
+            guard !isStarting else { return }
+            select(next)
+        case .nothing:
+            restoration = .ended
+        }
     }
 
     /// Starts a session with draft as its first message. Does nothing and returns nil unless canSend.
@@ -319,6 +367,7 @@ final class WorktreeSessionStart {
                 if let created {
                     onWorktreeCreated(target.repositoryID, created.selection.repository)
                     self.target = .existing(created.selection, target.repositoryID)
+                    record(self.target)
                 }
                 return
             }
@@ -347,7 +396,10 @@ final class WorktreeSessionStart {
     }
 
     private func choose(_ next: WorkTarget, sessionActive: Bool) {
-        if let target, target.isSame(as: next) { return }
+        if let target, target.isSame(as: next) {
+            record(next)
+            return
+        }
         if sessionActive {
             pendingTarget = next
         } else {
@@ -356,9 +408,15 @@ final class WorktreeSessionStart {
     }
 
     private func select(_ next: WorkTarget) {
+        record(next)
         if let target, target.isSame(as: next) { return }
         target = next
         error = nil
+    }
+
+    private func record(_ choice: WorkTarget?) {
+        guard let choice else { return }
+        lastChoice = SelectionChoice(selection: SavedSelection(choice), id: UUID())
     }
 
     private func isCurrent(_ id: UUID) -> Bool {

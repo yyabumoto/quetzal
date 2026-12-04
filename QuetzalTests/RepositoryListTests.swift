@@ -471,6 +471,84 @@ final class RepositoryListTests: XCTestCase {
         XCTAssertTrue(list.hasSession(in: other))
     }
 
+    // MARK: - Restoring selections
+
+    func testRestorationOfASavedSelection() async throws {
+        let list = makeList()
+        let missing = URL(fileURLWithPath: "/Users/example/Developer/quetzal", isDirectory: true)
+        let linked = "/Users/example/Developer/quetzal-sidebar"
+        let loading = list.open(missing)
+        try await waitForCalls(1)
+        let id = try XCTUnwrap(list.entries.first?.id)
+        guard case .wait = list.restoration(of: SavedSelection(repository: id, worktree: linked)) else {
+            return XCTFail("A loading repository must wait.")
+        }
+        // The folders don't exist, so URL(fileURLWithPath:) without isDirectory wouldn't match these paths.
+        let worktree = GitWorktree(directory: URL(fileURLWithPath: linked, isDirectory: true), isPrunable: false)
+        let gone = GitWorktree(directory: URL(fileURLWithPath: "/Users/example/Developer/gone", isDirectory: true), isPrunable: true)
+        catalog.resume(0, .success(RepositoryWorktrees(
+            openedFolder: missing, identity: repository(missing).identity,
+            entries: [GitWorktree(directory: missing, isPrunable: false), worktree, gone],
+            mainLocation: .confirmed, newWorktree: .available(defaultBranch: "main"))))
+        _ = await loading.value
+
+        let saved = SavedSelection(.existing(WorktreeSelection(worktree: worktree, repository: repository(missing)), id))
+        XCTAssertEqual(saved, SavedSelection(repository: id, worktree: linked))
+        guard case .select(let target) = list.restoration(of: saved) else { return XCTFail("The worktree must be selected.") }
+        XCTAssertEqual(target.item, .worktree(id, worktree.directory))
+        guard case .select(let newWorktree) = list.restoration(of: SavedSelection(repository: id, worktree: nil)) else {
+            return XCTFail("New Worktree must be selected.")
+        }
+        XCTAssertEqual(newWorktree.item, .newWorktree(id))
+        for nothing in [SavedSelection(repository: id, worktree: "/Users/example/Developer/other"),
+                        SavedSelection(repository: id, worktree: gone.directory.path),
+                        SavedSelection(repository: RepositoryID(), worktree: nil), .nothing] {
+            guard case .nothing = list.restoration(of: nothing) else { return XCTFail("\(nothing) must select nothing.") }
+        }
+
+        let failing = list.open(second)
+        try await waitForCalls(2)
+        catalog.resume(1, .failure(CocoaError(.fileNoSuchFile)))
+        _ = await failing.value
+        guard case .nothing = list.restoration(of: SavedSelection(repository: list.entries[1].id, worktree: nil)) else {
+            return XCTFail("A repository that can't be read must select nothing.")
+        }
+    }
+
+    func testSavedSelectionFromTargetsAndSceneValues() throws {
+        XCTAssertEqual(SavedSelection(nil), .nothing)
+        let id = RepositoryID()
+        let repository = repository(first)
+        XCTAssertEqual(SavedSelection(.newWorktree(repository, id)), SavedSelection(repository: id, worktree: nil))
+        XCTAssertEqual(SavedSelection(.existing(WorktreeSelection(worktree: repository.entries[0], repository: repository), id)),
+                       SavedSelection(repository: id, worktree: first.path))
+
+        let last = SavedSelection(repository: id, worktree: first.path)
+        store.set(try JSONEncoder().encode(last), forKey: RepositoryList.lastSelectionKey)
+        let list = makeList()
+        let scene = SavedSelection(repository: RepositoryID(), worktree: nil)
+        XCTAssertEqual(SavedSelection(sceneValue: scene.json, repositories: list), scene)
+        XCTAssertEqual(SavedSelection(sceneValue: SavedSelection.nothing.json, repositories: list), .nothing)
+        XCTAssertNil(SavedSelection(sceneValue: "{broken", repositories: list))
+        XCTAssertEqual(SavedSelection(sceneValue: "", repositories: list), last)
+        XCTAssertNil(SavedSelection(sceneValue: "", repositories: list), "Only the first unsaved window takes it.")
+    }
+
+    func testTakeLastSelectionReturnsTheValueReadAtCreationOnce() throws {
+        XCTAssertNil(makeList().takeLastSelection())
+        let last = SavedSelection(repository: RepositoryID(), worktree: nil)
+        let list = makeList()
+        list.saveLastSelection(last)
+        XCTAssertNil(list.takeLastSelection(), "Saving doesn't change what this launch restores.")
+
+        let relaunched = makeList()
+        let newer = SavedSelection(repository: RepositoryID(), worktree: first.path)
+        relaunched.saveLastSelection(newer)
+        XCTAssertEqual(relaunched.takeLastSelection(), last)
+        XCTAssertNil(relaunched.takeLastSelection())
+        XCTAssertEqual(makeList().takeLastSelection(), newer)
+    }
+
     private func waitForCondition(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {

@@ -4,6 +4,7 @@ struct ContentView: View {
     @Environment(RepositoryList.self) private var repositories
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
+    @SceneStorage("Sidebar.selection") private var savedSelection = ""
     @State private var windowID = UUID()
     /// The repository whose removal waits for confirmation.
     @State private var removing: RepositoryID?
@@ -59,7 +60,19 @@ struct ContentView: View {
         .onChange(of: repositories.version, initial: true) {
             worktreeStart.repositoriesChanged(repositories, session: session)
         }
-        .task { repositories.loadSaved() }
+        .onChange(of: worktreeStart.selectionToSave) { _, selection in
+            guard let selection else { return }
+            savedSelection = selection.json
+        }
+        .onChange(of: worktreeStart.lastChoice) { _, choice in
+            guard let choice else { return }
+            repositories.saveLastSelection(choice.selection)
+        }
+        .task {
+            repositories.loadSaved()
+            worktreeStart.beginRestoring(SavedSelection(sceneValue: savedSelection, repositories: repositories),
+                                         in: repositories)
+        }
         .onDisappear {
             worktreeStart.cancel()
             repositories.setSession(in: nil, window: windowID)

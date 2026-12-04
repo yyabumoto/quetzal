@@ -140,6 +140,7 @@ struct UIFixture: Equatable {
     func makeRepositories() -> RepositoryList {
         let repository = scenario == .newWorktreeUnavailable ? Self.repositoryWithoutOrigin : Self.repository
         Self.defaults.removeObject(forKey: RepositoryList.storageKey)
+        Self.defaults.removeObject(forKey: RepositoryList.lastSelectionKey)
         return RepositoryList(store: Self.defaults) { _ in repository }
     }
 
