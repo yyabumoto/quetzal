@@ -32,19 +32,19 @@ nonisolated struct GitWorktree: Identifiable, Sendable {
 
 nonisolated struct GitWorktreeCatalog: Sendable {
     func list(in folder: URL) async throws -> RepositoryWorktrees {
-        try await runInBackground { try listWorktrees(in: folder) }
+        try await runInBackground { try await listWorktrees(in: folder) }
     }
 
     func validate(_ worktree: GitWorktree, in repository: RepositoryWorktrees) async throws -> URL {
         try await runInBackground {
             let directory = worktree.resolvedDirectory
             guard !worktree.isPrunable, canonical(worktree.directory) == directory,
-                  (try? gitPath(["--show-toplevel"], in: directory)) == directory else {
+                  (try? await gitPath(["--show-toplevel"], in: directory)) == directory else {
                 throw CatalogError.worktreeUnavailable
             }
             let current: RepositoryWorktrees
             do {
-                current = try listWorktrees(in: directory)
+                current = try await listWorktrees(in: directory)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -59,9 +59,9 @@ nonisolated struct GitWorktreeCatalog: Sendable {
     }
 
     private func runInBackground<Value: Sendable>(
-        _ operation: @escaping @Sendable () throws -> Value
+        _ operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
-        let worker = Task.detached(priority: .userInitiated, operation: operation)
+        let worker = Task.detached(priority: .userInitiated) { try await operation() }
         return try await withTaskCancellationHandler {
             let value = try await worker.value
             try Task.checkCancellation()
@@ -71,21 +71,21 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         }
     }
 
-    private func listWorktrees(in folder: URL) throws -> RepositoryWorktrees {
-        let identity = try repositoryIdentity(in: folder)
-        let records = try Self.parse(try git(["worktree", "list", "--porcelain", "-z"], in: folder))
+    private func listWorktrees(in folder: URL) async throws -> RepositoryWorktrees {
+        let identity = try await repositoryIdentity(in: folder)
+        let records = try Self.parse(try await git(["worktree", "list", "--porcelain", "-z"], in: folder))
         let first = records[0]
         var entries = records.dropFirst().map(\.worktree)
         var location = MainWorktreeLocation.bare
 
         if !first.isBare {
             let main: GitWorktree?
-            (main, location) = findMain(first.worktree, in: folder, identity: identity)
+            (main, location) = await findMain(first.worktree, in: folder, identity: identity)
             if let main { entries.insert(main, at: 0) }
         }
 
         try Task.checkCancellation()
-        guard (try? repositoryIdentity(in: folder)) == identity else {
+        guard (try? await repositoryIdentity(in: folder)) == identity else {
             throw CatalogError.repositoryChanged
         }
         return RepositoryWorktrees(openedFolder: folder, identity: identity, entries: entries, mainLocation: location)
@@ -93,23 +93,23 @@ nonisolated struct GitWorktreeCatalog: Sendable {
 
     private func findMain(
         _ candidate: GitWorktree, in folder: URL, identity: GitRepositoryIdentity
-    ) -> (GitWorktree?, MainWorktreeLocation) {
-        if (try? gitPath(["--git-dir"], in: folder)) == identity.commonDirectory,
-           let root = try? gitPath(["--show-toplevel"], in: folder) {
+    ) async -> (GitWorktree?, MainWorktreeLocation) {
+        if (try? await gitPath(["--git-dir"], in: folder)) == identity.commonDirectory,
+           let root = try? await gitPath(["--show-toplevel"], in: folder) {
             return (GitWorktree(directory: root, isPrunable: false), .confirmed)
         }
-        if let configured = try? configuredMain(in: folder, identity: identity),
-           isMain(configured, identity: identity) {
+        if let configured = try? await configuredMain(in: folder, identity: identity),
+           await isMain(configured, identity: identity) {
             return (GitWorktree(directory: configured, isPrunable: false), .confirmed)
         }
-        if !candidate.isPrunable, isMain(candidate.resolvedDirectory, identity: identity) {
+        if !candidate.isPrunable, await isMain(candidate.resolvedDirectory, identity: identity) {
             return (candidate, .gitCandidate)
         }
         return (nil, .unavailable)
     }
 
-    private func configuredMain(in folder: URL, identity: GitRepositoryIdentity) throws -> URL? {
-        let data = try git([
+    private func configuredMain(in folder: URL, identity: GitRepositoryIdentity) async throws -> URL? {
+        let data = try await git([
             "--git-dir=\(identity.commonDirectory.path)", "config", "--includes", "--null", "--show-scope",
             "--get", "core.worktree"
         ], in: folder)
@@ -121,14 +121,14 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         return canonical(URL(fileURLWithPath: path, isDirectory: true, relativeTo: identity.commonDirectory))
     }
 
-    private func isMain(_ directory: URL, identity: GitRepositoryIdentity) -> Bool {
-        (try? gitPath(["--show-toplevel"], in: directory)) == directory
-            && (try? gitPath(["--git-dir"], in: directory)) == identity.commonDirectory
-            && (try? repositoryIdentity(in: directory)) == identity
+    private func isMain(_ directory: URL, identity: GitRepositoryIdentity) async -> Bool {
+        guard (try? await gitPath(["--show-toplevel"], in: directory)) == directory,
+              (try? await gitPath(["--git-dir"], in: directory)) == identity.commonDirectory else { return false }
+        return (try? await repositoryIdentity(in: directory)) == identity
     }
 
-    private func repositoryIdentity(in folder: URL) throws -> GitRepositoryIdentity {
-        let directory = try gitPath(["--git-common-dir"], in: folder)
+    private func repositoryIdentity(in folder: URL) async throws -> GitRepositoryIdentity {
+        let directory = try await gitPath(["--git-common-dir"], in: folder)
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
         guard let device = attributes[.systemNumber] as? NSNumber,
               let inode = attributes[.systemFileNumber] as? NSNumber else {
@@ -137,8 +137,8 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         return GitRepositoryIdentity(commonDirectory: directory, device: device.uint64Value, inode: inode.uint64Value)
     }
 
-    private func gitPath(_ arguments: [String], in folder: URL) throws -> URL {
-        let data = try git(["rev-parse", "--path-format=absolute"] + arguments, in: folder)
+    private func gitPath(_ arguments: [String], in folder: URL) async throws -> URL {
+        let data = try await git(["rev-parse", "--path-format=absolute"] + arguments, in: folder)
         guard data.last == 10, let path = String(bytes: data.dropLast(), encoding: .utf8), path.hasPrefix("/") else {
             throw CatalogError.unexpectedOutput
         }
@@ -149,34 +149,15 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         url.resolvingSymlinksInPath().standardizedFileURL
     }
 
-    private func git(_ arguments: [String], in folder: URL) throws -> Data {
-        try Task.checkCancellation()
-        let manager = FileManager.default
-        let temporary = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? manager.removeItem(at: temporary) }
-
-        let outputURL = temporary.appendingPathComponent("stdout")
-        try Data().write(to: outputURL)
-        let output = try FileHandle(forWritingTo: outputURL)
-        defer { try? output.close() }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", folder.path] + arguments
-        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+    private func git(_ arguments: [String], in folder: URL) async throws -> Data {
+        let output: GitOutput
         do {
-            try process.run()
-        } catch {
+            output = try await GitCommand.run(arguments, in: folder)
+        } catch is GitCommandError {
             throw CatalogError.gitUnavailable
         }
-        process.waitUntilExit()
-        try Task.checkCancellation()
-        guard process.terminationStatus == 0 else { throw CatalogError.gitFailed }
-        return try Data(contentsOf: outputURL)
+        guard output.status == 0 else { throw CatalogError.gitFailed }
+        return output.stdout
     }
 
     struct Record {
