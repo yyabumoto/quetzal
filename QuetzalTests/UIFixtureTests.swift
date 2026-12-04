@@ -81,6 +81,39 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.session.phase, .setup)
     }
 
+    func testNewWorktree() async {
+        let models = await prepared(.newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testNewWorktreeUnavailable() async {
+        let models = await prepared(.newWorktreeUnavailable)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertFalse(models.worktreeStart.canSend)
+        XCTAssertEqual(models.worktreeStart.unavailableReason, NewWorktreeSupport.noOrigin.unavailableReason)
+    }
+
+    func testStarting() async {
+        let models = await prepared(.starting)
+        XCTAssertEqual(models.worktreeStart.step, .creating(branch: "feat/copy-agent-message"))
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        models.worktreeStart.cancel()
+        XCTAssertFalse(models.worktreeStart.isStarting)
+    }
+
+    func testStartupFailed() async {
+        let models = await prepared(.startupFailed)
+        XCTAssertFalse(models.worktreeStart.isStarting)
+        XCTAssertEqual(models.worktreeStart.error, "Couldn't create the worktree: fatal: invalid reference: origin/main")
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
     func testSessionInProgress() async {
         let models = await prepared(.sessionInProgress)
         let session = models.session

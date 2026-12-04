@@ -7,6 +7,7 @@ final class ScreenshotTests: XCTestCase {
         let holds: () -> Bool
         static func exists(_ element: XCUIElement) -> Self { Self { element.exists } }
         static func enabled(_ element: XCUIElement) -> Self { Self { element.exists && element.isEnabled } }
+        static func disabled(_ element: XCUIElement) -> Self { Self { element.exists && !element.isEnabled } }
         static func absent(_ element: XCUIElement) -> Self { Self { !element.exists } }
     }
 
@@ -17,6 +18,14 @@ final class ScreenshotTests: XCTestCase {
     func testNoRepositoryDark() { captureNoRepository("dark") }
     func testWorktreeSelectedLight() { captureWorktreeSelected("light") }
     func testWorktreeSelectedDark() { captureWorktreeSelected("dark") }
+    func testNewWorktreeLight() { captureNewWorktree("light") }
+    func testNewWorktreeDark() { captureNewWorktree("dark") }
+    func testNewWorktreeUnavailableLight() { captureNewWorktreeUnavailable("light") }
+    func testNewWorktreeUnavailableDark() { captureNewWorktreeUnavailable("dark") }
+    func testStartingLight() { captureStarting("light") }
+    func testStartingDark() { captureStarting("dark") }
+    func testStartupFailedLight() { captureStartupFailed("light") }
+    func testStartupFailedDark() { captureStartupFailed("dark") }
     func testSessionInProgressLight() { captureSessionInProgress("light") }
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
@@ -28,13 +37,44 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
-            [.exists(app.buttons["Open Repository…"]), .exists(app.staticTexts["Select a worktree in the sidebar."])]
+            [.exists(app.buttons["Open Repository…"]),
+             .exists(app.staticTexts["Open a repository in the sidebar to start a session."]),
+             .disabled(app.buttons["Send"])]
         }
     }
 
     private func captureWorktreeSelected(_ appearance: String) {
         capture("worktree-selected", appearance) { app in
-            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Start Session"])]
+            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"])]
+        }
+    }
+
+    private func captureNewWorktree(_ appearance: String) {
+        capture("new-worktree", appearance) { app in
+            [.exists(app.staticTexts[
+                "Sending the first message creates a branch and worktree from origin/main, named from the message."]),
+             .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureNewWorktreeUnavailable(_ appearance: String) {
+        capture("new-worktree-unavailable", appearance) { app in
+            [.exists(app.staticTexts[
+                "This repository has no origin remote, so Quetzal can't create a worktree. Select an existing worktree."]),
+             .disabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureStarting(_ appearance: String) {
+        capture("starting", appearance) { app in
+            [.exists(app.staticTexts["Creating feat/copy-agent-message…"]), .enabled(app.buttons["Cancel"])]
+        }
+    }
+
+    private func captureStartupFailed(_ appearance: String) {
+        capture("startup-failed", appearance) { app in
+            [.exists(app.staticTexts["Couldn't create the worktree: fatal: invalid reference: origin/main"]),
+             .enabled(app.buttons["Send"])]
         }
     }
 
