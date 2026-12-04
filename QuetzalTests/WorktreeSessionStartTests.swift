@@ -974,6 +974,45 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(relaunched.takeLastSelection(), SavedSelection(repository: repositoryID, worktree: "/temporary/main"))
     }
 
+    func testReadingTheRepositoryAgainUpdatesTheSelectedTarget() async throws {
+        let held = HeldLists()
+        let list = try await loadingList(held, [repositoryID])
+        try await finish(held, list, repositoryID, .success(repository(["/temporary/main"], support: .noOrigin)))
+        let state = WorktreeSessionStart(namer: .fallbackOnly)
+        let session = ChatSession(namer: .fallbackOnly)
+        state.repositoriesChanged(list, session: session)
+        state.request(try XCTUnwrap(list.target(for: .newWorktree(repositoryID))), sessionActive: false)
+        state.draft = "Message"
+        XCTAssertEqual(state.unavailableReason, NewWorktreeSupport.noOrigin.unavailableReason)
+
+        let folder = try XCTUnwrap(list.entry(repositoryID)?.folder)
+        let reopened = list.open(folder)
+        try await waitFor { held.waiting[folder] != nil }
+        held.finish(folder, .success(repository(["/temporary/main"])))
+        _ = await reopened.value
+        state.repositoriesChanged(list, session: session)
+        XCTAssertNil(state.unavailableReason)
+        XCTAssertTrue(state.canSend)
+        XCTAssertEqual(state.target?.repository.newWorktree, .available(defaultBranch: "main"))
+    }
+
+    func testReadingTheRepositoryAgainKeepsTheTargetWhileStarting() async throws {
+        let setup = setup()
+        setup.fakes.base = .held
+        let held = HeldLists()
+        let list = try await loadingList(held, [repositoryID])
+        try await finish(held, list, repositoryID, .success(repository(["/temporary/main"], support: .noOrigin)))
+        let task = start(setup)
+        XCTAssertTrue(setup.state.isStarting)
+        setup.state.repositoriesChanged(list, session: setup.session)
+        XCTAssertEqual(setup.state.target?.repository.newWorktree, .available(defaultBranch: "main"))
+
+        setup.state.cancel()
+        try await waitFor { setup.fakes.base.calls.count == 1 }
+        setup.fakes.base.resume(.failure(CancellationError()))
+        await task?.value
+    }
+
     func testTargetForListItem() throws {
         let repository = repository(["/temporary/main", "/temporary/gone"], prunable: ["/temporary/gone"])
         let main = URL(fileURLWithPath: "/temporary/main", isDirectory: true)

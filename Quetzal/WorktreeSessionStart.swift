@@ -221,7 +221,8 @@ final class WorktreeSessionStart {
     }
 
     /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
-    /// when their repository is gone. If startup began in a removed repository, cancels it. If session isn't in setup
+    /// when their repository is gone, and otherwise rebuilds them from their repository's current list unless starting.
+    /// If startup began in a removed repository, cancels it. If session isn't in setup
     /// and was started in a removed repository, closes it and returns the closing task; otherwise returns nil.
     /// Then re-evaluates a waiting restoration.
     @discardableResult
@@ -239,6 +240,13 @@ final class WorktreeSessionStart {
         }
         if let pendingTarget, repositories.entry(pendingTarget.repositoryID) == nil {
             self.pendingTarget = nil
+        }
+        // A repository read again, by reopening it or after another window created a worktree, can change what
+        // New Worktree supports and which worktrees exist, so targets follow its current list. Startup keeps the
+        // target it began with.
+        if !isStarting {
+            if let target, let current = repositories.target(for: target.item) { self.target = current }
+            if let pendingTarget, let current = repositories.target(for: pendingTarget.item) { self.pendingTarget = current }
         }
         continueRestoring(repositories)
         return closing
