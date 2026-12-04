@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @MainActor
@@ -112,12 +113,51 @@ final class ScreenshotTests: XCTestCase {
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(scenario)-\(appearance) did not reach its final state")
-        let attachment = XCTAttachment(data: app.windows.firstMatch.screenshot().pngRepresentation,
-                                       uniformTypeIdentifier: "public.png")
+        let (png, settled) = settledScreenshot(of: app, timeout: 5)
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = "\(scenario)-\(appearance)"
         attachment.lifetime = .keepAlways
         add(attachment)
         app.terminate()
+        XCTAssertTrue(settled, "\(scenario)-\(appearance) kept changing for 5 seconds; the attached screenshot may be mid-animation")
+    }
+
+    // Conditions can hold while an animation is still drawing, such as the focus ring
+    // shrinking onto the composer. Take screenshots until two in a row match, so the
+    // capture shows the settled window. Spinning progress indicators never settle, so
+    // their frames are left out of the comparison.
+    private func settledScreenshot(of app: XCUIApplication, timeout: TimeInterval) -> (png: Data, settled: Bool) {
+        let window = app.windows.firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        var previous: Data?
+        while true {
+            let screenshot = window.screenshot()
+            let pixels = comparablePixels(of: screenshot, window: window.frame,
+                                          excluding: app.progressIndicators.allElementsBoundByIndex.map(\.frame))
+            if let pixels, pixels == previous { return (screenshot.pngRepresentation, true) }
+            guard Date() < deadline else { return (screenshot.pngRepresentation, false) }
+            previous = pixels
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    /// The screenshot's RGBA pixels with each excluded frame (in screen points) painted over. nil if the image can't be read.
+    private func comparablePixels(of screenshot: XCUIScreenshot, window: CGRect, excluding frames: [CGRect]) -> Data? {
+        guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil), window.width > 0,
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                      bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let scale = CGFloat(image.width) / window.width
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        for frame in frames {
+            // Element frames are top-left based; the bitmap context is bottom-left based.
+            let rect = frame.offsetBy(dx: -window.minX, dy: -window.minY).insetBy(dx: -2, dy: -2)
+            context.fill(CGRect(x: rect.minX * scale, y: CGFloat(image.height) - rect.maxY * scale,
+                                width: rect.width * scale, height: rect.height * scale))
+        }
+        guard let data = context.data else { return nil }
+        return Data(bytes: data, count: image.height * image.width * 4)
     }
 
     // XCTNSPredicateExpectation stops evaluating a predicate once it holds, so separate
