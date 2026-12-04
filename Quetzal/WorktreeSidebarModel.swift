@@ -20,8 +20,9 @@ final class WorktreeSidebarModel {
         self.list = list
     }
 
+    /// onLoaded is called with the list when it loads, unless a later open or cancel replaced this one.
     @discardableResult
-    func open(_ folder: URL) -> Task<Void, Never> {
+    func open(_ folder: URL, onLoaded: @escaping (RepositoryWorktrees) -> Void = { _ in }) -> Task<Void, Never> {
         task?.cancel()
         let current = UUID()
         generation = current
@@ -39,9 +40,16 @@ final class WorktreeSidebarModel {
             guard !Task.isCancelled, generation == current else { return }
             contents = result
             task = nil
+            if case .loaded(let repository) = result { onLoaded(repository) }
         }
         task = loading
         return loading
+    }
+
+    /// Replaces the loaded list with one read again from the same repository.
+    func show(_ repository: RepositoryWorktrees) {
+        guard case .loaded(let current) = contents, current.identity == repository.identity else { return }
+        contents = .loaded(repository)
     }
 
     func cancel() {

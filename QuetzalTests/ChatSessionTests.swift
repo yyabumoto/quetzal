@@ -261,6 +261,27 @@ final class ChatSessionTests: XCTestCase {
         await withinDeadline("Close session") { await session.close() }
     }
 
+    func testDisconnectBeforeTurnStartReplyStillAcceptsTheRequest() async throws {
+        let client = ControlledAgentClient()
+        let session = ChatSession(namer: .fallbackOnly) { _, _ in client }
+        let starting = Task { await session.start(worktree: URL(fileURLWithPath: "/temporary"), settings: settings,
+                                                  executable: URL(fileURLWithPath: "/usr/bin/false")) }
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        await starting.value
+        let sending = Task { await session.send("1") }
+        _ = await client.waitForTurn()
+        client.finish(throwing: CodexFailure.disconnected)
+        try await waitFor { session.phase == .disconnected }
+        await client.resumeTurn(.success("turn"))
+        let accepted = await sending.value
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(session.phase, .disconnected)
+        XCTAssertEqual(session.messages.map(\.text), ["1"])
+        XCTAssertEqual(session.notice, CodexFailure.disconnected.message)
+        await session.close()
+    }
+
     func testClaudeSessionStreamsApprovesInterruptsAndFollowsUp() async throws {
         let server = try ClaudeMockServer(#"""
         start(effort="high")
@@ -428,7 +449,7 @@ final class ChatSessionTests: XCTestCase {
 }
 
 /// Holds each name proposal until the test returns it with resolve.
-private final class NamingProbe: @unchecked Sendable {
+final class NamingProbe: @unchecked Sendable {
     private struct Call {
         let message: String
         var cancelled = false

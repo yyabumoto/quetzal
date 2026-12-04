@@ -16,7 +16,7 @@ final class UIFixtureTests: XCTestCase {
 
     private func prepared(_ scenario: UIFixture.Scenario) async -> Models {
         let fixture = fixture(scenario)
-        let models = Models(session: fixture.makeSession(), worktreeStart: WorktreeSessionStart(),
+        let models = Models(session: fixture.makeSession(), worktreeStart: fixture.makeWorktreeStart(),
                             sidebar: fixture.makeSidebar())
         await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, sidebar: models.sidebar)
         return models
@@ -76,7 +76,8 @@ final class UIFixtureTests: XCTestCase {
         let models = await prepared(.worktreeSelected)
         XCTAssertEqual(entries(models.sidebar), [UIFixture.folder, UIFixture.sidebarWorktree])
         XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.folder))
-        XCTAssertTrue(models.worktreeStart.canStart)
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
     }
 

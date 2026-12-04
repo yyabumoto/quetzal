@@ -63,6 +63,9 @@ struct UIFixture: Equatable {
         return defaults
     }()
 
+    static let message = "Add a Copy button to each agent message so I can copy the response."
+    static let proposal = NameProposal(type: "feat", slug: "copy-agent-message", title: "Copy agent messages")
+
     static let firstPrompt = "Summarize the open issues in this repository."
     static let firstReply = "There are three open issues: the sidebar empty state, the status line layout, and screenshot capture."
     static let progressPrompt = "Start with the sidebar empty state."
@@ -102,6 +105,19 @@ struct UIFixture: Equatable {
         return ChatSession(namer: .fallbackOnly) { _, _ in FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect) }
     }
 
+    func makeWorktreeStart() -> WorktreeSessionStart {
+        let proposal = Self.proposal, folder = Self.folder
+        let namer = WorkNamer(model: { _ in nil }, propose: { _ in proposal })
+        let services = WorktreeStartServices(
+            base: { _ in NewWorktreeBase(main: folder, defaultBranch: "main") },
+            fetch: { _ in nil },
+            takenNames: { _, _ in .none },
+            create: { _, _, _, _ in throw NewWorktreeError.git("fatal: the UI fixture can't create worktrees") },
+            validate: { $0.worktree.directory }
+        )
+        return WorktreeSessionStart(namer: namer, services: services)
+    }
+
     func makeSidebar() -> WorktreeSidebarModel {
         let repository = Self.repository
         return WorktreeSidebarModel { _ in repository }
@@ -111,11 +127,14 @@ struct UIFixture: Equatable {
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) async {
         guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
-        await sidebar.open(Self.folder).value
+        await sidebar.open(Self.folder, onLoaded: worktreeStart.repositoryLoaded).value
         guard case .loaded(let repository) = sidebar.contents,
               let target = repository.target(for: .worktree(Self.folder)) else { return }
         worktreeStart.request(target, sessionActive: false)
-        guard scenario != .worktreeSelected else { return }
+        guard scenario != .worktreeSelected else {
+            worktreeStart.draft = Self.message
+            return
+        }
 
         await session.start(worktree: Self.folder, settings: Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
@@ -196,12 +215,13 @@ actor FixtureAgentClient: AgentClient {
 struct UIFixtureRoot: View {
     let fixture: UIFixture
     @State private var session: ChatSession
-    @State private var worktreeStart = WorktreeSessionStart()
+    @State private var worktreeStart: WorktreeSessionStart
     @State private var sidebar: WorktreeSidebarModel
 
     init(fixture: UIFixture) {
         self.fixture = fixture
         _session = State(initialValue: fixture.makeSession())
+        _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _sidebar = State(initialValue: fixture.makeSidebar())
     }
 
