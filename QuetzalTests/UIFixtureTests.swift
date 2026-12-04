@@ -153,6 +153,74 @@ final class UIFixtureTests: XCTestCase {
         await session.close()
     }
 
+    private func titles(_ repositories: RepositoryList) -> [String] {
+        repositories.entries.map(\.title)
+    }
+
+    private func isLoaded(_ entry: RepositoryEntry) -> Bool {
+        if case .loaded = entry.contents { return true }
+        return false
+    }
+
+    func testSeveralRepositories() async {
+        let models = await prepared(.severalRepositories)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles", "site"])
+        XCTAssertEqual(repositories.entries.map(\.isExpanded), [true, true, false])
+        XCTAssertTrue(repositories.entries.allSatisfy(isLoaded))
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.sidebarWorktree))
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testRepositoryAdded() async {
+        let models = await prepared(.repositoryAdded)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles", "site", "notes"])
+        XCTAssertEqual(repositories.entries.map(\.isExpanded), [true, true, false, true])
+        XCTAssertEqual(models.worktreeStart.selectedItem, repositories.entries.last.map { .newWorktree($0.id) })
+        XCTAssertTrue(models.worktreeStart.hasRepository)
+    }
+
+    func testRepositoryUnreadable() async {
+        let models = await prepared(.repositoryUnreadable)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "old-project", "site"])
+        guard case .failed(let message) = repositories.entries[1].contents else {
+            return XCTFail("old-project must show why it can't be read.")
+        }
+        XCTAssertEqual(message, "Couldn't open /Users/example/Developer/old-project: the folder no longer exists.")
+        XCTAssertEqual(repositories.entries[2].isExpanded, false)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+    }
+
+    func testRepositoryLoading() async {
+        let models = await prepared(.repositoryLoading)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles"])
+        XCTAssertTrue(isLoaded(repositories.entries[0]))
+        guard case .loading = repositories.entries[1].contents else { return XCTFail("dotfiles must keep loading.") }
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+        repositories.remove(repositories.entries[1].id)
+    }
+
+    func testRemoveRepository() async {
+        let models = await prepared(.removeRepository)
+        XCTAssertEqual(titles(models.repositories), ["quetzal", "dotfiles", "site"])
+        XCTAssertEqual(models.session.phase, .ready)
+        XCTAssertEqual(models.session.messages.count, 4)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+        await models.session.close()
+    }
+
+    func testFixtureListIsSavedInTheFixtureStore() async {
+        let standard = UserDefaults.standard.data(forKey: RepositoryList.storageKey)
+        let models = await prepared(.repositoryAdded)
+        let data = UIFixture.defaults.data(forKey: RepositoryList.storageKey)
+        let saved = data.flatMap { try? JSONDecoder().decode([SavedRepository].self, from: $0) }
+        XCTAssertEqual(saved?.map(\.id), models.repositories.entries.map(\.id))
+        XCTAssertEqual(UserDefaults.standard.data(forKey: RepositoryList.storageKey), standard)
+    }
+
     func testMessageBeyondTheScriptRestoresTheDraft() async {
         let models = await prepared(.sessionInProgress)
         let session = models.session

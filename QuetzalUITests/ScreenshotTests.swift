@@ -35,6 +35,16 @@ final class ScreenshotTests: XCTestCase {
     func testErrorNoticeDark() { captureErrorNotice("dark") }
     func testSettingsLight() { captureSettings("light") }
     func testSettingsDark() { captureSettings("dark") }
+    func testSeveralRepositoriesLight() { captureSeveralRepositories("light") }
+    func testSeveralRepositoriesDark() { captureSeveralRepositories("dark") }
+    func testRepositoryAddedLight() { captureRepositoryAdded("light") }
+    func testRepositoryAddedDark() { captureRepositoryAdded("dark") }
+    func testRepositoryUnreadableLight() { captureRepositoryUnreadable("light") }
+    func testRepositoryUnreadableDark() { captureRepositoryUnreadable("dark") }
+    func testRepositoryLoadingLight() { captureRepositoryLoading("light") }
+    func testRepositoryLoadingDark() { captureRepositoryLoading("dark") }
+    func testRemoveRepositoryLight() { captureRemoveRepository("light") }
+    func testRemoveRepositoryDark() { captureRemoveRepository("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -101,6 +111,41 @@ final class ScreenshotTests: XCTestCase {
         capture("settings", appearance) { app in
             [.exists(app.staticTexts["Naming"]),
              .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch)]
+        }
+    }
+
+    private func captureSeveralRepositories(_ appearance: String) {
+        capture("several-repositories", appearance) { app in
+            [.exists(app.staticTexts["dotfiles"]), .exists(app.staticTexts["site"]),
+             .exists(app.staticTexts["/Users/example/Developer/quetzal-sidebar"])]
+        }
+    }
+
+    private func captureRepositoryAdded(_ appearance: String) {
+        capture("repository-added", appearance) { app in
+            [.exists(app.staticTexts["notes"]),
+             .exists(app.staticTexts[
+                "Sending the first message creates a branch and worktree from origin/main, named from the message."])]
+        }
+    }
+
+    private func captureRepositoryUnreadable(_ appearance: String) {
+        capture("repository-unreadable", appearance) { app in
+            [.exists(app.staticTexts[
+                "Couldn't open /Users/example/Developer/old-project: the folder no longer exists."])]
+        }
+    }
+
+    private func captureRepositoryLoading(_ appearance: String) {
+        capture("repository-loading", appearance) { app in
+            [.exists(app.staticTexts["dotfiles"]),
+             Condition { app.progressIndicators.count + app.activityIndicators.count > 0 }]
+        }
+    }
+
+    private func captureRemoveRepository(_ appearance: String) {
+        capture("remove-repository", appearance) { app in
+            [.enabled(app.buttons["Remove"])]
         }
     }
 
