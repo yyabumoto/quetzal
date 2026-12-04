@@ -10,6 +10,7 @@ final class WorktreeSidebarModel {
         case failed(String)
     }
 
+    let repositoryID = RepositoryID()
     private(set) var openedFolder: URL?
     private(set) var contents: Contents = .empty
     @ObservationIgnored private let list: @Sendable (URL) async throws -> RepositoryWorktrees

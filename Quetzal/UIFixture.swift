@@ -144,7 +144,7 @@ struct UIFixture: Equatable {
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) async {
         guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
-        await sidebar.open(Self.folder, onLoaded: worktreeStart.repositoryLoaded).value
+        await sidebar.open(Self.folder, onLoaded: { worktreeStart.repositoryLoaded($0, in: sidebar.repositoryID) }).value
         switch scenario {
         case .newWorktree, .newWorktreeUnavailable:
             worktreeStart.draft = Self.message
@@ -153,7 +153,7 @@ struct UIFixture: Equatable {
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
-                                onWorktreeCreated: sidebar.show)
+                                onWorktreeCreated: { sidebar.show($1) })
             _ = await wait(until: deadline) {
                 scenario == .starting ? worktreeStart.step == .creating(branch: "feat/copy-agent-message")
                                       : worktreeStart.error != nil
@@ -163,7 +163,7 @@ struct UIFixture: Equatable {
             break
         }
         guard case .loaded(let repository) = sidebar.contents,
-              let target = repository.target(for: .worktree(Self.folder)) else { return }
+              let target = repository.target(for: .worktree(sidebar.repositoryID, Self.folder), in: sidebar.repositoryID) else { return }
         worktreeStart.request(target, sessionActive: false)
         guard scenario != .worktreeSelected else {
             worktreeStart.draft = Self.message

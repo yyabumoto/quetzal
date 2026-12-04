@@ -8,20 +8,26 @@ nonisolated struct WorktreeSelection: Identifiable, Sendable {
 }
 
 nonisolated enum WorkTarget: Sendable {
-    case existing(WorktreeSelection)
-    case newWorktree(RepositoryWorktrees)
+    case existing(WorktreeSelection, RepositoryID)
+    case newWorktree(RepositoryWorktrees, RepositoryID)
 
     var item: WorktreeListItem {
         switch self {
-        case .existing(let selection): .worktree(selection.worktree.id)
-        case .newWorktree: .newWorktree
+        case .existing(let selection, let id): .worktree(id, selection.worktree.id)
+        case .newWorktree(_, let id): .newWorktree(id)
         }
     }
 
     var repository: RepositoryWorktrees {
         switch self {
-        case .existing(let selection): selection.repository
-        case .newWorktree(let repository): repository
+        case .existing(let selection, _): selection.repository
+        case .newWorktree(let repository, _): repository
+        }
+    }
+
+    var repositoryID: RepositoryID {
+        switch self {
+        case .existing(_, let id), .newWorktree(_, let id): id
         }
     }
 
@@ -32,13 +38,14 @@ nonisolated enum WorkTarget: Sendable {
 }
 
 nonisolated extension RepositoryWorktrees {
-    func target(for item: WorktreeListItem) -> WorkTarget? {
+    func target(for item: WorktreeListItem, in id: RepositoryID) -> WorkTarget? {
+        guard item.repository == id else { return nil }
         switch item {
-        case .worktree(let id):
-            entries.first { $0.id == id && !$0.isPrunable }
-                .map { .existing(WorktreeSelection(worktree: $0, repository: self)) }
+        case .worktree(_, let directory):
+            return entries.first { $0.id == directory && !$0.isPrunable }
+                .map { .existing(WorktreeSelection(worktree: $0, repository: self), id) }
         case .newWorktree:
-            .newWorktree(self)
+            return .newWorktree(self, id)
         }
     }
 }
@@ -96,6 +103,8 @@ final class WorktreeSessionStart {
     private struct Attempt {
         let id = UUID()
         let session: ChatSession
+        /// The repository startup began in.
+        let repository: RepositoryID
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
     }
@@ -126,7 +135,7 @@ final class WorktreeSessionStart {
     var unavailableReason: String? {
         guard hasRepository else { return "Open a repository in the sidebar to start a session." }
         guard let target else { return "Select a worktree in the sidebar." }
-        if case .newWorktree(let repository) = target { return repository.newWorktree.unavailableReason }
+        if case .newWorktree(let repository, _) = target { return repository.newWorktree.unavailableReason }
         return nil
     }
 
@@ -162,9 +171,9 @@ final class WorktreeSessionStart {
         error = nil
     }
 
-    func repositoryLoaded(_ repository: RepositoryWorktrees) {
+    func repositoryLoaded(_ repository: RepositoryWorktrees, in id: RepositoryID) {
         hasRepository = true
-        target = .newWorktree(repository)
+        target = .newWorktree(repository, id)
         error = nil
     }
 
@@ -174,7 +183,7 @@ final class WorktreeSessionStart {
     /// or when startup failed after creating it.
     @discardableResult
     func start(_ launch: SessionLaunch, session: ChatSession, executable: () -> ExecutableChoice,
-               onWorktreeCreated: @escaping (RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
+               onWorktreeCreated: @escaping (RepositoryID, RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
         guard canSend, let target else { return nil }
         error = nil
         let url: URL
@@ -187,7 +196,7 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        let next = Attempt(session: session)
+        let next = Attempt(session: session, repository: target.repositoryID)
         attempt = next
         let message = draft
         switch target {
@@ -213,13 +222,13 @@ final class WorktreeSessionStart {
     }
 
     private func run(_ id: UUID, target: WorkTarget, message: String, launch: SessionLaunch, executable: URL,
-                     session: ChatSession, onWorktreeCreated: @escaping (RepositoryWorktrees) -> Void) async {
+                     session: ChatSession, onWorktreeCreated: @escaping (RepositoryID, RepositoryWorktrees) -> Void) async {
         let directory: URL
         var title: String?
         var notices: [String] = []
         var created: CreatedWorktree?
         switch target {
-        case .existing(let selection):
+        case .existing(let selection, _):
             do {
                 directory = try await services.validate(selection)
             } catch {
@@ -230,7 +239,7 @@ final class WorktreeSessionStart {
                 return
             }
             guard isCurrent(id) else { return }
-        case .newWorktree(let repository):
+        case .newWorktree(let repository, _):
             do {
                 let base = try await services.base(repository)
                 guard isCurrent(id) else { return }
@@ -274,8 +283,8 @@ final class WorktreeSessionStart {
                 finish()
                 draft = ""
                 if let created {
-                    onWorktreeCreated(created.selection.repository)
-                    self.target = .existing(created.selection)
+                    onWorktreeCreated(target.repositoryID, created.selection.repository)
+                    self.target = .existing(created.selection, target.repositoryID)
                 }
                 return
             }
@@ -286,8 +295,8 @@ final class WorktreeSessionStart {
         finish()
         error = reason
         if let created {
-            onWorktreeCreated(created.selection.repository)
-            self.target = .newWorktree(created.selection.repository)
+            onWorktreeCreated(target.repositoryID, created.selection.repository)
+            self.target = .newWorktree(created.selection.repository, target.repositoryID)
         }
     }
 

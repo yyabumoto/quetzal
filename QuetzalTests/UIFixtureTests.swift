@@ -75,7 +75,7 @@ final class UIFixtureTests: XCTestCase {
     func testWorktreeSelected() async {
         let models = await prepared(.worktreeSelected)
         XCTAssertEqual(entries(models.sidebar), [UIFixture.folder, UIFixture.sidebarWorktree])
-        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.folder))
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(models.sidebar.repositoryID, UIFixture.folder))
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
         XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
@@ -83,7 +83,7 @@ final class UIFixtureTests: XCTestCase {
 
     func testNewWorktree() async {
         let models = await prepared(.newWorktree)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
         XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
@@ -91,7 +91,7 @@ final class UIFixtureTests: XCTestCase {
 
     func testNewWorktreeUnavailable() async {
         let models = await prepared(.newWorktreeUnavailable)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
         XCTAssertFalse(models.worktreeStart.canSend)
         XCTAssertEqual(models.worktreeStart.unavailableReason, NewWorktreeSupport.noOrigin.unavailableReason)
     }
@@ -100,7 +100,7 @@ final class UIFixtureTests: XCTestCase {
         let models = await prepared(.starting)
         XCTAssertEqual(models.worktreeStart.step, .creating(branch: "feat/copy-agent-message"))
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
         models.worktreeStart.cancel()
         XCTAssertFalse(models.worktreeStart.isStarting)
     }
@@ -110,7 +110,7 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertFalse(models.worktreeStart.isStarting)
         XCTAssertEqual(models.worktreeStart.error, "Couldn't create the worktree: fatal: invalid reference: origin/main")
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(models.sidebar.repositoryID))
         XCTAssertEqual(models.session.phase, .setup)
     }
 

@@ -22,13 +22,13 @@ struct ContentView: View {
                             canOpenRepository: session.phase == .setup,
                             onSelect: { worktreeStart.request($0, sessionActive: session.phase != .setup) },
                             onRepositoryOpened: worktreeStart.repositoryOpened,
-                            onRepositoryLoaded: worktreeStart.repositoryLoaded)
+                            onRepositoryLoaded: { worktreeStart.repositoryLoaded($0, in: sidebar.repositoryID) })
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             Group {
                 if session.phase == .setup || worktreeStart.isStarting {
-                    StartView(state: worktreeStart, session: session, onWorktreeCreated: sidebar.show)
+                    StartView(state: worktreeStart, session: session, onWorktreeCreated: { sidebar.show($1) })
                 } else {
                     ChatView(session: session)
                 }
@@ -54,7 +54,7 @@ struct ContentView: View {
 
     private func switchMessage(_ target: WorkTarget) -> String {
         switch target {
-        case .existing(let selection):
+        case .existing(let selection, _):
             "Switch to \(selection.worktree.directory.path). The current conversation will close and can't be restored."
         case .newWorktree:
             "Switch to a new worktree. The current conversation will close and can't be restored."
@@ -72,7 +72,7 @@ struct ContentView: View {
 struct StartView: View {
     @Bindable var state: WorktreeSessionStart
     let session: ChatSession
-    let onWorktreeCreated: (RepositoryWorktrees) -> Void
+    let onWorktreeCreated: (RepositoryID, RepositoryWorktrees) -> Void
     @State private var provider = Provider.codex
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()
@@ -116,11 +116,11 @@ struct StartView: View {
             switch state.target {
             case nil:
                 Text("Select a worktree in the sidebar.").foregroundStyle(.secondary)
-            case .existing(let selection):
+            case .existing(let selection, _):
                 LabeledContent("Worktree") {
                     Text(verbatim: selection.worktree.directory.path).textSelection(.enabled)
                 }
-            case .newWorktree(let repository):
+            case .newWorktree(let repository, _):
                 LabeledContent("Worktree") { Text("New Worktree") }
                 Text(repository.newWorktree.unavailableReason ?? newWorktreeDescription(repository.newWorktree))
                     .foregroundStyle(.secondary)

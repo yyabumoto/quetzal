@@ -48,6 +48,7 @@ final class WorktreeSessionStartTests: XCTestCase {
     private let executable = URL(fileURLWithPath: "/usr/bin/false")
     private let mainFolder = URL(fileURLWithPath: "/temporary/main", isDirectory: true)
     private let createdFolder = URL(fileURLWithPath: "/temporary/main/.worktrees/x", isDirectory: true)
+    private let repositoryID = RepositoryID()
 
     /// The fakes of one test. Every step returns at once unless a test replaces it.
     // Steps are read when called, so a test can replace one after creating the state. Used on the main actor only.
@@ -59,7 +60,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         var create: HeldStep<WorkNames, CreatedWorktree>
         var validate = HeldStep<WorktreeSelection, URL> { _ in .failure(CocoaError(.fileNoSuchFile)) }
         let client = ControlledAgentClient()
-        var created: [RepositoryWorktrees] = []
+        var created: [(id: RepositoryID, repository: RepositoryWorktrees)] = []
 
         init(created worktree: CreatedWorktree) {
             create = HeldStep(returning: worktree)
@@ -75,8 +76,8 @@ final class WorktreeSessionStartTests: XCTestCase {
             )
         }
 
-        var onWorktreeCreated: (RepositoryWorktrees) -> Void {
-            { [self] in created.append($0) }
+        var onWorktreeCreated: (RepositoryID, RepositoryWorktrees) -> Void {
+            { [self] in created.append(($0, $1)) }
         }
     }
 
@@ -101,7 +102,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         let client = fakes.client
         let session = ChatSession(namer: sessionNamer, connect: connect ?? { _, _ in client })
         let state = WorktreeSessionStart(namer: namer, services: fakes.services)
-        state.repositoryLoaded(repository)
+        state.repositoryLoaded(repository, in: repositoryID)
         state.draft = Self.message
         return Setup(state: state, session: session, fakes: fakes, repository: repository)
     }
@@ -141,10 +142,10 @@ final class WorktreeSessionStartTests: XCTestCase {
         let state = WorktreeSessionStart(namer: .fallbackOnly)
         XCTAssertFalse(state.hasRepository)
         let repository = repository(["/temporary/main"])
-        state.repositoryLoaded(repository)
+        state.repositoryLoaded(repository, in: repositoryID)
         XCTAssertTrue(state.hasRepository)
         XCTAssertTrue(isNewWorktree(state.target))
-        XCTAssertEqual(state.selectedItem, .newWorktree)
+        XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
 
         state.draft = "Keep me"
         state.request(try target("/temporary/main", in: repository), sessionActive: false)
@@ -163,7 +164,7 @@ final class WorktreeSessionStartTests: XCTestCase {
 
         for support in [NewWorktreeSupport.bare, .mainUnknown, .noOrigin] {
             state.repositoryOpened()
-            state.repositoryLoaded(repository(["/temporary/main"], support: support))
+            state.repositoryLoaded(repository(["/temporary/main"], support: support), in: repositoryID)
             XCTAssertEqual(state.unavailableReason, support.unavailableReason)
             XCTAssertNotNil(state.unavailableReason)
             XCTAssertFalse(state.canSend)
@@ -171,7 +172,7 @@ final class WorktreeSessionStartTests: XCTestCase {
 
         state.repositoryOpened()
         let repository = repository(["/temporary/main"], support: .available(defaultBranch: nil))
-        state.repositoryLoaded(repository)
+        state.repositoryLoaded(repository, in: repositoryID)
         XCTAssertNil(state.unavailableReason)
         XCTAssertTrue(state.canSend)
         state.draft = " \n"
@@ -231,8 +232,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(setup.session.worktree, createdFolder)
         XCTAssertEqual(setup.session.title, "X")
         XCTAssertEqual(setup.session.messages.map(\.text), [Self.message])
-        XCTAssertEqual(setup.fakes.created.map(\.entries.count), [3])
-        XCTAssertEqual(state.selectedItem, .worktree(createdFolder))
+        XCTAssertEqual(setup.fakes.created.map(\.repository.entries.count), [3])
+        XCTAssertEqual(state.selectedItem, .worktree(repositoryID, createdFolder))
         await setup.session.close()
     }
 
@@ -297,7 +298,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertTrue(setup.fakes.create.calls.isEmpty)
         XCTAssertTrue(setup.fakes.created.isEmpty)
         XCTAssertNil(setup.session.title)
-        XCTAssertEqual(state.selectedItem, .worktree(mainFolder))
+        XCTAssertEqual(state.selectedItem, .worktree(repositoryID, mainFolder))
         try await waitFor { probe.messages == [Self.message] }
         await setup.session.close()
         probe.resolve(0, title: "Late")
@@ -419,8 +420,8 @@ final class WorktreeSessionStartTests: XCTestCase {
             assertReturnedToSetup(setup, error: failsOnTurn ? "Busy" : "Codex exited: error: not signed in")
             XCTAssertTrue(setup.session.messages.isEmpty)
             XCTAssertNil(setup.session.title)
-            XCTAssertEqual(setup.fakes.created.map(\.entries.count), [3])
-            guard case .newWorktree(let repository) = setup.state.target else { return XCTFail("New Worktree must stay selected.") }
+            XCTAssertEqual(setup.fakes.created.map(\.repository.entries.count), [3])
+            guard case .newWorktree(let repository, _) = setup.state.target else { return XCTFail("New Worktree must stay selected.") }
             XCTAssertEqual(repository.entries.count, 3)
             try await waitFor { await setup.fakes.client.isClosed }
         }
@@ -481,7 +482,7 @@ final class WorktreeSessionStartTests: XCTestCase {
             setup.state.cancel()
 
             setup.state.repositoryOpened()
-            setup.state.repositoryLoaded(setup.repository)
+            setup.state.repositoryLoaded(setup.repository, in: repositoryID)
             setup.state.request(try target("/temporary/feature", in: setup.repository), sessionActive: false)
             setup.fakes.validate = HeldStep(returning: other)
             start(setup)
@@ -492,7 +493,7 @@ final class WorktreeSessionStartTests: XCTestCase {
             await first.value
             XCTAssertTrue(setup.state.isStarting)
             XCTAssertNil(setup.state.error)
-            XCTAssertEqual(setup.state.selectedItem, .worktree(other))
+            XCTAssertEqual(setup.state.selectedItem, .worktree(repositoryID, other))
             setup.state.cancel()
         }
     }
@@ -504,9 +505,9 @@ final class WorktreeSessionStartTests: XCTestCase {
         let task = start(setup)
         state.request(try target("/temporary/feature", in: setup.repository), sessionActive: false)
         state.request(try target("/temporary/feature", in: setup.repository), sessionActive: true)
-        XCTAssertEqual(state.selectedItem, .newWorktree)
+        XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
         XCTAssertNil(state.pendingTarget)
-        XCTAssertNil(state.start(launch, session: setup.session, executable: { .found(executable) }, onWorktreeCreated: { _ in }))
+        XCTAssertNil(state.start(launch, session: setup.session, executable: { .found(executable) }, onWorktreeCreated: { _, _ in }))
         state.cancel()
         try await waitFor { setup.fakes.base.calls.count == 1 }
         setup.fakes.base.resume(.failure(CancellationError()))
@@ -521,7 +522,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertNotNil(setup.state.error)
 
         setup.state.request(try target("/temporary/feature", in: setup.repository), sessionActive: false)
-        XCTAssertEqual(setup.state.target?.item, .worktree(URL(fileURLWithPath: "/temporary/feature", isDirectory: true)))
+        let feature = URL(fileURLWithPath: "/temporary/feature", isDirectory: true)
+        XCTAssertEqual(setup.state.target?.item, .worktree(repositoryID, feature))
         XCTAssertEqual(setup.state.selectedItem, setup.state.target?.item)
         XCTAssertNil(setup.state.error)
         XCTAssertTrue(setup.state.canSend)
@@ -593,9 +595,10 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertNil(setup.state.error)
         XCTAssertFalse(setup.state.canSend)
 
-        setup.state.repositoryLoaded(setup.repository)
+        setup.state.repositoryLoaded(setup.repository, in: repositoryID)
         setup.state.request(try target("/temporary/main", in: setup.repository), sessionActive: false)
-        setup.state.request(try target("/temporary/other", in: self.repository(["/temporary/other"])), sessionActive: true)
+        setup.state.request(try target("/temporary/other", in: self.repository(["/temporary/other"]), id: RepositoryID()),
+                            sessionActive: true)
         XCTAssertNotNil(setup.state.pendingTarget)
         setup.state.repositoryOpened()
         XCTAssertNil(setup.state.target)
@@ -605,26 +608,59 @@ final class WorktreeSessionStartTests: XCTestCase {
 
     func testTargetForListItem() throws {
         let repository = repository(["/temporary/main", "/temporary/gone"], prunable: ["/temporary/gone"])
-        let item = WorktreeListItem.worktree(URL(fileURLWithPath: "/temporary/main", isDirectory: true))
-        guard case .existing(let selected) = repository.target(for: item) else {
+        let main = URL(fileURLWithPath: "/temporary/main", isDirectory: true)
+        guard case .existing(let selected, let id) = repository.target(for: .worktree(repositoryID, main), in: repositoryID) else {
             return XCTFail("An available worktree must become a target.")
         }
-        XCTAssertEqual(selected.worktree.id, URL(fileURLWithPath: "/temporary/main", isDirectory: true))
+        XCTAssertEqual(selected.worktree.id, main)
         XCTAssertEqual(selected.repository.identity, repository.identity)
+        XCTAssertEqual(id, repositoryID)
 
-        XCTAssertNil(repository.target(for: .worktree(URL(fileURLWithPath: "/temporary/gone", isDirectory: true))))
-        XCTAssertNil(repository.target(for: .worktree(URL(fileURLWithPath: "/temporary/other", isDirectory: true))))
+        let gone = URL(fileURLWithPath: "/temporary/gone", isDirectory: true)
+        XCTAssertNil(repository.target(for: .worktree(repositoryID, gone), in: repositoryID))
+        let other = URL(fileURLWithPath: "/temporary/other", isDirectory: true)
+        XCTAssertNil(repository.target(for: .worktree(repositoryID, other), in: repositoryID))
+        XCTAssertNil(repository.target(for: .worktree(RepositoryID(), main), in: repositoryID))
     }
 
     func testTargetForNewWorktree() throws {
         let repository = repository(["/temporary/main"])
-        let target = try XCTUnwrap(repository.target(for: .newWorktree))
-        guard case .newWorktree(let owner) = target else {
+        let target = try XCTUnwrap(repository.target(for: .newWorktree(repositoryID), in: repositoryID))
+        guard case .newWorktree(let owner, let id) = target else {
             return XCTFail("The new worktree item must become a new worktree target.")
         }
         XCTAssertEqual(owner.identity, repository.identity)
+        XCTAssertEqual(id, repositoryID)
         XCTAssertEqual(target.repository.identity, repository.identity)
-        XCTAssertEqual(target.item, .newWorktree)
+        XCTAssertEqual(target.repositoryID, repositoryID)
+        XCTAssertEqual(target.item, .newWorktree(repositoryID))
+        XCTAssertNil(repository.target(for: .newWorktree(RepositoryID()), in: repositoryID))
+    }
+
+    func testSameWorktreePathInAnotherRepositoryIsAnotherTarget() throws {
+        let repository = repository(["/temporary/main"])
+        let state = WorktreeSessionStart(namer: .fallbackOnly)
+        let current = try target("/temporary/main", in: repository)
+        state.request(current, sessionActive: false)
+
+        let other = try target("/temporary/main", in: repository, id: RepositoryID())
+        XCTAssertNotEqual(other.item, current.item)
+        state.request(other, sessionActive: true)
+        XCTAssertEqual(selectionID(state.pendingTarget), selectionID(other))
+        XCTAssertEqual(state.selectedItem, other.item)
+    }
+
+    func testCreatedWorktreeIsReportedWithItsRepository() async throws {
+        let setup = setup()
+        let task = start(setup)
+        _ = await setup.fakes.client.waitForStart()
+        await setup.fakes.client.resumeStart(.success("thread"))
+        _ = await setup.fakes.client.waitForTurn()
+        await setup.fakes.client.resumeTurn(.success("turn"))
+        await task?.value
+        XCTAssertEqual(setup.fakes.created.map(\.id), [repositoryID])
+        XCTAssertEqual(setup.state.target?.repositoryID, repositoryID)
+        await setup.session.close()
     }
 
     private func repository(_ paths: [String], prunable: Set<String> = [],
@@ -636,12 +672,13 @@ final class WorktreeSessionStartTests: XCTestCase {
                                    newWorktree: support)
     }
 
-    private func target(_ path: String, in repository: RepositoryWorktrees) throws -> WorkTarget {
-        try XCTUnwrap(repository.target(for: .worktree(URL(fileURLWithPath: path, isDirectory: true))))
+    private func target(_ path: String, in repository: RepositoryWorktrees, id: RepositoryID? = nil) throws -> WorkTarget {
+        let id = id ?? repositoryID
+        return try XCTUnwrap(repository.target(for: .worktree(id, URL(fileURLWithPath: path, isDirectory: true)), in: id))
     }
 
     private func selectionID(_ target: WorkTarget?) -> UUID? {
-        guard case .existing(let selection) = target else { return nil }
+        guard case .existing(let selection, _) = target else { return nil }
         return selection.id
     }
 }

@@ -2,8 +2,14 @@ import AppKit
 import SwiftUI
 
 nonisolated enum WorktreeListItem: Hashable, Sendable {
-    case worktree(URL)
-    case newWorktree
+    case worktree(RepositoryID, URL)
+    case newWorktree(RepositoryID)
+
+    var repository: RepositoryID {
+        switch self {
+        case .worktree(let id, _), .newWorktree(let id): id
+        }
+    }
 }
 
 struct WorktreeSidebar: View {
@@ -55,7 +61,7 @@ struct WorktreeSidebar: View {
             get: { selectedItem },
             set: { item in
                 guard let item, case .loaded(let repository) = model.contents,
-                      let target = repository.target(for: item) else { return }
+                      let target = repository.target(for: item, in: model.repositoryID) else { return }
                 onSelect(target)
             }
         )
@@ -70,7 +76,7 @@ struct WorktreeSidebar: View {
     private func worktreeSection(_ repository: RepositoryWorktrees) -> some View {
         Section(folderName) {
             Label("New Worktree", systemImage: "plus")
-                .tag(WorktreeListItem.newWorktree)
+                .tag(WorktreeListItem.newWorktree(model.repositoryID))
             ForEach(repository.entries) { worktree in
                 VStack(alignment: .leading) {
                     Text(verbatim: worktree.directory.lastPathComponent)
@@ -85,7 +91,7 @@ struct WorktreeSidebar: View {
                 }
                 .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
                 .help(worktree.directory.path)
-                .tag(WorktreeListItem.worktree(worktree.id))
+                .tag(WorktreeListItem.worktree(model.repositoryID, worktree.id))
                 .selectionDisabled(worktree.isPrunable)
             }
             if !repository.entries.contains(where: { !$0.isPrunable }) {
