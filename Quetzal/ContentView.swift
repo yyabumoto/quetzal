@@ -231,11 +231,14 @@ struct StartView: View {
         let provider = self.provider
         let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
         state.start(SessionLaunch(provider: provider, settings: settings), session: session,
-                    executable: { Self.chooseExecutable(provider) }, isInUseElsewhere: isInUseElsewhere,
+                    executable: { ExecutableChooser.choose(provider) }, isInUseElsewhere: isInUseElsewhere,
                     onWorktreesChanged: onWorktreesChanged)
     }
+}
 
-    private static func chooseExecutable(_ provider: Provider) -> ExecutableChoice {
+/// Finds the CLI, or asks for it with a file panel when it isn't installed in a known place.
+enum ExecutableChooser {
+    static func choose(_ provider: Provider) -> ExecutableChoice {
         if let found = provider == .codex ? CodexClient.findExecutable() : ClaudeCodeClient.findExecutable() {
             return .found(found)
         }

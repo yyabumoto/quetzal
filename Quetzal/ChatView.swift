@@ -54,16 +54,14 @@ struct ChatView: View {
                     Text(verbatim: notice).foregroundStyle(.red).textSelection(.enabled)
                 }
                 if session.phase == .disconnected {
-                    if !session.draft.isEmpty {
-                        Text(verbatim: session.draft).textSelection(.enabled)
-                    }
-                } else {
-                    if session.phase == .sending { Text("Sending…") }
-                    if session.phase == .running { Text("Running…") }
-                    if session.phase == .interrupting { Text("Interrupting…") }
-                    MessageInput(provider: session.provider, text: $session.draft, isEditable: session.phase == .ready,
-                                 action: messageAction)
+                    Text("The CLI disconnected. Sending a message resumes this session.").foregroundStyle(.secondary)
                 }
+                if session.phase == .resuming { Text("Resuming…") }
+                if session.phase == .sending { Text("Sending…") }
+                if session.phase == .running { Text("Running…") }
+                if session.phase == .interrupting { Text("Interrupting…") }
+                MessageInput(provider: session.provider, text: $session.draft, isEditable: session.canEditDraft,
+                             action: messageAction)
                 SessionStatusLine(
                     provider: session.provider, providerSelection: nil,
                     settings: Binding(get: { session.settings }, set: session.updateSettings),

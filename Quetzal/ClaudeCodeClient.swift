@@ -239,7 +239,7 @@ actor ClaudeCodeClient: AgentClient {
         let timer = Task {
             do { try await Task.sleep(for: startupTimeout) } catch { return }
             guard !Task.isCancelled, pending[id] != nil else { return }
-            finish(ClaudeCodeFailure("Claude Code did not confirm the session settings. Start a new session."))
+            finish(ClaudeCodeFailure("Claude Code did not confirm the session settings."))
         }
         defer { timer.cancel() }
         return try await control(id: id, request)

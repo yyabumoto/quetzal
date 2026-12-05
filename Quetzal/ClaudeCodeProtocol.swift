@@ -10,8 +10,8 @@ nonisolated struct ClaudeCodeFailure: LocalizedError {
     }
     var errorDescription: String? { message }
 
-    static let malformed = Self("Claude Code sent an invalid message. Start a new session.")
-    static let disconnected = Self("The Claude Code connection closed. Start a new session.")
+    static let malformed = Self("Claude Code sent an invalid message.")
+    static let disconnected = Self("The Claude Code connection closed.")
 }
 
 nonisolated enum ClaudeCodeEffort {

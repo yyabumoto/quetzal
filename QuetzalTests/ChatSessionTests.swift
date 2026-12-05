@@ -105,8 +105,9 @@ final class ChatSessionTests: XCTestCase {
         await session.send("not submitted")
         try await waitFor { session.phase == .disconnected }
         XCTAssertEqual(session.draft, "not submitted")
-        XCTAssertTrue(session.messages.isEmpty)
-        XCTAssertFalse(session.canEditSettings)
+        XCTAssertEqual(session.messages.map(\.author), [.status])
+        XCTAssertTrue(session.messages.first?.text.contains("reported effort medium") == true)
+        XCTAssertTrue(session.canEditSettings)
         XCTAssertTrue(session.notice?.contains("reported effort medium") == true)
         await session.close()
     }
@@ -165,7 +166,7 @@ final class ChatSessionTests: XCTestCase {
         await second.start(worktree: secondServer.folder, settings: settings, executable: secondServer.executable)
         await first.send("1")
         try await waitFor { first.phase == .disconnected }
-        XCTAssertEqual(first.messages.map(\.text), ["1", "answer"])
+        XCTAssertEqual(first.messages.map(\.text), ["1", "answer", CodexFailure.malformed.message])
         XCTAssertTrue(first.approvals.isEmpty)
         await withinDeadline("Close session") { await first.close() }
         XCTAssertEqual(first.phase, .setup)
@@ -257,7 +258,7 @@ final class ChatSessionTests: XCTestCase {
         let accepted = await session.send("1")
         XCTAssertTrue(accepted)
         try await waitFor { session.phase == .disconnected }
-        XCTAssertEqual(session.messages.map(\.text), ["1"])
+        XCTAssertEqual(session.messages.map(\.text), ["1", CodexFailure.malformed.message])
         await withinDeadline("Close session") { await session.close() }
     }
 
@@ -277,8 +278,8 @@ final class ChatSessionTests: XCTestCase {
         let accepted = await sending.value
         XCTAssertTrue(accepted)
         XCTAssertEqual(session.phase, .disconnected)
-        XCTAssertEqual(session.messages.map(\.text), ["1"])
-        XCTAssertEqual(session.notice, CodexFailure.disconnected.message)
+        XCTAssertEqual(session.messages.map(\.text), ["1", CodexFailure.disconnected.message])
+        XCTAssertNil(session.notice)
         await session.close()
     }
 
@@ -388,8 +389,8 @@ final class ChatSessionTests: XCTestCase {
         try await waitFor { session.phase == .ready }
         await session.send("2")
         try await waitFor { session.phase == .disconnected }
-        XCTAssertEqual(session.messages.map(\.text), ["1", "answer", "2"])
-        XCTAssertEqual(session.notice, "Claude Code exited: API connection lost")
+        XCTAssertEqual(session.messages.map(\.text), ["1", "answer", "2", "Claude Code exited: API connection lost"])
+        XCTAssertNil(session.notice)
         XCTAssertTrue(session.approvals.isEmpty)
         await withinDeadline("Close session") { await session.close() }
     }

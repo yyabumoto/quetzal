@@ -178,8 +178,10 @@ final class UIFixtureTests: XCTestCase {
         let models = await prepared(.errorNotice)
         let session = models.session
         XCTAssertEqual(session.phase, .disconnected)
-        XCTAssertEqual(session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply])
-        XCTAssertEqual(session.notice, CodexFailure.disconnected.message)
+        XCTAssertEqual(session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply,
+                                                      CodexFailure.disconnected.message])
+        XCTAssertEqual(session.messages.last?.author, .status)
+        XCTAssertNil(session.notice)
         XCTAssertTrue(session.approvals.isEmpty)
         await session.close()
     }

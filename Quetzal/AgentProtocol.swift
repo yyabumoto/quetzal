@@ -44,8 +44,8 @@ nonisolated struct CodexFailure: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 
-    static let malformed = Self("Codex sent an invalid message. Start a new session.")
-    static let disconnected = Self("The Codex connection closed. Start a new session.")
+    static let malformed = Self("Codex sent an invalid message.")
+    static let disconnected = Self("The Codex connection closed.")
 }
 
 nonisolated enum RequestID: Hashable, Sendable {

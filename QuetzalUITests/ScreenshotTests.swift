@@ -143,7 +143,7 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureErrorNotice(_ appearance: String) {
         capture("error-notice", appearance) { app in
-            [.exists(app.staticTexts["The Codex connection closed. Start a new session."]), .absent(app.buttons["Send"])]
+            [.exists(app.staticTexts["The Codex connection closed."]), .exists(app.buttons["Send"])]
         }
     }
 
