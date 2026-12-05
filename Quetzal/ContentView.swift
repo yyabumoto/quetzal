@@ -2,65 +2,78 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(RepositoryList.self) private var repositories
+    @Environment(SessionStore.self) private var sessions
+    /// The session the setup screen starts. Replaced once its first request is accepted and the store takes it.
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
     @SceneStorage("Sidebar.selection") private var savedSelection = ""
     @State private var windowID = UUID()
     /// The repository whose removal waits for confirmation.
     @State private var removing: RepositoryID?
+    /// The session whose Close Session waits for confirmation.
+    @State private var closing: SessionID?
+    private let makeSession: () -> ChatSession
 
     init() {
-        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live))
+        self.init(session: ChatSession(namer: .live), makeSession: { ChatSession(namer: .live) },
+                  worktreeStart: WorktreeSessionStart(namer: .live))
     }
 
-    init(session: ChatSession, worktreeStart: WorktreeSessionStart, removing: RepositoryID? = nil) {
+    /// makeSession creates the setup screen's next session after session starts.
+    init(session: ChatSession, makeSession: @escaping () -> ChatSession, worktreeStart: WorktreeSessionStart,
+         removing: RepositoryID? = nil, closing: SessionID? = nil) {
+        self.makeSession = makeSession
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
         _removing = State(initialValue: removing)
+        _closing = State(initialValue: closing)
     }
 
     var body: some View {
         NavigationSplitView {
-            WorktreeSidebar(repositories: repositories, selectedItem: worktreeStart.selectedItem,
-                            onSelect: { worktreeStart.request($0, sessionActive: session.phase != .setup) },
+            WorktreeSidebar(repositories: repositories, sessions: sessions, selectedItem: worktreeStart.selectedItem,
+                            onSelect: { worktreeStart.request($0) },
+                            onSelectSession: { worktreeStart.selectSession($0, in: $1) },
+                            onNewSession: { worktreeStart.request($0) },
+                            onCloseSession: closeSession,
                             onOpen: open, onRemove: remove)
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             Group {
-                if session.phase == .setup || worktreeStart.isStarting {
-                    StartView(state: worktreeStart, session: session,
-                              isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) },
-                              onWorktreesChanged: { repositories.show($1, in: $0) })
+                if let id = worktreeStart.selectedSession, let selected = sessions.session(id) {
+                    ChatView(session: selected, onResume: { resume(id) })
+                        .id(id)
                 } else {
-                    ChatView(session: session)
+                    StartView(state: worktreeStart, session: session,
+                              isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) || sessions.isUsing($0) },
+                              onWorktreesChanged: { repositories.show($1, in: $0) },
+                              onStarted: started)
                 }
             }
             .frame(minWidth: 520, minHeight: 380)
         }
-        .alert("End the current session?", isPresented: switchAlert, presenting: worktreeStart.pendingTarget) { target in
-            Button("End Session", role: .destructive) {
-                // 先に作業先を切り替える。close() を先に待つと、その間に古い作業先の開始画面が出る。
-                worktreeStart.confirmSwitch(to: target)
-                Task { await session.close() }
-            }
-            Button("Cancel", role: .cancel) { worktreeStart.cancelSwitch() }
-        } message: { target in
-            Text(switchMessage(target))
-        }
         .alert(Text(removeTitle), isPresented: removeAlert, presenting: removing) { id in
-            Button("Remove", role: .destructive) { repositories.remove(id) }
+            Button("Remove", role: .destructive) { removeRepository(id) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("A session is running or starting in this repository. Removing it ends the session, and the conversation "
-                 + "can't be restored. The folder isn't changed, except that a startup that is stopped removes the branch "
-                 + "and worktree it created.")
+            Text("A session is running or starting in this repository. Removing it stops those sessions. They return with "
+                 + "their history when you open the repository again. The folder isn't changed, except that a startup "
+                 + "that is stopped removes the branch and worktree it created.")
         }
-        .onChange(of: worktreeStart.sessionPlace(session), initial: true) { _, place in
+        .alert(Text(closeTitle), isPresented: closeAlert, presenting: closing) { id in
+            Button("Close Session", role: .destructive) { Task { await sessions.close(id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { id in
+            Text("This session is running a request or waiting for approval. Closing it stops "
+                 + "\(sessions.record(id)?.provider.rawValue ?? "the CLI") and ends that request. The session stays in "
+                 + "the sidebar, and sending a message resumes it.")
+        }
+        .onChange(of: worktreeStart.sessionPlace(), initial: true) { _, place in
             repositories.setSession(place, window: windowID)
         }
         .onChange(of: repositories.version, initial: true) {
-            worktreeStart.repositoriesChanged(repositories, session: session)
+            worktreeStart.repositoriesChanged(repositories, sessions: sessions)
         }
         .onChange(of: worktreeStart.selectionToSave) { _, selection in
             guard let selection else { return }
@@ -73,13 +86,27 @@ struct ContentView: View {
         .task {
             repositories.loadSaved()
             worktreeStart.beginRestoring(SavedSelection(sceneValue: savedSelection, repositories: repositories),
-                                         in: repositories)
+                                         in: repositories, sessions: sessions)
         }
         .onDisappear {
+            // Started sessions belong to the store and keep running. Only this window's startup stops.
             worktreeStart.cancel()
             repositories.setSession(nil, window: windowID)
             Task { await session.close() }
         }
+    }
+
+    /// The store takes the session whose first request was accepted, and the setup screen gets a new one.
+    private func started(_ started: ChatSession, in repository: RepositoryID) -> SessionID? {
+        let id = sessions.adopt(started, in: repository)
+        session = makeSession()
+        return id
+    }
+
+    /// Records the repository of the selected row before a closed or disconnected session resumes.
+    private func resume(_ id: SessionID) {
+        guard let repository = worktreeStart.target?.repositoryID else { return }
+        sessions.beginResume(id, in: repository)
     }
 
     /// Adds the folder to the list and selects its New Worktree once it loads, unless this window chose
@@ -89,17 +116,44 @@ struct ContentView: View {
         let opening = repositories.open(folder)
         Task {
             guard let id = await opening.value, let target = repositories.target(for: .newWorktree(id)) else { return }
-            worktreeStart.finishOpening(token, target: target, sessionActive: session.phase != .setup)
+            worktreeStart.finishOpening(token, target: target)
         }
     }
 
-    /// Removes the repository from the list, asking first when a window has its session or startup in it.
+    /// Removes the repository from the list, asking first when a window is starting a session in it or a session's
+    /// CLI started from it is running.
     private func remove(_ id: RepositoryID) {
-        if repositories.hasSession(in: id) {
+        if repositories.hasSession(in: id) || sessions.hasLiveSession(in: id) {
             removing = id
         } else {
-            repositories.remove(id)
+            removeRepository(id)
         }
+    }
+
+    private func removeRepository(_ id: RepositoryID) {
+        sessions.closeSessions(in: id)
+        repositories.remove(id)
+    }
+
+    /// Asks first only while the session runs a request or waits for approval.
+    private func closeSession(_ id: SessionID) {
+        if sessions.needsConfirmationToClose(id) {
+            closing = id
+        } else {
+            Task { await sessions.close(id) }
+        }
+    }
+
+    private var closeTitle: String {
+        let record = closing.flatMap { sessions.record($0) }
+        return "Close “\(record?.name ?? record?.provider.rawValue ?? "")”?"
+    }
+
+    private var closeAlert: Binding<Bool> {
+        Binding(
+            get: { closing != nil },
+            set: { if !$0 { closing = nil } }
+        )
     }
 
     private var removeTitle: String {
@@ -112,22 +166,6 @@ struct ContentView: View {
             set: { if !$0 { removing = nil } }
         )
     }
-
-    private func switchMessage(_ target: WorkTarget) -> String {
-        switch target {
-        case .existing(let selection, _):
-            "Switch to \(selection.worktree.directory.path). The current conversation will close and can't be restored."
-        case .newWorktree:
-            "Switch to a new worktree. The current conversation will close and can't be restored."
-        }
-    }
-
-    private var switchAlert: Binding<Bool> {
-        Binding(
-            get: { worktreeStart.pendingTarget != nil },
-            set: { if !$0 { worktreeStart.cancelSwitch() } }
-        )
-    }
 }
 
 struct StartView: View {
@@ -135,6 +173,7 @@ struct StartView: View {
     let session: ChatSession
     let isInUseElsewhere: (URL) -> Bool
     let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
+    let onStarted: (ChatSession, RepositoryID) -> SessionID?
     @State private var provider = Provider.codex
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()
@@ -231,11 +270,14 @@ struct StartView: View {
         let provider = self.provider
         let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
         state.start(SessionLaunch(provider: provider, settings: settings), session: session,
-                    executable: { Self.chooseExecutable(provider) }, isInUseElsewhere: isInUseElsewhere,
-                    onWorktreesChanged: onWorktreesChanged)
+                    executable: { ExecutableChooser.choose(provider) }, isInUseElsewhere: isInUseElsewhere,
+                    onWorktreesChanged: onWorktreesChanged, onStarted: onStarted)
     }
+}
 
-    private static func chooseExecutable(_ provider: Provider) -> ExecutableChoice {
+/// Finds the CLI, or asks for it with a file panel when it isn't installed in a known place.
+enum ExecutableChooser {
+    static func choose(_ provider: Provider) -> ExecutableChoice {
         if let found = provider == .codex ? CodexClient.findExecutable() : ClaudeCodeClient.findExecutable() {
             return .found(found)
         }

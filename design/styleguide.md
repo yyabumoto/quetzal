@@ -22,7 +22,7 @@ Rules for SwiftUI views in Quetzal. Where an issue's UI section or screenshots a
 
 ## Actions
 
-- Confirm an irreversible action with an `.alert` whose button for the action has the `.destructive` role, like **End Session** in [ContentView.swift](../Quetzal/ContentView.swift).
+- Confirm an irreversible action with an `.alert` whose button for the action has the `.destructive` role, like **Close Session** in [ContentView.swift](../Quetzal/ContentView.swift).
 - Give an icon-only button an SF Symbol and a `.help` text that names the action, such as `Button("Send", systemImage: "paperplane.fill")` with `.labelStyle(.iconOnly)` and `.help("Send")`.
 - Disable an action that is unavailable, and explain why with `.help`.
 

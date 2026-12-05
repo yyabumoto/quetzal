@@ -7,7 +7,8 @@ actor ClaudeCodeClient: AgentClient {
     private let environment: [String: String]
     private let startupTimeout: Duration
     private let project: ClaudeCodeProject
-    private let sessionID = UUID().uuidString.lowercased()
+    /// A new ID for start, or the saved ID for resume.
+    private var sessionID = UUID().uuidString.lowercased()
     private let writer = DispatchQueue(label: "Quetzal.ClaudeCode.stdin")
     private var input: FileHandle?
     private var process: (child: Process, exit: AsyncStream<Void>)?
@@ -48,9 +49,21 @@ actor ClaudeCodeClient: AgentClient {
     nonisolated static func isExecutable(_ url: URL) -> Bool { ChildProcess.isExecutable(url) }
 
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
+        try await open(worktree, settings: settings, session: .new(sessionID))
+    }
+
+    /// Opens the saved conversation with --resume. The init message that follows the first request must report
+    /// the same session ID and worktree, or the connection closes.
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String {
+        guard process == nil, !finished else { throw ClaudeCodeFailure.disconnected }
+        sessionID = threadID
+        return try await open(worktree, settings: settings, session: .resume(threadID))
+    }
+
+    private func open(_ worktree: URL, settings: ModelSettings, session: ClaudeSessionArgument) async throws -> String {
         guard process == nil, !finished else { throw ClaudeCodeFailure.disconnected }
         do {
-            try launch(at: worktree, settings: settings)
+            try launch(at: worktree, settings: settings, session: session)
             self.worktree = worktree
             let id = nextRequestID()
             initializeID = id
@@ -67,10 +80,10 @@ actor ClaudeCodeClient: AgentClient {
         }
     }
 
-    private func launch(at folder: URL, settings: ModelSettings) throws {
+    private func launch(at folder: URL, settings: ModelSettings, session: ClaudeSessionArgument) throws {
         let child = Process()
         child.executableURL = executable
-        child.arguments = ClaudeCodeArguments.make(settings: settings, sessionID: sessionID, project: project)
+        child.arguments = ClaudeCodeArguments.make(settings: settings, session: session, project: project)
         child.currentDirectoryURL = folder
         var env = environment
         env["PATH"] = ([executable.deletingLastPathComponent().path] + (env["PATH"] ?? "").split(separator: ":").map(String.init)).joined(separator: ":")
@@ -226,7 +239,7 @@ actor ClaudeCodeClient: AgentClient {
         let timer = Task {
             do { try await Task.sleep(for: startupTimeout) } catch { return }
             guard !Task.isCancelled, pending[id] != nil else { return }
-            finish(ClaudeCodeFailure("Claude Code did not confirm the session settings. Start a new session."))
+            finish(ClaudeCodeFailure("Claude Code did not confirm the session settings."))
         }
         defer { timer.cancel() }
         return try await control(id: id, request)
