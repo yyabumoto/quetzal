@@ -88,7 +88,10 @@ struct WorktreeSidebar: View {
         case .loading:
             ProgressView("Loading worktrees…")
         case .failed(let message):
-            Text(verbatim: message).foregroundStyle(.red)
+            Text(verbatim: message)
+                .foregroundStyle(.red)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
         case .loaded(let repository):
             worktreeRows(repository, in: entry.id)
         }
