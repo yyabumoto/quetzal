@@ -8,20 +8,26 @@ nonisolated struct WorktreeSelection: Identifiable, Sendable {
 }
 
 nonisolated enum WorkTarget: Sendable {
-    case existing(WorktreeSelection)
-    case newWorktree(RepositoryWorktrees)
+    case existing(WorktreeSelection, RepositoryID)
+    case newWorktree(RepositoryWorktrees, RepositoryID)
 
     var item: WorktreeListItem {
         switch self {
-        case .existing(let selection): .worktree(selection.worktree.id)
-        case .newWorktree: .newWorktree
+        case .existing(let selection, let id): .worktree(id, selection.worktree.id)
+        case .newWorktree(_, let id): .newWorktree(id)
         }
     }
 
     var repository: RepositoryWorktrees {
         switch self {
-        case .existing(let selection): selection.repository
-        case .newWorktree(let repository): repository
+        case .existing(let selection, _): selection.repository
+        case .newWorktree(let repository, _): repository
+        }
+    }
+
+    var repositoryID: RepositoryID {
+        switch self {
+        case .existing(_, let id), .newWorktree(_, let id): id
         }
     }
 
@@ -32,13 +38,14 @@ nonisolated enum WorkTarget: Sendable {
 }
 
 nonisolated extension RepositoryWorktrees {
-    func target(for item: WorktreeListItem) -> WorkTarget? {
+    func target(for item: WorktreeListItem, in id: RepositoryID) -> WorkTarget? {
+        guard item.repository == id else { return nil }
         switch item {
-        case .worktree(let id):
-            entries.first { $0.id == id && !$0.isPrunable }
-                .map { .existing(WorktreeSelection(worktree: $0, repository: self)) }
+        case .worktree(_, let directory):
+            return entries.first { $0.id == directory && !$0.isPrunable }
+                .map { .existing(WorktreeSelection(worktree: $0, repository: self), id) }
         case .newWorktree:
-            .newWorktree(self)
+            return .newWorktree(self, id)
         }
     }
 }
@@ -93,19 +100,34 @@ final class WorktreeSessionStart {
         }
     }
 
+    private enum Restoration: Equatable {
+        case notBegun
+        case waiting(SavedSelection)
+        case ended
+    }
+
     private struct Attempt {
         let id = UUID()
         let session: ChatSession
+        /// The repository startup began in.
+        let repository: RepositoryID
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
     }
 
     private(set) var target: WorkTarget?
     private(set) var pendingTarget: WorkTarget?
-    /// A repository's list has loaded since it was opened.
+    /// The repository list isn't empty. Set by the window through repositoriesChanged.
     private(set) var hasRepository = false
     private(set) var error: String?
     private(set) var step: Step?
+    /// The repository the CLI was last started in. Registers the session until it returns to setup.
+    private var launchedRepository: RepositoryID?
+    private var restoration = Restoration.notBegun
+    /// The last target this window chose, for LastSelection. Changes, with a new id, only when target becomes
+    /// non-nil through request, confirmSwitch, finishOpening, a restoration that selects, or a started worktree.
+    /// Clearing the target, a restoration that selects nothing, and pendingTarget never change it.
+    private(set) var lastChoice: SelectionChoice?
     /// The setup screen's composer. Cleared only when the first request has started.
     var draft = ""
 
@@ -113,6 +135,8 @@ final class WorktreeSessionStart {
     @ObservationIgnored private let services: WorktreeStartServices
     @ObservationIgnored private var attempt: Attempt?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The repository this window last opened, whose New Worktree is selected when it loads.
+    @ObservationIgnored private var opening: UUID?
 
     init(namer: WorkNamer, services: WorktreeStartServices = .live) {
         self.namer = namer
@@ -126,7 +150,7 @@ final class WorktreeSessionStart {
     var unavailableReason: String? {
         guard hasRepository else { return "Open a repository in the sidebar to start a session." }
         guard let target else { return "Select a worktree in the sidebar." }
-        if case .newWorktree(let repository) = target { return repository.newWorktree.unavailableReason }
+        if case .newWorktree(let repository, _) = target { return repository.newWorktree.unavailableReason }
         return nil
     }
 
@@ -136,12 +160,27 @@ final class WorktreeSessionStart {
 
     func request(_ next: WorkTarget, sessionActive: Bool) {
         guard !isStarting else { return }
-        if let target, target.isSame(as: next) { return }
-        if sessionActive {
-            pendingTarget = next
-        } else {
-            select(next)
+        opening = nil
+        restoration = .ended
+        choose(next, sessionActive: sessionActive)
+    }
+
+    /// What the window should write to scene storage. nil while a restoration is waiting or hasn't begun,
+    /// so a window never overwrites its saved selection before restoring it.
+    var selectionToSave: SavedSelection? {
+        restoration == .ended ? SavedSelection(target) : nil
+    }
+
+    /// Starts restoring saved, once per window. nil ends restoration right away with nothing selected.
+    /// The selection is applied by repositoriesChanged when restoration(of:) gives .select or .nothing.
+    func beginRestoring(_ saved: SavedSelection?, in repositories: RepositoryList) {
+        guard restoration == .notBegun else { return }
+        guard let saved, saved != .nothing else {
+            restoration = .ended
+            return
         }
+        restoration = .waiting(saved)
+        continueRestoring(repositories)
     }
 
     // アラートのボタンの処理と isPresented の setter（cancelSwitch）はどちらが先に
@@ -155,17 +194,76 @@ final class WorktreeSessionStart {
         pendingTarget = nil
     }
 
-    func repositoryOpened() {
-        target = nil
-        pendingTarget = nil
-        hasRepository = false
-        error = nil
+    /// Marks that this window opened a repository. A later request() or beginOpening() cancels the selection
+    /// that would follow this one.
+    func beginOpening() -> UUID {
+        let token = UUID()
+        opening = token
+        restoration = .ended
+        return token
     }
 
-    func repositoryLoaded(_ repository: RepositoryWorktrees) {
-        hasRepository = true
-        target = .newWorktree(repository)
-        error = nil
+    /// Selects target, or asks to switch when sessionActive, unless the token is no longer current.
+    /// Does nothing while starting, and the token is spent either way.
+    func finishOpening(_ token: UUID, target next: WorkTarget, sessionActive: Bool) {
+        guard opening == token else { return }
+        opening = nil
+        restoration = .ended
+        guard !isStarting else { return }
+        choose(next, sessionActive: sessionActive)
+    }
+
+    /// The repository to register as having this window's session: the repository startup began in while starting,
+    /// the repository the session was started in while phase isn't .setup, otherwise nil. Never reads target.
+    func sessionRepository(_ phase: ChatSession.Phase) -> RepositoryID? {
+        if let attempt { return attempt.repository }
+        return phase == .setup ? nil : launchedRepository
+    }
+
+    /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
+    /// when their repository is gone, and otherwise rebuilds them from their repository's current list unless starting.
+    /// If startup began in a removed repository, cancels it. If session isn't in setup
+    /// and was started in a removed repository, closes it and returns the closing task; otherwise returns nil.
+    /// Then re-evaluates a waiting restoration.
+    @discardableResult
+    func repositoriesChanged(_ repositories: RepositoryList, session: ChatSession) -> Task<Void, Never>? {
+        var closing: Task<Void, Never>?
+        if let attempt, repositories.entry(attempt.repository) == nil {
+            cancel()
+        } else if session.phase != .setup, let launchedRepository, repositories.entry(launchedRepository) == nil {
+            closing = session.closeImmediately()
+        }
+        hasRepository = !repositories.entries.isEmpty
+        if let target, repositories.entry(target.repositoryID) == nil {
+            self.target = nil
+            error = nil
+        }
+        if let pendingTarget, repositories.entry(pendingTarget.repositoryID) == nil {
+            self.pendingTarget = nil
+        }
+        // A repository read again, by reopening it or after another window created a worktree, can change what
+        // New Worktree supports and which worktrees exist, so targets follow its current list. Startup keeps the
+        // target it began with.
+        if !isStarting {
+            if let target, let current = repositories.target(for: target.item) { self.target = current }
+            if let pendingTarget, let current = repositories.target(for: pendingTarget.item) { self.pendingTarget = current }
+        }
+        continueRestoring(repositories)
+        return closing
+    }
+
+    private func continueRestoring(_ repositories: RepositoryList) {
+        guard case .waiting(let saved) = restoration else { return }
+        switch repositories.restoration(of: saved) {
+        case .wait:
+            return
+        case .select(let next):
+            restoration = .ended
+            guard !isStarting else { return }
+            select(next)
+        case .nothing:
+            restoration = .ended
+        }
     }
 
     /// Starts a session with draft as its first message. Does nothing and returns nil unless canSend.
@@ -174,7 +272,7 @@ final class WorktreeSessionStart {
     /// or when startup failed after creating it.
     @discardableResult
     func start(_ launch: SessionLaunch, session: ChatSession, executable: () -> ExecutableChoice,
-               onWorktreeCreated: @escaping (RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
+               onWorktreeCreated: @escaping (RepositoryID, RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
         guard canSend, let target else { return nil }
         error = nil
         let url: URL
@@ -187,7 +285,7 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        let next = Attempt(session: session)
+        let next = Attempt(session: session, repository: target.repositoryID)
         attempt = next
         let message = draft
         switch target {
@@ -213,13 +311,13 @@ final class WorktreeSessionStart {
     }
 
     private func run(_ id: UUID, target: WorkTarget, message: String, launch: SessionLaunch, executable: URL,
-                     session: ChatSession, onWorktreeCreated: @escaping (RepositoryWorktrees) -> Void) async {
+                     session: ChatSession, onWorktreeCreated: @escaping (RepositoryID, RepositoryWorktrees) -> Void) async {
         let directory: URL
         var title: String?
         var notices: [String] = []
         var created: CreatedWorktree?
         switch target {
-        case .existing(let selection):
+        case .existing(let selection, _):
             do {
                 directory = try await services.validate(selection)
             } catch {
@@ -230,7 +328,7 @@ final class WorktreeSessionStart {
                 return
             }
             guard isCurrent(id) else { return }
-        case .newWorktree(let repository):
+        case .newWorktree(let repository, _):
             do {
                 let base = try await services.base(repository)
                 guard isCurrent(id) else { return }
@@ -264,6 +362,7 @@ final class WorktreeSessionStart {
         }
 
         attempt?.launched = true
+        launchedRepository = attempt?.repository
         await session.start(worktree: directory, settings: launch.settings, executable: executable,
                             provider: launch.provider, title: title, notices: notices)
         guard isCurrent(id) else { return }
@@ -274,8 +373,9 @@ final class WorktreeSessionStart {
                 finish()
                 draft = ""
                 if let created {
-                    onWorktreeCreated(created.selection.repository)
-                    self.target = .existing(created.selection)
+                    onWorktreeCreated(target.repositoryID, created.selection.repository)
+                    self.target = .existing(created.selection, target.repositoryID)
+                    record(self.target)
                 }
                 return
             }
@@ -286,8 +386,8 @@ final class WorktreeSessionStart {
         finish()
         error = reason
         if let created {
-            onWorktreeCreated(created.selection.repository)
-            self.target = .newWorktree(created.selection.repository)
+            onWorktreeCreated(target.repositoryID, created.selection.repository)
+            self.target = .newWorktree(created.selection.repository, target.repositoryID)
         }
     }
 
@@ -303,10 +403,28 @@ final class WorktreeSessionStart {
         step = nil
     }
 
+    private func choose(_ next: WorkTarget, sessionActive: Bool) {
+        if let target, target.isSame(as: next) {
+            record(next)
+            return
+        }
+        if sessionActive {
+            pendingTarget = next
+        } else {
+            select(next)
+        }
+    }
+
     private func select(_ next: WorkTarget) {
+        record(next)
         if let target, target.isSame(as: next) { return }
         target = next
         error = nil
+    }
+
+    private func record(_ choice: WorkTarget?) {
+        guard let choice else { return }
+        lastChoice = SelectionChoice(selection: SavedSelection(choice), id: UUID())
     }
 
     private func isCurrent(_ id: UUID) -> Bool {

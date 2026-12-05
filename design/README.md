@@ -2,7 +2,7 @@
 
 | Specification | Scope |
 | --- | --- |
-| [Repositories and worktrees](worktrees.md) | Selecting a worktree in the sidebar, creating a new worktree, validating it before launch, and switching worktrees during a session |
+| [Repositories and worktrees](worktrees.md) | The repository list in the sidebar, selecting a worktree in it, creating a new worktree, validating it before launch, and switching worktrees during a session |
 | [Chat and sessions](chat-sessions.md) | Starting sessions from the first message and ending them, composing messages, conversation history, approvals, and settings |
 | [Session, worktree, and branch names](work-naming.md) | Generating names from the first message, Settings for the naming model, fallback names, and avoiding existing names |
 | [CLI integration](agent-clients.md) | Codex and Claude Code connections, protocols, and project settings |

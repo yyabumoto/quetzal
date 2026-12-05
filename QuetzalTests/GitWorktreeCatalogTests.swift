@@ -101,6 +101,40 @@ final class GitWorktreeCatalogTests: XCTestCase {
         XCTAssertEqual(shared.mainLocation, .confirmed)
     }
 
+    func testMissingFolderSaysItNoLongerExists() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let missing = root.appendingPathComponent("old-project", isDirectory: true)
+        do {
+            _ = try await catalog.list(in: missing)
+            XCTFail("Listing a missing folder must fail.")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Couldn't open \(missing.path): the folder no longer exists.")
+        }
+    }
+
+    @MainActor
+    func testRemovingFromTheListLeavesTheFolderAndWorktrees() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = root.appendingPathComponent("main", isDirectory: true)
+        let linked = root.appendingPathComponent("linked", isDirectory: true)
+        try initialize(main, under: root)
+        try git(["worktree", "add", "--detach", linked.path], in: main)
+        let suite = "GitWorktreeCatalogTests-\(UUID().uuidString)"
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let list = RepositoryList(store: store)
+        let opened = await list.open(main).value
+        let id = try XCTUnwrap(opened)
+        list.remove(id)
+        XCTAssertTrue(list.entries.isEmpty)
+        let repository = try await catalog.list(in: main)
+        XCTAssertEqual(repository.entries.map { canonical($0.directory) }, [canonical(main), canonical(linked)])
+        XCTAssertFalse(repository.entries.contains(where: \.isPrunable))
+    }
+
     func testReplacedRepositoryAtSamePathCannotStart() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }

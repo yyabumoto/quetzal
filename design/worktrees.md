@@ -1,13 +1,24 @@
 # Repositories and worktrees
 
+## Repository list
+
+- The sidebar lists repositories. The list belongs to the whole app: every window's sidebar shows the same repositories in the same order, with the same sections collapsed.
+- Each repository is a collapsible section titled with its folder name. Its header's disclosure control collapses the section to the header alone. While its worktrees load, the section shows "Loading worktrees…" with a progress indicator. Before any repository is listed, the sidebar shows an empty state with **Open Repository…**.
+- **Open Repository…** stays at the bottom of the sidebar and works during a session. It adds the chosen folder at the bottom of the list, expanded, and the window that opened it selects its **New Worktree** once its worktrees load. During a session, that selection asks to end the session first, as switching worktrees does; **Cancel** keeps the current selection and the repository stays in the list. The selection is skipped if the window selects something else or opens another repository before the load finishes, or if a session is starting in it.
+- A repository is added only once. Choosing a listed folder again, or another worktree folder of a listed repository (compared by the shared Git directory), expands the listed section, reads its worktrees again from its own folder, and selects its **New Worktree**. When the listed folder couldn't confirm the main worktree and the chosen folder does, as when following the sidebar's advice to open the main worktree's folder directly, the section switches to the chosen folder instead, keeping its place in the list. The listed worktrees stay visible until the new list arrives. Repositories that were saved before and turn out to be the same repository both stay listed.
+- Drag a section header onto another section's header to move it before that section, or onto the area around **Open Repository…** to move it to the bottom.
+- **Remove from Sidebar** in a section header's context menu removes the repository from the list. The folder, its worktrees, and its branches are not changed. If a window has a session or a starting session in that repository (including a conversation that ended with a disconnect), Quetzal first asks "Remove “\<folder name\>” from the sidebar?". **Remove** stops that startup or closes that session in every window. Windows that had selected a worktree in the repository return to "Select a worktree in the sidebar."
+- Quetzal saves the list, its order, and each section's collapsed state, and restores them when it opens. Repositories are saved by folder path. A saved repository that can't be read stays in the list and shows the reason in red, for example "Couldn't open \<path\>: the folder no longer exists." Open the same folder again to retry, or remove it.
+- Each window saves its selection and restores it when Quetzal reopens the window, once the repository has loaded. If the worktree is gone or unavailable, or the repository was removed or can't be read, the window selects nothing. A window with no saved selection, such as the first window when macOS doesn't restore windows, uses the selection last made in any window, once per launch. Selecting a worktree or opening a repository in the window before the restore happens cancels it.
+
 ## Choose a worktree
 
-- Select **Open Repository…** in the sidebar and choose a local folder. Quetzal uses Git to identify the repository and lists its worktrees by folder name and path. The sidebar shows progress while loading and an error if loading fails. Reopen the same folder to retry.
+- Select **Open Repository…** in the sidebar and choose a local folder. Quetzal uses Git to identify the repository and lists its worktrees by folder name and path. The section shows progress while loading and an error if loading fails. Reopen the same folder to retry a repository that can't be read, or to read the worktrees of a listed repository again.
 - Select a worktree from the list. Entries Git marks as `prunable` appear as **Unavailable** and cannot be selected. The setup screen shows the full path of the selected worktree.
 - Opening a repository selects **New Worktree**. The setup screen shows "New Worktree" and that sending the first message creates a branch and worktree from `origin/<default-branch>`, named from the message. When `refs/remotes/origin/HEAD` isn't set, it says "origin's default branch" instead, and startup fails with a reason.
 - **New Worktree** can't start a session in a bare repository, when Git can't locate the main worktree, or when the repository has no `origin` remote. The setup screen says why below "New Worktree", and **Send** is disabled with the same reason as its help text.
 - Before a repository is open, the setup screen says "Open a repository in the sidebar to start a session." If validating a worktree clears the selection, it says "Select a worktree in the sidebar." **Send** is disabled in both cases.
-- Opening another folder clears the selected worktree and any startup error. Earlier list or validation results cannot overwrite the new selection if they arrive late.
+- Opening another folder keeps the current selection until the new repository loads and its **New Worktree** is selected. Earlier list or validation results cannot overwrite a newer selection if they arrive late.
 
 ## Listing and validating worktrees
 
@@ -28,7 +39,7 @@
 
 ## Switch worktrees during a session
 
-- Selecting another worktree while viewing a conversation or after a disconnect prompts the user to end the current conversation. **Cancel** restores the previous selection. **End Session** switches to the chosen worktree, closes the current session, and returns to the setup screen. Send the first message to start the next session.
-- **New Session** ends the conversation and keeps the selected worktree. You can open another repository from the setup screen.
+- Selecting another worktree, including one in another repository, while viewing a conversation or after a disconnect prompts the user to end the current conversation. **Cancel** restores the previous selection. **End Session** switches to the chosen worktree, closes the current session, and returns to the setup screen. Send the first message to start the next session.
+- **New Session** ends the conversation and keeps the selected worktree. **Open Repository…** stays available during a session.
 
-See [GitWorktreeCatalog.swift](../Quetzal/GitWorktreeCatalog.swift), [GitWorktreeCreator.swift](../Quetzal/GitWorktreeCreator.swift), [WorktreeSessionStart.swift](../Quetzal/WorktreeSessionStart.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ContentView.swift](../Quetzal/ContentView.swift).
+See [RepositoryList.swift](../Quetzal/RepositoryList.swift), [GitWorktreeCatalog.swift](../Quetzal/GitWorktreeCatalog.swift), [GitWorktreeCreator.swift](../Quetzal/GitWorktreeCreator.swift), [WorktreeSessionStart.swift](../Quetzal/WorktreeSessionStart.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ContentView.swift](../Quetzal/ContentView.swift).

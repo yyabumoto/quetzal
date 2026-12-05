@@ -7,7 +7,9 @@ final class UIFixtureTests: XCTestCase {
     private struct Models {
         let session: ChatSession
         let worktreeStart: WorktreeSessionStart
-        let sidebar: WorktreeSidebarModel
+        let repositories: RepositoryList
+
+        @MainActor var repositoryID: RepositoryID? { repositories.entries.first?.id }
     }
 
     private func fixture(_ scenario: UIFixture.Scenario) -> UIFixture {
@@ -17,13 +19,13 @@ final class UIFixtureTests: XCTestCase {
     private func prepared(_ scenario: UIFixture.Scenario) async -> Models {
         let fixture = fixture(scenario)
         let models = Models(session: fixture.makeSession(), worktreeStart: fixture.makeWorktreeStart(),
-                            sidebar: fixture.makeSidebar())
-        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, sidebar: models.sidebar)
+                            repositories: fixture.makeRepositories())
+        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, repositories: models.repositories)
         return models
     }
 
-    private func entries(_ sidebar: WorktreeSidebarModel) -> [URL]? {
-        guard case .loaded(let repository) = sidebar.contents else { return nil }
+    private func entries(_ repositories: RepositoryList) -> [URL]? {
+        guard repositories.entries.count == 1, case .loaded(let repository) = repositories.entries[0].contents else { return nil }
         return repository.entries.map(\.directory)
     }
 
@@ -60,22 +62,22 @@ final class UIFixtureTests: XCTestCase {
 
     func testNoRepository() async {
         let models = await prepared(.noRepository)
-        guard case .empty = models.sidebar.contents else { return XCTFail("The sidebar must stay empty.") }
+        XCTAssertTrue(models.repositories.entries.isEmpty, "The sidebar must stay empty.")
         XCTAssertNil(models.worktreeStart.target)
         XCTAssertEqual(models.session.phase, .setup)
     }
 
     func testSettingsLeavesModelsUntouched() async {
         let models = await prepared(.settings)
-        guard case .empty = models.sidebar.contents else { return XCTFail("The sidebar must stay empty.") }
+        XCTAssertTrue(models.repositories.entries.isEmpty, "The sidebar must stay empty.")
         XCTAssertNil(models.worktreeStart.target)
         XCTAssertEqual(models.session.phase, .setup)
     }
 
     func testWorktreeSelected() async {
         let models = await prepared(.worktreeSelected)
-        XCTAssertEqual(entries(models.sidebar), [UIFixture.folder, UIFixture.sidebarWorktree])
-        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.folder))
+        XCTAssertEqual(entries(models.repositories), [UIFixture.folder, UIFixture.sidebarWorktree])
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .worktree($0, UIFixture.folder) })
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
         XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
@@ -83,7 +85,7 @@ final class UIFixtureTests: XCTestCase {
 
     func testNewWorktree() async {
         let models = await prepared(.newWorktree)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
         XCTAssertTrue(models.worktreeStart.canSend)
         XCTAssertEqual(models.session.phase, .setup)
@@ -91,7 +93,7 @@ final class UIFixtureTests: XCTestCase {
 
     func testNewWorktreeUnavailable() async {
         let models = await prepared(.newWorktreeUnavailable)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         XCTAssertFalse(models.worktreeStart.canSend)
         XCTAssertEqual(models.worktreeStart.unavailableReason, NewWorktreeSupport.noOrigin.unavailableReason)
     }
@@ -100,7 +102,7 @@ final class UIFixtureTests: XCTestCase {
         let models = await prepared(.starting)
         XCTAssertEqual(models.worktreeStart.step, .creating(branch: "feat/copy-agent-message"))
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         models.worktreeStart.cancel()
         XCTAssertFalse(models.worktreeStart.isStarting)
     }
@@ -110,7 +112,7 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertFalse(models.worktreeStart.isStarting)
         XCTAssertEqual(models.worktreeStart.error, "Couldn't create the worktree: fatal: invalid reference: origin/main")
         XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
         XCTAssertEqual(models.session.phase, .setup)
     }
 
@@ -149,6 +151,74 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(session.notice, CodexFailure.disconnected.message)
         XCTAssertTrue(session.approvals.isEmpty)
         await session.close()
+    }
+
+    private func titles(_ repositories: RepositoryList) -> [String] {
+        repositories.entries.map(\.title)
+    }
+
+    private func isLoaded(_ entry: RepositoryEntry) -> Bool {
+        if case .loaded = entry.contents { return true }
+        return false
+    }
+
+    func testSeveralRepositories() async {
+        let models = await prepared(.severalRepositories)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles", "site"])
+        XCTAssertEqual(repositories.entries.map(\.isExpanded), [true, true, false])
+        XCTAssertTrue(repositories.entries.allSatisfy(isLoaded))
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.sidebarWorktree))
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testRepositoryAdded() async {
+        let models = await prepared(.repositoryAdded)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles", "site", "notes"])
+        XCTAssertEqual(repositories.entries.map(\.isExpanded), [true, true, false, true])
+        XCTAssertEqual(models.worktreeStart.selectedItem, repositories.entries.last.map { .newWorktree($0.id) })
+        XCTAssertTrue(models.worktreeStart.hasRepository)
+    }
+
+    func testRepositoryUnreadable() async {
+        let models = await prepared(.repositoryUnreadable)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "old-project", "site"])
+        guard case .failed(let message) = repositories.entries[1].contents else {
+            return XCTFail("old-project must show why it can't be read.")
+        }
+        XCTAssertEqual(message, "Couldn't open /Users/example/Developer/old-project: the folder no longer exists.")
+        XCTAssertEqual(repositories.entries[2].isExpanded, false)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+    }
+
+    func testRepositoryLoading() async {
+        let models = await prepared(.repositoryLoading)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles"])
+        XCTAssertTrue(isLoaded(repositories.entries[0]))
+        guard case .loading = repositories.entries[1].contents else { return XCTFail("dotfiles must keep loading.") }
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+        repositories.remove(repositories.entries[1].id)
+    }
+
+    func testRemoveRepository() async {
+        let models = await prepared(.removeRepository)
+        XCTAssertEqual(titles(models.repositories), ["quetzal", "dotfiles", "site"])
+        XCTAssertEqual(models.session.phase, .ready)
+        XCTAssertEqual(models.session.messages.count, 4)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+        await models.session.close()
+    }
+
+    func testFixtureListIsSavedInTheFixtureStore() async {
+        let standard = UserDefaults.standard.data(forKey: RepositoryList.storageKey)
+        let models = await prepared(.repositoryAdded)
+        let data = UIFixture.defaults.data(forKey: RepositoryList.storageKey)
+        let saved = data.flatMap { try? JSONDecoder().decode([SavedRepository].self, from: $0) }
+        XCTAssertEqual(saved?.map(\.id), models.repositories.entries.map(\.id))
+        XCTAssertEqual(UserDefaults.standard.data(forKey: RepositoryList.storageKey), standard)
     }
 
     func testMessageBeyondTheScriptRestoresTheDraft() async {

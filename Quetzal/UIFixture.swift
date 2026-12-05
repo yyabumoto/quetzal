@@ -13,6 +13,11 @@ struct UIFixture: Equatable {
         case pendingApproval = "pending-approval"
         case errorNotice = "error-notice"
         case settings
+        case severalRepositories = "several-repositories"
+        case repositoryAdded = "repository-added"
+        case repositoryUnreadable = "repository-unreadable"
+        case repositoryLoading = "repository-loading"
+        case removeRepository = "remove-repository"
     }
 
     enum Appearance: String, CaseIterable {
@@ -56,6 +61,24 @@ struct UIFixture: Equatable {
         newWorktree: .available(defaultBranch: "main")
     )
 
+    static let quetzalID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
+    static let dotfiles = URL(fileURLWithPath: "/Users/example/Developer/dotfiles", isDirectory: true)
+    static let site = URL(fileURLWithPath: "/Users/example/Developer/site", isDirectory: true)
+    static let notes = URL(fileURLWithPath: "/Users/example/Developer/notes", isDirectory: true)
+    static let oldProject = URL(fileURLWithPath: "/Users/example/Developer/old-project", isDirectory: true)
+
+    /// A repository with only its main worktree.
+    nonisolated static func repository(at folder: URL) -> RepositoryWorktrees {
+        RepositoryWorktrees(
+            openedFolder: folder,
+            identity: GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
+                                            device: 1, inode: 1),
+            entries: [GitWorktree(directory: folder, isPrunable: false)],
+            mainLocation: .confirmed,
+            newWorktree: .available(defaultBranch: "main")
+        )
+    }
+
     static let repositoryWithoutOrigin = RepositoryWorktrees(
         openedFolder: repository.openedFolder, identity: repository.identity, entries: repository.entries,
         mainLocation: repository.mainLocation, newWorktree: .noOrigin
@@ -90,9 +113,10 @@ struct UIFixture: Equatable {
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .settings:
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .settings,
+             .severalRepositories, .repositoryAdded, .repositoryUnreadable, .repositoryLoading:
             return []
-        case .sessionInProgress:
+        case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
@@ -135,16 +159,64 @@ struct UIFixture: Equatable {
         return WorktreeSessionStart(namer: namer, services: services)
     }
 
-    func makeSidebar() -> WorktreeSidebarModel {
+    /// The repositories saved before the window opens, for scenarios with several repositories.
+    var savedRepositories: [SavedRepository] {
+        let quetzal = SavedRepository(id: Self.quetzalID, path: Self.folder.path, isExpanded: true)
+        let dotfiles = SavedRepository(id: RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000002")!),
+                                       path: Self.dotfiles.path, isExpanded: true)
+        let site = SavedRepository(id: RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000003")!),
+                                   path: Self.site.path, isExpanded: false)
+        let oldProject = SavedRepository(id: RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000004")!),
+                                         path: Self.oldProject.path, isExpanded: true)
+        switch scenario {
+        case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
+        case .repositoryUnreadable: return [quetzal, oldProject, site]
+        case .repositoryLoading: return [quetzal, dotfiles]
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
+             .sessionInProgress, .pendingApproval, .errorNotice, .settings: return []
+        }
+    }
+
+    /// A list saved in the fixture store. The store is reset first, so a list made earlier in the same
+    /// process doesn't leak into this one.
+    func makeRepositories() -> RepositoryList {
         let repository = scenario == .newWorktreeUnavailable ? Self.repositoryWithoutOrigin : Self.repository
-        return WorktreeSidebarModel { _ in repository }
+        let holdsDotfiles = scenario == .repositoryLoading
+        Self.defaults.removeObject(forKey: RepositoryList.lastSelectionKey)
+        if savedRepositories.isEmpty {
+            Self.defaults.removeObject(forKey: RepositoryList.storageKey)
+        } else {
+            Self.defaults.set(try? JSONEncoder().encode(savedRepositories), forKey: RepositoryList.storageKey)
+        }
+        let quetzal = Self.folder.path, dotfiles = Self.dotfiles.path, others = [Self.site.path, Self.notes.path]
+        return RepositoryList(store: Self.defaults) { folder in
+            switch folder.path {
+            case quetzal:
+                return repository
+            case dotfiles:
+                // Keeps the loading scenario's dotfiles section loading until the window closes.
+                if holdsDotfiles { try await Task.sleep(for: .seconds(3600)) }
+                return Self.repository(at: folder)
+            case _ where others.contains(folder.path):
+                return Self.repository(at: folder)
+            default:
+                // The real catalog reports that old-project's folder no longer exists.
+                return try await GitWorktreeCatalog().list(in: folder)
+            }
+        }
     }
 
     /// Drives the real models into `scenario` and returns once its final state is reached or 5 seconds pass.
-    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) async {
+    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList) async {
         guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
-        await sidebar.open(Self.folder, onLoaded: worktreeStart.repositoryLoaded).value
+        guard savedRepositories.isEmpty else {
+            await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
+                                   deadline: deadline)
+            return
+        }
+        guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, session: session)
+        else { return }
         switch scenario {
         case .newWorktree, .newWorktreeUnavailable:
             worktreeStart.draft = Self.message
@@ -153,7 +225,7 @@ struct UIFixture: Equatable {
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
-                                onWorktreeCreated: sidebar.show)
+                                onWorktreeCreated: { repositories.show($1, in: $0) })
             _ = await wait(until: deadline) {
                 scenario == .starting ? worktreeStart.step == .creating(branch: "feat/copy-agent-message")
                                       : worktreeStart.error != nil
@@ -162,14 +234,47 @@ struct UIFixture: Equatable {
         default:
             break
         }
-        guard case .loaded(let repository) = sidebar.contents,
-              let target = repository.target(for: .worktree(Self.folder)) else { return }
+        guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return }
         worktreeStart.request(target, sessionActive: false)
         guard scenario != .worktreeSelected else {
             worktreeStart.draft = Self.message
             return
         }
+        await startSession(session, deadline: deadline)
+    }
 
+    /// Opens folder as Open Repository… does, selecting its New Worktree, and returns its ID.
+    private func open(_ folder: URL, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
+                      session: ChatSession) async -> RepositoryID? {
+        let token = worktreeStart.beginOpening()
+        guard let id = await repositories.open(folder).value,
+              let opened = repositories.target(for: .newWorktree(id)) else { return nil }
+        worktreeStart.repositoriesChanged(repositories, session: session)
+        worktreeStart.finishOpening(token, target: opened, sessionActive: false)
+        return id
+    }
+
+    private func prepareSavedList(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
+                                  deadline: ContinuousClock.Instant) async {
+        repositories.loadSaved()
+        _ = await wait(until: deadline) {
+            repositories.entries.allSatisfy { entry in
+                guard case .loading = entry.contents else { return true }
+                return scenario == .repositoryLoading && entry.folder == Self.dotfiles
+            }
+        }
+        worktreeStart.repositoriesChanged(repositories, session: session)
+        if scenario == .repositoryAdded {
+            _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, session: session)
+            return
+        }
+        let worktree = scenario == .severalRepositories ? Self.sidebarWorktree : Self.folder
+        guard let target = repositories.target(for: .worktree(Self.quetzalID, worktree)) else { return }
+        worktreeStart.request(target, sessionActive: false)
+        if scenario == .removeRepository { await startSession(session, deadline: deadline) }
+    }
+
+    private func startSession(_ session: ChatSession, deadline: ContinuousClock.Instant) async {
         await session.start(worktree: Self.folder, settings: Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
         for exchange in exchanges {
@@ -179,8 +284,8 @@ struct UIFixture: Equatable {
         _ = await wait(until: deadline) {
             switch scenario {
             case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
-                 .settings: true
-            case .sessionInProgress: session.phase == .ready && session.messages.count == 4
+                 .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable, .repositoryLoading: true
+            case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
             }
@@ -251,13 +356,13 @@ struct UIFixtureRoot: View {
     let fixture: UIFixture
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
-    @State private var sidebar: WorktreeSidebarModel
+    @State private var repositories: RepositoryList
 
     init(fixture: UIFixture) {
         self.fixture = fixture
         _session = State(initialValue: fixture.makeSession())
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
-        _sidebar = State(initialValue: fixture.makeSidebar())
+        _repositories = State(initialValue: fixture.makeRepositories())
     }
 
     var body: some View {
@@ -267,8 +372,10 @@ struct UIFixtureRoot: View {
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
-            ContentView(session: session, worktreeStart: worktreeStart, sidebar: sidebar)
-                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, sidebar: sidebar) }
+            ContentView(session: session, worktreeStart: worktreeStart,
+                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil)
+                .environment(repositories)
+                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, repositories: repositories) }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
                 .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)

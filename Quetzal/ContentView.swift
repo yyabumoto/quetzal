@@ -1,34 +1,36 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(RepositoryList.self) private var repositories
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
-    @State private var sidebar: WorktreeSidebarModel
+    @SceneStorage("Sidebar.selection") private var savedSelection = ""
+    @State private var windowID = UUID()
+    /// The repository whose removal waits for confirmation.
+    @State private var removing: RepositoryID?
 
     init() {
-        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live),
-                  sidebar: WorktreeSidebarModel())
+        self.init(session: ChatSession(namer: .live), worktreeStart: WorktreeSessionStart(namer: .live))
     }
 
-    init(session: ChatSession, worktreeStart: WorktreeSessionStart, sidebar: WorktreeSidebarModel) {
+    init(session: ChatSession, worktreeStart: WorktreeSessionStart, removing: RepositoryID? = nil) {
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
-        _sidebar = State(initialValue: sidebar)
+        _removing = State(initialValue: removing)
     }
 
     var body: some View {
         NavigationSplitView {
-            WorktreeSidebar(model: sidebar, selectedItem: worktreeStart.selectedItem,
-                            canOpenRepository: session.phase == .setup,
+            WorktreeSidebar(repositories: repositories, selectedItem: worktreeStart.selectedItem,
                             onSelect: { worktreeStart.request($0, sessionActive: session.phase != .setup) },
-                            onRepositoryOpened: worktreeStart.repositoryOpened,
-                            onRepositoryLoaded: worktreeStart.repositoryLoaded)
+                            onOpen: open, onRemove: remove)
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             Group {
                 if session.phase == .setup || worktreeStart.isStarting {
-                    StartView(state: worktreeStart, session: session, onWorktreeCreated: sidebar.show)
+                    StartView(state: worktreeStart, session: session,
+                              onWorktreeCreated: { repositories.show($1, in: $0) })
                 } else {
                     ChatView(session: session)
                 }
@@ -45,16 +47,73 @@ struct ContentView: View {
         } message: { target in
             Text(switchMessage(target))
         }
+        .alert(Text(removeTitle), isPresented: removeAlert, presenting: removing) { id in
+            Button("Remove", role: .destructive) { repositories.remove(id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("A session is running in this repository. Removing it ends the session, and the conversation can't be "
+                 + "restored. The folder isn't changed.")
+        }
+        .onChange(of: worktreeStart.sessionRepository(session.phase), initial: true) { _, id in
+            repositories.setSession(in: id, window: windowID)
+        }
+        .onChange(of: repositories.version, initial: true) {
+            worktreeStart.repositoriesChanged(repositories, session: session)
+        }
+        .onChange(of: worktreeStart.selectionToSave) { _, selection in
+            guard let selection else { return }
+            savedSelection = selection.json
+        }
+        .onChange(of: worktreeStart.lastChoice) { _, choice in
+            guard let choice else { return }
+            repositories.saveLastSelection(choice.selection)
+        }
+        .task {
+            repositories.loadSaved()
+            worktreeStart.beginRestoring(SavedSelection(sceneValue: savedSelection, repositories: repositories),
+                                         in: repositories)
+        }
         .onDisappear {
             worktreeStart.cancel()
-            sidebar.cancel()
+            repositories.setSession(in: nil, window: windowID)
             Task { await session.close() }
         }
     }
 
+    /// Adds the folder to the list and selects its New Worktree once it loads, unless this window chose
+    /// something else in the meantime.
+    private func open(_ folder: URL) {
+        let token = worktreeStart.beginOpening()
+        let opening = repositories.open(folder)
+        Task {
+            guard let id = await opening.value, let target = repositories.target(for: .newWorktree(id)) else { return }
+            worktreeStart.finishOpening(token, target: target, sessionActive: session.phase != .setup)
+        }
+    }
+
+    /// Removes the repository from the list, asking first when a window has its session or startup in it.
+    private func remove(_ id: RepositoryID) {
+        if repositories.hasSession(in: id) {
+            removing = id
+        } else {
+            repositories.remove(id)
+        }
+    }
+
+    private var removeTitle: String {
+        "Remove “\(removing.flatMap { repositories.entry($0)?.title } ?? "")” from the sidebar?"
+    }
+
+    private var removeAlert: Binding<Bool> {
+        Binding(
+            get: { removing != nil },
+            set: { if !$0 { removing = nil } }
+        )
+    }
+
     private func switchMessage(_ target: WorkTarget) -> String {
         switch target {
-        case .existing(let selection):
+        case .existing(let selection, _):
             "Switch to \(selection.worktree.directory.path). The current conversation will close and can't be restored."
         case .newWorktree:
             "Switch to a new worktree. The current conversation will close and can't be restored."
@@ -72,7 +131,7 @@ struct ContentView: View {
 struct StartView: View {
     @Bindable var state: WorktreeSessionStart
     let session: ChatSession
-    let onWorktreeCreated: (RepositoryWorktrees) -> Void
+    let onWorktreeCreated: (RepositoryID, RepositoryWorktrees) -> Void
     @State private var provider = Provider.codex
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()
@@ -116,11 +175,11 @@ struct StartView: View {
             switch state.target {
             case nil:
                 Text("Select a worktree in the sidebar.").foregroundStyle(.secondary)
-            case .existing(let selection):
+            case .existing(let selection, _):
                 LabeledContent("Worktree") {
                     Text(verbatim: selection.worktree.directory.path).textSelection(.enabled)
                 }
-            case .newWorktree(let repository):
+            case .newWorktree(let repository, _):
                 LabeledContent("Worktree") { Text("New Worktree") }
                 Text(repository.newWorktree.unavailableReason ?? newWorktreeDescription(repository.newWorktree))
                     .foregroundStyle(.secondary)
