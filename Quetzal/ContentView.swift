@@ -54,8 +54,8 @@ struct ContentView: View {
             Text("A session is running in this repository. Removing it ends the session, and the conversation can't be "
                  + "restored. The folder isn't changed.")
         }
-        .onChange(of: worktreeStart.sessionRepository(session.phase), initial: true) { _, id in
-            repositories.setSession(in: id, window: windowID)
+        .onChange(of: worktreeStart.sessionPlace(session), initial: true) { _, place in
+            repositories.setSession(place, window: windowID)
         }
         .onChange(of: repositories.version, initial: true) {
             worktreeStart.repositoriesChanged(repositories, session: session)
@@ -75,7 +75,7 @@ struct ContentView: View {
         }
         .onDisappear {
             worktreeStart.cancel()
-            repositories.setSession(in: nil, window: windowID)
+            repositories.setSession(nil, window: windowID)
             Task { await session.close() }
         }
     }

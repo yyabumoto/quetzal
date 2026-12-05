@@ -60,6 +60,13 @@ extension SavedSelection {
     }
 }
 
+/// Where a window's session is starting or running.
+nonisolated struct SessionPlace: Equatable, Sendable {
+    let repository: RepositoryID
+    /// The worktree folder. nil while a new worktree isn't created yet.
+    let worktree: URL?
+}
+
 /// One choice of a target in a window. id differs for every choice, so choosing the same target again
 /// after another window saved LastSelection writes it again.
 nonisolated struct SelectionChoice: Equatable, Sendable {
@@ -117,7 +124,7 @@ final class RepositoryList {
     @ObservationIgnored private let store: UserDefaults
     @ObservationIgnored private let list: @Sendable (URL) async throws -> RepositoryWorktrees
     @ObservationIgnored private var loadedSaved = false
-    @ObservationIgnored private var sessions: [UUID: RepositoryID] = [:]
+    @ObservationIgnored private var sessions: [UUID: SessionPlace] = [:]
     @ObservationIgnored private var lastSelection: SavedSelection?
 
     init(store: UserDefaults = .standard,
@@ -249,13 +256,25 @@ final class RepositoryList {
         return lastSelection
     }
 
-    /// Window registry of where a session runs. repository nil clears the window's registration.
-    func setSession(in repository: RepositoryID?, window: UUID) {
-        sessions[window] = repository
+    /// Window registry of where a session is. nil clears the window's registration.
+    func setSession(_ place: SessionPlace?, window: UUID) {
+        sessions[window] = place
     }
 
+    /// Whether any window has a session in the repository.
     func hasSession(in repository: RepositoryID) -> Bool {
-        sessions.values.contains(repository)
+        sessions.values.contains { $0.repository == repository }
+    }
+
+    /// Whether a window other than window has a session in the worktree folder. Paths are compared after resolving
+    /// symbolic links and standardizing.
+    func isUsing(_ worktree: URL, otherThan window: UUID) -> Bool {
+        let folder = Self.comparable(worktree)
+        return sessions.contains { $0.key != window && $0.value.worktree.map(Self.comparable) == folder }
+    }
+
+    private static func comparable(_ folder: URL) -> String {
+        folder.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     private func startLoading(_ entry: RepositoryEntry) {

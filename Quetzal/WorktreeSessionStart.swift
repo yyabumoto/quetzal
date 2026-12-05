@@ -115,6 +115,9 @@ final class WorktreeSessionStart {
         let repository: RepositoryID
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
+        /// The worktree folder startup uses: the selected worktree's folder from start(), or the new worktree's folder
+        /// once addWorktree returns. Read by sessionPlace.
+        var worktree: URL?
     }
 
     private(set) var target: WorkTarget?
@@ -215,11 +218,13 @@ final class WorktreeSessionStart {
         choose(next, sessionActive: sessionActive)
     }
 
-    /// The repository to register as having this window's session: the repository startup began in while starting,
-    /// the repository the session was started in while phase isn't .setup, otherwise nil. Never reads target.
-    func sessionRepository(_ phase: ChatSession.Phase) -> RepositoryID? {
-        if let attempt { return attempt.repository }
-        return phase == .setup ? nil : launchedRepository
+    /// Where this window's session is, for the window registry: while starting, the repository startup began in and
+    /// the worktree folder once it is known (the selected worktree, or the new worktree once added); while phase isn't
+    /// .setup, the repository the session was started in and session.worktree; otherwise nil. Never reads target.
+    func sessionPlace(_ session: ChatSession) -> SessionPlace? {
+        if let attempt { return SessionPlace(repository: attempt.repository, worktree: attempt.worktree) }
+        guard session.phase != .setup, let launchedRepository else { return nil }
+        return SessionPlace(repository: launchedRepository, worktree: session.worktree)
     }
 
     /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
@@ -287,7 +292,8 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        let next = Attempt(session: session, repository: target.repositoryID)
+        var next = Attempt(session: session, repository: target.repositoryID)
+        if case .existing(let selection, _) = target { next.worktree = selection.worktree.directory }
         attempt = next
         let message = draft
         switch target {
@@ -349,6 +355,7 @@ final class WorktreeSessionStart {
                 guard isCurrent(id) else { return }
                 let worktree = try await services.addWorktree(branch, repository)
                 guard isCurrent(id) else { return }
+                attempt?.worktree = worktree.directory
                 created = worktree
                 directory = worktree.directory
                 title = unique.session
