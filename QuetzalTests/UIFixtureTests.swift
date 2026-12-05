@@ -116,6 +116,37 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.session.phase, .setup)
     }
 
+    func testRemoving() async {
+        let models = await prepared(.removing)
+        XCTAssertEqual(models.worktreeStart.step, .removing(branch: "feat/copy-agent-message"))
+        XCTAssertEqual(models.worktreeStart.step?.canCancel, false)
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testRemovalFailed() async {
+        let models = await prepared(.removalFailed)
+        XCTAssertFalse(models.worktreeStart.isStarting)
+        XCTAssertEqual(models.worktreeStart.error, UIFixture.launchFailure)
+        XCTAssertEqual(models.worktreeStart.removal, .failed(UIFixture.removalFailure))
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testWorktreeKept() async {
+        let models = await prepared(.worktreeKept)
+        XCTAssertFalse(models.worktreeStart.isStarting)
+        XCTAssertEqual(models.worktreeStart.error, UIFixture.launchFailure)
+        XCTAssertEqual(models.worktreeStart.removal, .kept(UIFixture.keptReason))
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertEqual(entries(models.repositories),
+                       [UIFixture.folder, UIFixture.sidebarWorktree, UIFixture.newBranch.destination])
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
+    }
+
     func testSessionInProgress() async {
         let models = await prepared(.sessionInProgress)
         let session = models.session

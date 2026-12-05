@@ -62,13 +62,23 @@ final class WorktreeSessionStartTests: XCTestCase {
             main: URL(fileURLWithPath: "/temporary/main", isDirectory: true), defaultBranch: "main"))
         var fetch = HeldStep<NewWorktreeBase, String?>(returning: nil)
         var takenNames = HeldStep<NewWorktreeBase, TakenNames>(returning: .none)
-        var create: HeldStep<WorkNames, CreatedWorktree>
+        var createBranch: HeldStep<WorkNames, NewBranch>
+        var addWorktree: HeldStep<NewBranch, CreatedWorktree>
+        var remove = HeldStep<RemoveCall, WorktreeRemoval>(returning: .removed)
+        var list: HeldStep<RepositoryWorktrees, RepositoryWorktrees>
         var validate = HeldStep<WorktreeSelection, URL> { _ in .failure(CocoaError(.fileNoSuchFile)) }
         let client = ControlledAgentClient()
-        var created: [(id: RepositoryID, repository: RepositoryWorktrees)] = []
+        /// The lists passed to onWorktreesChanged.
+        var changed: [(id: RepositoryID, repository: RepositoryWorktrees)] = []
+        /// Folders isInUseElsewhere returns true for.
+        var usedElsewhere: Set<URL> = []
+        /// Folders isInUseElsewhere was called with.
+        var checkedUse: [URL] = []
 
-        init(created worktree: CreatedWorktree) {
-            create = HeldStep(returning: worktree)
+        init(branch: NewBranch, created worktree: CreatedWorktree) {
+            createBranch = HeldStep(returning: branch)
+            addWorktree = HeldStep(returning: worktree)
+            list = HeldStep(returning: worktree.selection.repository)
         }
 
         var services: WorktreeStartServices {
@@ -76,14 +86,33 @@ final class WorktreeSessionStartTests: XCTestCase {
                 base: { [self] in try await self.base.call($0) },
                 fetch: { [self] in try await self.fetch.call($0) },
                 takenNames: { [self] base, _ in try await self.takenNames.call(base) },
-                create: { [self] names, _, _, _ in try await self.create.call(names) },
+                createBranch: { [self] names, _, _ in try await self.createBranch.call(names) },
+                addWorktree: { [self] branch, _ in try await self.addWorktree.call(branch) },
+                remove: { [self] branch in
+                    let closed = await self.client.isClosed
+                    return (try? await self.remove.call(RemoveCall(branch: branch, clientClosed: closed))) ?? .removed
+                },
+                list: { [self] in try await self.list.call($0) },
                 validate: { [self] in try await self.validate.call($0) }
             )
         }
 
-        var onWorktreeCreated: (RepositoryID, RepositoryWorktrees) -> Void {
-            { [self] in created.append(($0, $1)) }
+        var onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void {
+            { [self] in changed.append(($0, $1)) }
         }
+
+        var isInUseElsewhere: (URL) -> Bool {
+            { [self] in
+                checkedUse.append($0)
+                return usedElsewhere.contains($0)
+            }
+        }
+    }
+
+    /// A call of the remove service, and whether the CLI client had closed by then.
+    private struct RemoveCall: Sendable {
+        let branch: NewBranch
+        let clientClosed: Bool
     }
 
     private struct Setup {
@@ -102,7 +131,9 @@ final class WorktreeSessionStartTests: XCTestCase {
         let repository = repository(["/temporary/main", "/temporary/feature"], support: support)
         let reloaded = self.repository(["/temporary/main", "/temporary/feature", createdFolder.path], support: support)
         let worktree = reloaded.entries[2]
-        let fakes = Fakes(created: CreatedWorktree(directory: createdFolder,
+        let branch = NewBranch(main: mainFolder, name: "feat/x", startCommit: "1234567", destination: createdFolder)
+        let fakes = Fakes(branch: branch,
+                          created: CreatedWorktree(directory: createdFolder,
                                                    selection: WorktreeSelection(worktree: worktree, repository: reloaded)))
         let client = fakes.client
         let session = ChatSession(namer: sessionNamer, connect: connect ?? { _, _ in client })
@@ -116,7 +147,8 @@ final class WorktreeSessionStartTests: XCTestCase {
     private func start(_ setup: Setup, executable choice: ExecutableChoice? = nil) -> Task<Void, Never>? {
         let found = ExecutableChoice.found(executable)
         return setup.state.start(launch, session: setup.session, executable: { choice ?? found },
-                                 onWorktreeCreated: setup.fakes.onWorktreeCreated)
+                                 isInUseElsewhere: setup.fakes.isInUseElsewhere,
+                                 onWorktreesChanged: setup.fakes.onWorktreesChanged)
     }
 
     private func waitFor(_ condition: () async -> Bool) async throws {
@@ -192,6 +224,10 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(WorktreeSessionStart.Step.naming.label, "Naming the worktree…")
         XCTAssertEqual(WorktreeSessionStart.Step.creating(branch: "feat/x").label, "Creating feat/x…")
         XCTAssertEqual(WorktreeSessionStart.Step.starting(.claudeCode).label, "Starting Claude Code…")
+        XCTAssertEqual(WorktreeSessionStart.Step.removing(branch: "feat/x").label, "Removing feat/x…")
+        let steps: [WorktreeSessionStart.Step] = [.naming, .creating(branch: "feat/x"), .starting(.codex),
+                                                  .removing(branch: "feat/x")]
+        XCTAssertEqual(steps.map(\.canCancel), [true, true, true, false])
     }
 
     // MARK: - Starting
@@ -202,7 +238,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         setup.fakes.fetch = .held
         let state = setup.state
         let task = try XCTUnwrap(state.start(launch, session: setup.session, executable: { .found(executable) },
-                                             onWorktreeCreated: setup.fakes.onWorktreeCreated))
+                                             isInUseElsewhere: setup.fakes.isInUseElsewhere,
+                                             onWorktreesChanged: setup.fakes.onWorktreesChanged))
         XCTAssertEqual(state.step, .naming)
         XCTAssertTrue(state.isStarting)
         XCTAssertFalse(state.canSend)
@@ -216,9 +253,9 @@ final class WorktreeSessionStartTests: XCTestCase {
         let worktree = await setup.fakes.client.waitForStart()
         XCTAssertEqual(worktree, createdFolder)
         XCTAssertEqual(state.step, .starting(.codex))
-        XCTAssertTrue(setup.fakes.created.isEmpty)
+        XCTAssertTrue(setup.fakes.changed.isEmpty)
         XCTAssertTrue(isNewWorktree(state.target))
-        XCTAssertEqual(setup.fakes.create.calls.map(\.branch), ["feat/x"])
+        XCTAssertEqual(setup.fakes.createBranch.calls.map(\.branch), ["feat/x"])
         await setup.fakes.client.resumeStart(.success("thread"))
 
         let text = await setup.fakes.client.waitForTurn()
@@ -235,8 +272,10 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(setup.session.worktree, createdFolder)
         XCTAssertEqual(setup.session.title, "X")
         XCTAssertEqual(setup.session.messages.map(\.text), [Self.message])
-        XCTAssertEqual(setup.fakes.created.map(\.repository.entries.count), [3])
+        XCTAssertEqual(setup.fakes.changed.map(\.repository.entries.count), [3])
         XCTAssertEqual(state.selectedItem, .worktree(repositoryID, createdFolder))
+        XCTAssertTrue(setup.fakes.remove.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.checkedUse.isEmpty)
         await setup.session.close()
     }
 
@@ -248,12 +287,13 @@ final class WorktreeSessionStartTests: XCTestCase {
         setup.fakes.fetch = .held
         let state = setup.state
         state.start(launch, session: setup.session, executable: { .found(executable) },
-                    onWorktreeCreated: setup.fakes.onWorktreeCreated)
+                    isInUseElsewhere: setup.fakes.isInUseElsewhere,
+                    onWorktreesChanged: setup.fakes.onWorktreesChanged)
         try await waitFor { setup.fakes.fetch.calls.count == 1 }
         XCTAssertEqual(state.step, .creating(branch: "feat/x"))
         setup.fakes.fetch.resume(.success(nil))
         _ = await setup.fakes.client.waitForStart()
-        XCTAssertEqual(setup.fakes.create.calls.map(\.branch), ["feat/x-2"])
+        XCTAssertEqual(setup.fakes.createBranch.calls.map(\.branch), ["feat/x-2"])
         state.cancel()
     }
 
@@ -262,7 +302,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         setup.fakes.fetch = HeldStep(returning: "fatal: unable to access origin")
         let state = setup.state
         let task = state.start(launch, session: setup.session, executable: { .found(executable) },
-                               onWorktreeCreated: setup.fakes.onWorktreeCreated)
+                               isInUseElsewhere: setup.fakes.isInUseElsewhere,
+                               onWorktreesChanged: setup.fakes.onWorktreesChanged)
         _ = await setup.fakes.client.waitForStart()
         await setup.fakes.client.resumeStart(.success("thread"))
         _ = await setup.fakes.client.waitForTurn()
@@ -284,7 +325,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         let state = setup.state
         state.request(try target("/temporary/main", in: setup.repository), sessionActive: false)
         let task = state.start(launch, session: setup.session, executable: { .found(executable) },
-                               onWorktreeCreated: setup.fakes.onWorktreeCreated)
+                               isInUseElsewhere: setup.fakes.isInUseElsewhere,
+                               onWorktreesChanged: setup.fakes.onWorktreesChanged)
         XCTAssertEqual(state.step, .starting(.codex))
 
         let worktree = await setup.fakes.client.waitForStart()
@@ -298,8 +340,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertFalse(state.isStarting)
         XCTAssertEqual(setup.session.phase, .running)
         XCTAssertTrue(setup.fakes.base.calls.isEmpty)
-        XCTAssertTrue(setup.fakes.create.calls.isEmpty)
-        XCTAssertTrue(setup.fakes.created.isEmpty)
+        XCTAssertTrue(setup.fakes.createBranch.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.changed.isEmpty)
         XCTAssertNil(setup.session.title)
         XCTAssertEqual(state.selectedItem, .worktree(repositoryID, mainFolder))
         try await waitFor { probe.messages == [Self.message] }
@@ -328,57 +370,135 @@ final class WorktreeSessionStartTests: XCTestCase {
 
     // MARK: - Cancel
 
-    private enum Stage: CaseIterable {
-        case naming, fetching, creating, launching, sendingFirstRequest
-    }
-
-    func testCancelAtEachStepKeepsMessageWithoutError() async throws {
-        for stage in Stage.allCases {
+    func testCancelBeforeCreatingReturnsAtOnce() async throws {
+        for naming in [true, false] {
             let probe = NamingProbe()
-            let setup = setup(namer: stage == .naming ? probe.namer
-                                  : WorkNamer(model: { _ in nil }, propose: { _ in Self.proposal }))
-            if stage == .fetching { setup.fakes.fetch = .held }
-            if stage == .creating { setup.fakes.create = .held }
+            let setup = setup(namer: naming ? probe.namer : WorkNamer(model: { _ in nil }, propose: { _ in Self.proposal }))
+            if !naming { setup.fakes.fetch = .held }
             let state = setup.state
             let task = try XCTUnwrap(start(setup))
-            switch stage {
-            case .naming: try await waitFor { probe.messages.count == 1 }
-            case .fetching: try await waitFor { setup.fakes.fetch.calls.count == 1 }
-            case .creating: try await waitFor { setup.fakes.create.calls.count == 1 }
-            case .launching: _ = await setup.fakes.client.waitForStart()
-            case .sendingFirstRequest:
-                _ = await setup.fakes.client.waitForStart()
+            if naming {
+                try await waitFor { probe.messages.count == 1 }
+            } else {
+                try await waitFor { setup.fakes.fetch.calls.count == 1 }
+            }
+
+            state.cancel()
+            assertReturnedToSetup(setup, error: nil)
+            XCTAssertTrue(isNewWorktree(state.target), "\(naming)")
+            if naming {
+                probe.resolve(0, title: "Late")
+            } else {
+                setup.fakes.fetch.resume(.success(nil))
+            }
+            await task.value
+            try await Task.sleep(for: .milliseconds(50))
+            assertReturnedToSetup(setup, error: nil)
+            XCTAssertNil(state.removal, "\(naming)")
+            XCTAssertTrue(setup.fakes.createBranch.calls.isEmpty, "\(naming)")
+            XCTAssertTrue(setup.fakes.remove.calls.isEmpty, "\(naming)")
+            XCTAssertTrue(setup.fakes.changed.isEmpty, "\(naming)")
+            let closed = await setup.fakes.client.isClosed
+            XCTAssertFalse(closed, "\(naming)")
+        }
+    }
+
+    func testCancelWhileCreatingTheBranchRemovesItOnceCreated() async throws {
+        for created in [true, false] {
+            let setup = setup()
+            setup.fakes.createBranch = .held
+            let state = setup.state
+            let task = try XCTUnwrap(start(setup))
+            try await waitFor { setup.fakes.createBranch.calls.count == 1 }
+
+            state.cancel()
+            XCTAssertEqual(state.step, .removing(branch: "feat/x"))
+            XCTAssertTrue(state.isStarting)
+            if created {
+                setup.fakes.createBranch.resume(.success(
+                    NewBranch(main: mainFolder, name: "feat/x", startCommit: "1234567", destination: createdFolder)))
+            } else {
+                setup.fakes.createBranch.resume(.failure(CancellationError()))
+            }
+            await task.value
+            assertReturnedToSetup(setup, error: nil)
+            XCTAssertNil(state.removal, "\(created)")
+            XCTAssertTrue(setup.fakes.addWorktree.calls.isEmpty, "\(created)")
+            XCTAssertEqual(setup.fakes.remove.calls.map(\.branch.destination), created ? [createdFolder] : [], "\(created)")
+            XCTAssertEqual(setup.fakes.changed.count, created ? 1 : 0, "\(created)")
+            XCTAssertTrue(isNewWorktree(state.target), "\(created)")
+        }
+    }
+
+    func testCancelWhileAddingTheWorktreeRemovesIt() async throws {
+        let setup = setup()
+        setup.fakes.addWorktree = .held
+        let state = setup.state
+        let task = try XCTUnwrap(start(setup))
+        try await waitFor { setup.fakes.addWorktree.calls.count == 1 }
+
+        state.cancel()
+        XCTAssertEqual(state.step, .removing(branch: "feat/x"))
+        XCTAssertTrue(setup.fakes.remove.calls.isEmpty)
+        setup.fakes.addWorktree.resume(.failure(CancellationError()))
+        await task.value
+        assertReturnedToSetup(setup, error: nil)
+        XCTAssertEqual(setup.fakes.remove.calls.map(\.branch.name), ["feat/x"])
+        let started = await setup.fakes.client.isClosed
+        XCTAssertFalse(started)
+    }
+
+    func testCancelAfterLaunchingRemovesOnceTheClientCloses() async throws {
+        for sendingFirstRequest in [false, true] {
+            let setup = setup()
+            let state = setup.state
+            let task = try XCTUnwrap(start(setup))
+            _ = await setup.fakes.client.waitForStart()
+            if sendingFirstRequest {
                 await setup.fakes.client.resumeStart(.success("thread"))
                 _ = await setup.fakes.client.waitForTurn()
             }
 
             state.cancel()
-            assertReturnedToSetup(setup, error: nil)
-            XCTAssertTrue(isNewWorktree(state.target), "\(stage)")
-
-            switch stage {
-            case .naming: probe.resolve(0, title: "Late")
-            case .fetching: setup.fakes.fetch.resume(.success(nil))
-            case .creating: setup.fakes.create.resume(.success(CreatedWorktree(
-                directory: createdFolder,
-                selection: WorktreeSelection(worktree: GitWorktree(directory: createdFolder, isPrunable: false),
-                                             repository: setup.repository))))
-            case .launching: await setup.fakes.client.resumeStart(.success("thread"))
-            case .sendingFirstRequest: await setup.fakes.client.resumeTurn(.success("turn"))
-            }
+            XCTAssertEqual(state.step, .removing(branch: "feat/x"))
+            XCTAssertEqual(setup.session.phase, .setup)
+            XCTAssertEqual(state.draft, Self.message)
             await task.value
-            try await Task.sleep(for: .milliseconds(50))
             assertReturnedToSetup(setup, error: nil)
-            XCTAssertTrue(isNewWorktree(state.target), "\(stage)")
-            XCTAssertTrue(setup.fakes.created.isEmpty, "\(stage)")
-            XCTAssertTrue(setup.session.messages.isEmpty, "\(stage)")
-            if stage == .launching || stage == .sendingFirstRequest {
-                try await waitFor { await setup.fakes.client.isClosed }
-            } else {
-                let closed = await setup.fakes.client.isClosed
-                XCTAssertFalse(closed, "\(stage)")
-            }
+            XCTAssertNil(state.removal)
+            XCTAssertTrue(setup.session.messages.isEmpty, "\(sendingFirstRequest)")
+            XCTAssertEqual(setup.fakes.remove.calls.map(\.clientClosed), [true], "\(sendingFirstRequest)")
+            XCTAssertEqual(setup.fakes.changed.map(\.repository.entries.count), [3], "\(sendingFirstRequest)")
+            guard case .newWorktree(let repository, _) = state.target else { return XCTFail("New Worktree must stay selected.") }
+            XCTAssertEqual(repository.entries.count, 3)
         }
+    }
+
+    func testRemovingCantBeCanceledAndBlocksTheNextStart() async throws {
+        let setup = setup()
+        setup.fakes.remove = .held
+        let state = setup.state
+        let task = try XCTUnwrap(start(setup))
+        _ = await setup.fakes.client.waitForStart()
+        await setup.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+        try await waitFor { setup.fakes.remove.calls.count == 1 }
+
+        XCTAssertEqual(state.step, .removing(branch: "feat/x"))
+        XCTAssertEqual(state.step?.canCancel, false)
+        XCTAssertTrue(state.isStarting)
+        XCTAssertFalse(state.canSend)
+        XCTAssertNotNil(state.sessionPlace(setup.session), "Removing the repository asks first while removing.")
+        state.cancel()
+        XCTAssertEqual(state.step, .removing(branch: "feat/x"))
+        state.request(try target("/temporary/feature", in: setup.repository), sessionActive: false)
+        XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
+        XCTAssertNil(start(setup))
+
+        setup.fakes.remove.resume(.success(.removed))
+        await task.value
+        assertReturnedToSetup(setup, error: "Codex exited")
+        XCTAssertEqual(setup.fakes.remove.calls.count, 1)
+        XCTAssertNil(state.sessionPlace(setup.session))
     }
 
     // MARK: - Failures
@@ -387,7 +507,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         let cases: [(Fakes) -> Void] = [
             { $0.base = HeldStep { _ in .failure(NewWorktreeError.noDefaultBranch) } },
             { $0.takenNames = HeldStep(returning: TakenNames(branches: ["feat", "feature"])) },
-            { $0.create = HeldStep { _ in .failure(NewWorktreeError.git("fatal: invalid reference: origin/main")) } },
+            { $0.createBranch = HeldStep { _ in .failure(NewWorktreeError.git("fatal: invalid reference: origin/main")) } },
         ]
         let reasons = [
             NewWorktreeError.noDefaultBranch.localizedDescription,
@@ -400,14 +520,17 @@ final class WorktreeSessionStartTests: XCTestCase {
             let task = start(setup)
             await task?.value
             assertReturnedToSetup(setup, error: reason)
+            XCTAssertNil(setup.state.removal)
             XCTAssertTrue(isNewWorktree(setup.state.target))
-            XCTAssertTrue(setup.fakes.created.isEmpty)
+            XCTAssertTrue(setup.fakes.changed.isEmpty)
+            XCTAssertTrue(setup.fakes.addWorktree.calls.isEmpty)
+            XCTAssertTrue(setup.fakes.remove.calls.isEmpty)
             let started = await setup.fakes.client.isClosed
             XCTAssertFalse(started)
         }
     }
 
-    func testFailureAfterCreatingShowsCLIReasonAndListsNewWorktree() async throws {
+    func testFailureAfterCreatingRemovesTheWorktreeAndShowsCLIReason() async throws {
         for failsOnTurn in [false, true] {
             let setup = setup()
             let task = start(setup)
@@ -421,13 +544,118 @@ final class WorktreeSessionStartTests: XCTestCase {
             }
             await task?.value
             assertReturnedToSetup(setup, error: failsOnTurn ? "Busy" : "Codex exited: error: not signed in")
+            XCTAssertNil(setup.state.removal)
             XCTAssertTrue(setup.session.messages.isEmpty)
             XCTAssertNil(setup.session.title)
-            XCTAssertEqual(setup.fakes.created.map(\.repository.entries.count), [3])
+            XCTAssertEqual(setup.fakes.remove.calls.map(\.branch),
+                           [NewBranch(main: mainFolder, name: "feat/x", startCommit: "1234567", destination: createdFolder)])
+            XCTAssertEqual(setup.fakes.remove.calls.map(\.clientClosed), [true])
+            XCTAssertEqual(setup.fakes.checkedUse, [createdFolder])
+            XCTAssertEqual(setup.fakes.changed.map(\.id), [repositoryID])
+            XCTAssertEqual(setup.fakes.changed.map(\.repository.entries.count), [3])
             guard case .newWorktree(let repository, _) = setup.state.target else { return XCTFail("New Worktree must stay selected.") }
             XCTAssertEqual(repository.entries.count, 3)
-            try await waitFor { await setup.fakes.client.isClosed }
         }
+    }
+
+    func testFailedWorktreeAddRemovesTheBranch() async throws {
+        let setup = setup()
+        setup.fakes.addWorktree = HeldStep { _ in .failure(NewWorktreeError.git("fatal: '/temporary/main/.worktrees/x' already exists")) }
+        let task = start(setup)
+        await task?.value
+        assertReturnedToSetup(setup, error: "Couldn't create the worktree: fatal: '/temporary/main/.worktrees/x' already exists")
+        XCTAssertEqual(setup.fakes.remove.calls.map(\.branch.name), ["feat/x"])
+        let started = await setup.fakes.client.isClosed
+        XCTAssertFalse(started)
+    }
+
+    func testRemovalResultIsShownWithTheError() async throws {
+        let results: [WorktreeRemoval] = [.failed("Couldn't remove x: fatal: no"), .kept("Kept x because the worktree has changes.")]
+        for result in results {
+            let setup = setup()
+            setup.fakes.remove = HeldStep(returning: result)
+            let task = start(setup)
+            _ = await setup.fakes.client.waitForStart()
+            await setup.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+            await task?.value
+            assertReturnedToSetup(setup, error: "Codex exited")
+            XCTAssertEqual(setup.state.removal, result)
+            XCTAssertTrue(setup.state.canSend)
+            XCTAssertEqual(setup.fakes.changed.map(\.repository.entries.count), [3])
+        }
+    }
+
+    func testUnreadableListKeepsTheTarget() async throws {
+        let setup = setup()
+        setup.fakes.list = HeldStep { _ in .failure(CocoaError(.fileNoSuchFile)) }
+        let task = start(setup)
+        _ = await setup.fakes.client.waitForStart()
+        await setup.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+        await task?.value
+        assertReturnedToSetup(setup, error: "Codex exited")
+        XCTAssertEqual(setup.fakes.remove.calls.count, 1)
+        XCTAssertTrue(setup.fakes.changed.isEmpty)
+        guard case .newWorktree(let repository, _) = setup.state.target else { return XCTFail("New Worktree must stay selected.") }
+        XCTAssertEqual(repository.entries.count, 2)
+    }
+
+    func testWorktreeUsedByAnotherWindowIsKept() async throws {
+        for usedFolder in [createdFolder, mainFolder] {
+            let setup = setup()
+            setup.fakes.usedElsewhere = [usedFolder]
+            let task = start(setup)
+            _ = await setup.fakes.client.waitForStart()
+            await setup.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+            await task?.value
+            assertReturnedToSetup(setup, error: "Codex exited")
+            XCTAssertEqual(setup.fakes.checkedUse, [createdFolder])
+            let closed = await setup.fakes.client.isClosed
+            XCTAssertTrue(closed)
+            if usedFolder == createdFolder {
+                XCTAssertTrue(setup.fakes.remove.calls.isEmpty)
+                XCTAssertEqual(setup.state.removal, .kept("Kept \(createdFolder.path) and branch feat/x because another "
+                                                          + "Quetzal window is using the worktree."))
+            } else {
+                XCTAssertEqual(setup.fakes.remove.calls.count, 1)
+                XCTAssertNil(setup.state.removal)
+            }
+            XCTAssertEqual(setup.fakes.changed.map(\.repository.entries.count), [3])
+        }
+    }
+
+    func testRemovalIsClearedByTheNextStartAndBySelecting() async throws {
+        for clearsBySelecting in [false, true] {
+            let setup = setup()
+            setup.fakes.remove = HeldStep(returning: .kept("Kept x."))
+            let task = start(setup)
+            _ = await setup.fakes.client.waitForStart()
+            await setup.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+            await task?.value
+            XCTAssertNotNil(setup.state.removal)
+            if clearsBySelecting {
+                setup.state.request(try target("/temporary/feature", in: setup.repository), sessionActive: false)
+            } else {
+                setup.fakes.base = .held
+                start(setup)
+                setup.state.cancel()
+            }
+            XCTAssertNil(setup.state.removal, "\(clearsBySelecting)")
+            XCTAssertNil(setup.state.error, "\(clearsBySelecting)")
+        }
+    }
+
+    func testFailedStartInAnExistingWorktreeRemovesNothing() async throws {
+        let setup = setup()
+        setup.fakes.validate = HeldStep(returning: mainFolder)
+        setup.state.request(try target("/temporary/main", in: setup.repository), sessionActive: false)
+        let task = start(setup)
+        _ = await setup.fakes.client.waitForStart()
+        await setup.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+        await task?.value
+        assertReturnedToSetup(setup, error: "Codex exited")
+        XCTAssertNil(setup.state.removal)
+        XCTAssertTrue(setup.fakes.remove.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.checkedUse.isEmpty)
     }
 
     func testFailureWithoutNoticeUsesGenericReason() async throws {
@@ -508,7 +736,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         state.request(try target("/temporary/feature", in: setup.repository), sessionActive: true)
         XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
         XCTAssertNil(state.pendingTarget)
-        XCTAssertNil(state.start(launch, session: setup.session, executable: { .found(executable) }, onWorktreeCreated: { _, _ in }))
+        XCTAssertNil(state.start(launch, session: setup.session, executable: { .found(executable) }, isInUseElsewhere: { _ in false }, onWorktreesChanged: { _, _ in }))
         state.cancel()
         try await waitFor { setup.fakes.base.calls.count == 1 }
         setup.fakes.base.resume(.failure(CancellationError()))
@@ -705,21 +933,29 @@ final class WorktreeSessionStartTests: XCTestCase {
                 try await waitFor { setup.fakes.base.calls.count == 1 }
                 XCTAssertEqual(state.step, .naming)
             }
-            XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+            XCTAssertEqual(state.sessionPlace(setup.session)?.repository, repositoryID)
 
             XCTAssertNil(state.repositoriesChanged(repositoryList([RepositoryID()]), session: setup.session))
-            XCTAssertNil(state.step, "\(launching)")
             XCTAssertNil(state.error, "\(launching)")
             XCTAssertNil(state.target, "\(launching)")
             XCTAssertEqual(setup.session.phase, .setup, "\(launching)")
-            XCTAssertNil(state.sessionRepository(setup.session.phase), "\(launching)")
             if launching {
-                try await waitFor { await setup.fakes.client.isClosed }
+                // The new worktree's branch was created, so startup goes on to remove it.
+                XCTAssertEqual(state.step, .removing(branch: "feat/x"))
+                XCTAssertEqual(state.sessionPlace(setup.session)?.repository, repositoryID)
             } else {
+                XCTAssertNil(state.step)
+                XCTAssertNil(state.sessionPlace(setup.session))
                 setup.fakes.base.resume(.failure(CancellationError()))
             }
             await task.value
+            XCTAssertNil(state.step, "\(launching)")
             XCTAssertNil(state.error, "\(launching)")
+            XCTAssertNil(state.removal, "\(launching)")
+            XCTAssertNil(state.target, "\(launching)")
+            XCTAssertNil(state.sessionPlace(setup.session), "\(launching)")
+            XCTAssertEqual(setup.fakes.remove.calls.map(\.branch.name), launching ? ["feat/x"] : [], "\(launching)")
+            XCTAssertEqual(setup.fakes.remove.calls.map(\.clientClosed), launching ? [true] : [], "\(launching)")
         }
     }
 
@@ -754,33 +990,82 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(setup.session.phase, .setup)
     }
 
-    func testSessionRepositoryFollowsStartupAndTheStartedSession() async throws {
-        XCTAssertNil(WorktreeSessionStart(namer: .fallbackOnly).sessionRepository(.setup))
+    func testSessionPlaceFollowsStartupAndTheStartedSession() async throws {
+        XCTAssertNil(WorktreeSessionStart(namer: .fallbackOnly).sessionPlace(ChatSession(namer: .fallbackOnly)))
         let setup = setup()
         let state = setup.state
-        XCTAssertNil(state.sessionRepository(setup.session.phase), "Selecting alone doesn't register a session.")
+        let session = setup.session
+        XCTAssertNil(state.sessionPlace(session), "Selecting alone doesn't register a session.")
 
         setup.fakes.base = .held
         let token = state.beginOpening()
-        let task = start(setup)
+        let canceled = start(setup)
         state.finishOpening(token, target: .newWorktree(repository(["/temporary/other"]), RepositoryID()), sessionActive: false)
-        XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+        XCTAssertEqual(state.sessionPlace(session), SessionPlace(repository: repositoryID, worktree: nil))
         state.cancel()
         try await waitFor { setup.fakes.base.calls.count == 1 }
         setup.fakes.base.resume(.failure(CancellationError()))
-        await task?.value
-        XCTAssertNil(state.sessionRepository(setup.session.phase))
+        await canceled?.value
+        XCTAssertNil(state.sessionPlace(session))
 
-        try await startSession(setup)
-        XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
+        setup.fakes.base = HeldStep(returning: NewWorktreeBase(main: mainFolder, defaultBranch: "main"))
+        let held = HeldStep<NewBranch, CreatedWorktree>.held
+        setup.fakes.addWorktree = held
+        let task = start(setup)
+        try await waitFor { held.calls.count == 1 }
+        XCTAssertEqual(state.sessionPlace(session), SessionPlace(repository: repositoryID, worktree: nil))
+        held.resume(.success(CreatedWorktree(
+            directory: createdFolder,
+            selection: WorktreeSelection(worktree: GitWorktree(directory: createdFolder, isPrunable: false),
+                                         repository: setup.repository))))
+        _ = await setup.fakes.client.waitForStart()
+        XCTAssertEqual(state.sessionPlace(session), SessionPlace(repository: repositoryID, worktree: createdFolder))
+        await setup.fakes.client.resumeStart(.success("thread"))
+        _ = await setup.fakes.client.waitForTurn()
+        await setup.fakes.client.resumeTurn(.success("turn"))
+        await task?.value
+        XCTAssertEqual(state.sessionPlace(session), SessionPlace(repository: repositoryID, worktree: createdFolder))
+        await session.close()
+        XCTAssertNil(state.sessionPlace(session))
+
+        let client = ControlledAgentClient()
+        let existing = self.setup(connect: { _, _ in client })
+        existing.fakes.validate = .held
+        existing.state.request(try target("/temporary/main", in: existing.repository), sessionActive: false)
+        let started = start(existing)
+        XCTAssertEqual(existing.state.sessionPlace(existing.session), SessionPlace(repository: repositoryID, worktree: mainFolder))
+        try await waitFor { existing.fakes.validate.calls.count == 1 }
+        existing.fakes.validate.resume(.success(mainFolder))
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        _ = await client.waitForTurn()
+        await client.resumeTurn(.success("turn"))
+        await started?.value
+        XCTAssertEqual(existing.state.sessionPlace(existing.session), SessionPlace(repository: repositoryID, worktree: mainFolder))
+
         let other = RepositoryID()
         let next = WorkTarget.newWorktree(repository(["/temporary/other"]), other)
-        state.request(next, sessionActive: true)
-        state.confirmSwitch(to: next)
-        XCTAssertEqual(state.sessionRepository(setup.session.phase), repositoryID)
-        XCTAssertEqual(state.sessionRepository(.disconnected), repositoryID)
-        await setup.session.close()
-        XCTAssertNil(state.sessionRepository(setup.session.phase))
+        existing.state.request(next, sessionActive: true)
+        existing.state.confirmSwitch(to: next)
+        XCTAssertEqual(existing.state.sessionPlace(existing.session), SessionPlace(repository: repositoryID, worktree: mainFolder))
+        client.finish(throwing: CodexFailure("Disconnected"))
+        try await waitFor { existing.session.phase == .disconnected }
+        XCTAssertEqual(existing.state.sessionPlace(existing.session), SessionPlace(repository: repositoryID, worktree: mainFolder))
+        await existing.session.close()
+        XCTAssertNil(existing.state.sessionPlace(existing.session))
+
+        let removing = self.setup()
+        removing.fakes.remove = .held
+        let failed = start(removing)
+        _ = await removing.fakes.client.waitForStart()
+        await removing.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
+        try await waitFor { removing.fakes.remove.calls.count == 1 }
+        XCTAssertEqual(removing.state.step, .removing(branch: "feat/x"))
+        XCTAssertEqual(removing.state.sessionPlace(removing.session),
+                       SessionPlace(repository: repositoryID, worktree: createdFolder))
+        removing.fakes.remove.resume(.success(.removed))
+        await failed?.value
+        XCTAssertNil(removing.state.sessionPlace(removing.session))
     }
 
     // MARK: - Restoring the selection
@@ -1065,7 +1350,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         _ = await setup.fakes.client.waitForTurn()
         await setup.fakes.client.resumeTurn(.success("turn"))
         await task?.value
-        XCTAssertEqual(setup.fakes.created.map(\.id), [repositoryID])
+        XCTAssertEqual(setup.fakes.changed.map(\.id), [repositoryID])
         XCTAssertEqual(setup.state.target?.repositoryID, repositoryID)
         await setup.session.close()
     }

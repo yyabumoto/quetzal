@@ -17,6 +17,36 @@ nonisolated struct CreatedWorktree: Sendable {
     let selection: WorktreeSelection
 }
 
+/// The branch a startup created, and where its worktree goes. Startup removes only what this describes.
+nonisolated struct NewBranch: Equatable, Sendable {
+    /// The validated root of the main worktree, where Git commands run.
+    let main: URL
+    /// For example "feat/copy-button".
+    let name: String
+    /// The object ID origin/<default-branch> pointed to when the branch was created.
+    let startCommit: String
+    /// <main>/.worktrees/<worktree name>. The worktree may not exist.
+    let destination: URL
+}
+
+/// What removing a startup's branch and worktree left behind.
+nonisolated enum WorktreeRemoval: Equatable, Sendable {
+    /// Both are gone, or were never there.
+    case removed
+    /// Something was left on purpose. The text says what and why.
+    case kept(String)
+    /// A Git command failed. The text says what is left and Git's reason.
+    case failed(String)
+
+    /// The text for the setup screen. nil for .removed.
+    var message: String? {
+        switch self {
+        case .removed: nil
+        case .kept(let text), .failed(let text): text
+        }
+    }
+}
+
 nonisolated enum NewWorktreeError: LocalizedError, Equatable {
     case unsupported(NewWorktreeSupport)
     case mainUnavailable
@@ -129,13 +159,14 @@ nonisolated struct GitWorktreeCreator: Sendable {
         return taken
     }
 
-    /// Checks the start point, ignores `.worktrees/` in `.gitignore` when needed, runs `git worktree add`,
-    /// and validates the new worktree in the list read again.
-    func create(_ names: WorkNames, from base: NewWorktreeBase, in repository: RepositoryWorktrees,
-                fetchError: String?) async throws -> CreatedWorktree {
+    /// Checks the start point and resolves it to a commit, ignores `.worktrees/` in `.gitignore` when needed,
+    /// and runs `git branch --no-track <branch> <commit>`. Once Git has created the branch, returns it even
+    /// when the task is canceled; throws CancellationError only before that.
+    func createBranch(_ names: WorkNames, from base: NewWorktreeBase, fetchError: String?) async throws -> NewBranch {
         let startPoint = try await GitCommand.run(
             ["rev-parse", "--verify", "--quiet", "refs/remotes/\(base.startPoint)^{commit}"], in: base.main)
-        guard startPoint.status == 0 else {
+        let commit = String(decoding: startPoint.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard startPoint.status == 0, !commit.isEmpty else {
             throw NewWorktreeError.noStartPoint(branch: base.defaultBranch, fetchError: fetchError)
         }
 
@@ -146,17 +177,149 @@ nonisolated struct GitWorktreeCreator: Sendable {
         default: throw NewWorktreeError.git(ignored.errorLine ?? "git check-ignore exited with status \(ignored.status).")
         }
 
-        let destination = base.folder.appendingPathComponent(names.worktree, isDirectory: true)
-        try await git(["worktree", "add", "--no-track", "-b", names.branch, destination.path, base.startPoint],
-                      in: base.main)
+        try Task.checkCancellation()
+        // Only this command's exit status shows that startup created the branch, so it runs in a task that
+        // doesn't inherit cancellation, and its result is read even when startup is canceled meanwhile.
+        let arguments = ["branch", "--no-track", names.branch, commit]
+        _ = try await Task { try await git(arguments, in: base.main) }.value
+        return NewBranch(main: base.main, name: names.branch, startCommit: commit,
+                         destination: base.folder.appendingPathComponent(names.worktree, isDirectory: true))
+    }
 
-        let reloaded = try await catalog.list(in: repository.openedFolder)
-        guard reloaded.identity == repository.identity else { throw NewWorktreeError.mainUnavailable }
-        let expected = destination.resolvingSymlinksInPath().standardizedFileURL
+    /// Runs `git worktree add <destination> <branch>` and validates the new worktree in the list read again.
+    func addWorktree(_ branch: NewBranch, in repository: RepositoryWorktrees) async throws -> CreatedWorktree {
+        try await git(["worktree", "add", branch.destination.path, branch.name], in: branch.main)
+
+        let reloaded = try await list(repository)
+        let expected = branch.destination.resolvingSymlinksInPath().standardizedFileURL
         let worktree = reloaded.entries.first { $0.resolvedDirectory == expected }
-            ?? GitWorktree(directory: destination, isPrunable: false)
+            ?? GitWorktree(directory: branch.destination, isPrunable: false)
         let directory = try await catalog.validate(worktree, in: reloaded)
         return CreatedWorktree(directory: directory, selection: WorktreeSelection(worktree: worktree, repository: reloaded))
+    }
+
+    /// Reads the repository's worktrees again from its opened folder. Throws when it's no longer the same repository.
+    func list(_ repository: RepositoryWorktrees) async throws -> RepositoryWorktrees {
+        let reloaded = try await catalog.list(in: repository.openedFolder)
+        guard reloaded.identity == repository.identity else { throw NewWorktreeError.mainUnavailable }
+        return reloaded
+    }
+
+    /// Removes the worktree at branch.destination and the branch, unless they changed since startup created them
+    /// or something else uses them. Never throws; runs to the end even when the task is canceled.
+    func remove(_ branch: NewBranch) async -> WorktreeRemoval {
+        // GitCommand.run refuses to start in a canceled task, and stopping halfway would leave a worktree
+        // without its branch or the other way round.
+        await Task { await removeNow(branch) }.value
+    }
+
+    private func removeNow(_ branch: NewBranch) async -> WorktreeRemoval {
+        let path = branch.destination.path, name = branch.name, reference = "refs/heads/\(branch.name)"
+        let both = "\(path) and branch \(name)"
+        let records: [GitWorktreeCatalog.Record]
+        let tip: String?
+        do throws(RemovalFailure) {
+            let list = try await check(["worktree", "list", "--porcelain", "-z"], in: branch.main)
+            do {
+                records = try GitWorktreeCatalog.parse(list.stdout)
+            } catch {
+                throw RemovalFailure(reason: error.localizedDescription)
+            }
+            tip = try await self.tip(of: reference, in: branch.main)
+        } catch {
+            return .failed("Couldn't remove \(both): \(error.reason)")
+        }
+
+        let destination = resolvedPath(branch.destination)
+        let ours = records.first { !$0.isBare && resolvedPath($0.worktree.directory) == destination }
+        if let ours {
+            guard ours.branch == reference else {
+                return .kept("Kept \(both) because the worktree no longer has \(name) checked out.")
+            }
+            guard !ours.isLocked else { return .kept("Kept \(both) because the worktree is locked.") }
+            if !ours.worktree.isPrunable {
+                do throws(RemovalFailure) {
+                    let status = try await check(["status", "--porcelain", "-z", "--untracked-files=all"],
+                                                 in: branch.destination)
+                    guard status.stdout.isEmpty else { return .kept("Kept \(both) because the worktree has changes.") }
+                } catch {
+                    return .failed("Couldn't remove \(both): \(error.reason)")
+                }
+            }
+            guard tip == branch.startCommit else {
+                return .kept("Kept \(both) because the branch has changed since it was created.")
+            }
+            do throws(RemovalFailure) {
+                // Without --force, Git checks again that the worktree is clean and unlocked.
+                try await check(["worktree", "remove", branch.destination.path], in: branch.main)
+            } catch {
+                return .failed("Couldn't remove \(both): \(error.reason)")
+            }
+        }
+
+        guard let tip else { return .removed }
+        guard tip == branch.startCommit else {
+            return .kept("Kept branch \(name) because it has changed since it was created.")
+        }
+        if let other = records.first(where: {
+            $0.branch == reference && resolvedPath($0.worktree.directory) != destination
+        }) {
+            return .kept("Kept branch \(name) because it is checked out in \(other.worktree.directory.path).")
+        }
+        do throws(RemovalFailure) {
+            // -d would compare with the main worktree's HEAD, since the branch has no upstream. The tip was checked
+            // above, and -D still refuses a branch that a worktree has checked out.
+            try await check(["branch", "-D", name], in: branch.main)
+        } catch {
+            return .failed(ours == nil ? "Couldn't delete branch \(name): \(error.reason)"
+                                       : "Removed \(path), but couldn't delete branch \(name): \(error.reason)")
+        }
+        return .removed
+    }
+
+    /// The path with symbolic links resolved, also for a worktree whose folder was deleted.
+    private func resolvedPath(_ url: URL) -> String {
+        let folder = url.standardizedFileURL
+        guard !FileManager.default.fileExists(atPath: folder.path) else { return folder.resolvingSymlinksInPath().path }
+        return (resolvedPath(folder.deletingLastPathComponent()) as NSString).appendingPathComponent(folder.lastPathComponent)
+    }
+
+    /// The commit reference points to, or nil when it doesn't exist.
+    private func tip(of reference: String, in folder: URL) async throws(RemovalFailure) -> String? {
+        let arguments = ["rev-parse", "--verify", "--quiet", "\(reference)^{commit}"]
+        let output: GitOutput
+        do {
+            output = try await GitCommand.run(arguments, in: folder)
+        } catch {
+            throw RemovalFailure(reason: error.localizedDescription)
+        }
+        if output.status == 1, output.errorLine == nil { return nil }
+        guard output.status == 0 else { throw RemovalFailure(output, arguments) }
+        return String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @discardableResult
+    private func check(_ arguments: [String], in folder: URL) async throws(RemovalFailure) -> GitOutput {
+        let output: GitOutput
+        do {
+            output = try await GitCommand.run(arguments, in: folder)
+        } catch {
+            throw RemovalFailure(reason: error.localizedDescription)
+        }
+        guard output.status == 0 else { throw RemovalFailure(output, arguments) }
+        return output
+    }
+
+    private struct RemovalFailure: Error {
+        let reason: String
+
+        init(reason: String) {
+            self.reason = reason
+        }
+
+        init(_ output: GitOutput, _ arguments: [String]) {
+            reason = output.errorLine ?? "git \(arguments[0]) exited with status \(output.status)."
+        }
     }
 
     private func ignoreWorktrees(in main: URL) throws {

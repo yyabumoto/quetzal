@@ -18,6 +18,22 @@ final class GitWorktreeCatalogTests: XCTestCase {
         XCTAssertThrowsError(try GitWorktreeCatalog.parse(Data("worktree /tmp/".utf8) + Data([255, 0, 0])))
     }
 
+    func testPorcelainReadsHeadBranchAndLock() throws {
+        let head = "0123456789abcdef0123456789abcdef01234567"
+        let records = try GitWorktreeCatalog.parse(Data((
+            "worktree /tmp/main\0HEAD \(head)\0branch refs/heads/main\0\0"
+            + "worktree /tmp/detached\0HEAD \(head)\0detached\0locked\0\0"
+            + "worktree /tmp/locked\0HEAD \(head)\0branch refs/heads/feat/x\0locked in use\0prunable gone\0\0"
+            + "worktree /tmp/bare\0bare\0\0"
+        ).utf8))
+        XCTAssertEqual(records.map(\.worktree.directory.path), ["/tmp/main", "/tmp/detached", "/tmp/locked", "/tmp/bare"])
+        XCTAssertEqual(records.map(\.head), [head, head, head, nil])
+        XCTAssertEqual(records.map(\.branch), ["refs/heads/main", nil, "refs/heads/feat/x", nil])
+        XCTAssertEqual(records.map(\.isLocked), [false, true, true, false])
+        XCTAssertEqual(records.map(\.worktree.isPrunable), [false, false, true, false])
+        XCTAssertEqual(records.map(\.isBare), [false, false, false, true])
+    }
+
     func testListsLinkedFromSubfolderAndRejectsRemovedWorktree() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }

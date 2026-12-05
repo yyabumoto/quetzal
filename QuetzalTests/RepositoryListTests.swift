@@ -489,15 +489,42 @@ final class RepositoryListTests: XCTestCase {
         let repository = RepositoryID(), other = RepositoryID()
         let window = UUID(), another = UUID()
         XCTAssertFalse(list.hasSession(in: repository))
-        list.setSession(in: repository, window: window)
-        list.setSession(in: repository, window: another)
+        list.setSession(SessionPlace(repository: repository, worktree: nil), window: window)
+        list.setSession(SessionPlace(repository: repository, worktree: nil), window: another)
         XCTAssertTrue(list.hasSession(in: repository))
         XCTAssertFalse(list.hasSession(in: other))
-        list.setSession(in: nil, window: window)
+        list.setSession(nil, window: window)
         XCTAssertTrue(list.hasSession(in: repository))
-        list.setSession(in: other, window: another)
+        list.setSession(SessionPlace(repository: other, worktree: nil), window: another)
         XCTAssertFalse(list.hasSession(in: repository))
         XCTAssertTrue(list.hasSession(in: other))
+    }
+
+    func testIsUsingAWorktreeInAnotherWindow() throws {
+        let manager = FileManager.default
+        let root = URL(fileURLWithPath: "/private/tmp/QuetzalTests-\(UUID().uuidString)", isDirectory: true)
+        let folder = root.appendingPathComponent("worktree", isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let link = root.appendingPathComponent("link", isDirectory: true)
+        try manager.createSymbolicLink(at: link, withDestinationURL: folder)
+        let throughTmp = URL(fileURLWithPath: "/tmp/\(root.lastPathComponent)/worktree/", isDirectory: true)
+
+        let list = makeList()
+        let repository = RepositoryID()
+        let window = UUID(), another = UUID()
+        list.setSession(SessionPlace(repository: repository, worktree: link), window: window)
+        XCTAssertFalse(list.isUsing(folder, otherThan: window), "A window's own registration doesn't count.")
+        XCTAssertTrue(list.isUsing(folder, otherThan: another))
+        XCTAssertTrue(list.isUsing(throughTmp, otherThan: another))
+        XCTAssertFalse(list.isUsing(root, otherThan: another))
+
+        list.setSession(SessionPlace(repository: repository, worktree: nil), window: window)
+        XCTAssertFalse(list.isUsing(folder, otherThan: another), "A registration without a worktree doesn't count.")
+        list.setSession(SessionPlace(repository: repository, worktree: throughTmp), window: window)
+        XCTAssertTrue(list.isUsing(folder, otherThan: another))
+        list.setSession(nil, window: window)
+        XCTAssertFalse(list.isUsing(folder, otherThan: another))
     }
 
     // MARK: - Restoring selections

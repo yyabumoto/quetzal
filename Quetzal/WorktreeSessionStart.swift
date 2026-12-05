@@ -68,7 +68,10 @@ nonisolated struct WorktreeStartServices: Sendable {
     var base: @Sendable (RepositoryWorktrees) async throws -> NewWorktreeBase
     var fetch: @Sendable (NewWorktreeBase) async throws -> String?
     var takenNames: @Sendable (NewWorktreeBase, RepositoryWorktrees) async throws -> TakenNames
-    var create: @Sendable (WorkNames, NewWorktreeBase, RepositoryWorktrees, String?) async throws -> CreatedWorktree
+    var createBranch: @Sendable (WorkNames, NewWorktreeBase, String?) async throws -> NewBranch
+    var addWorktree: @Sendable (NewBranch, RepositoryWorktrees) async throws -> CreatedWorktree
+    var remove: @Sendable (NewBranch) async -> WorktreeRemoval
+    var list: @Sendable (RepositoryWorktrees) async throws -> RepositoryWorktrees
     var validate: @Sendable (WorktreeSelection) async throws -> URL
 
     static let live: WorktreeStartServices = {
@@ -77,7 +80,10 @@ nonisolated struct WorktreeStartServices: Sendable {
             base: { try await creator.base(for: $0) },
             fetch: { try await creator.fetch($0) },
             takenNames: { try await creator.takenNames($0, in: $1) },
-            create: { try await creator.create($0, from: $1, in: $2, fetchError: $3) },
+            createBranch: { try await creator.createBranch($0, from: $1, fetchError: $2) },
+            addWorktree: { try await creator.addWorktree($0, in: $1) },
+            remove: { await creator.remove($0) },
+            list: { try await creator.list($0) },
             validate: { try await GitWorktreeCatalog().validate($0.worktree, in: $0.repository) }
         )
     }()
@@ -90,13 +96,21 @@ final class WorktreeSessionStart {
         case naming
         case creating(branch: String)
         case starting(Provider)
+        /// Removing what a failed or canceled startup created. Can't be canceled.
+        case removing(branch: String)
 
         var label: String {
             switch self {
             case .naming: "Naming the worktree…"
             case .creating(let branch): "Creating \(branch)…"
             case .starting(let provider): "Starting \(provider.rawValue)…"
+            case .removing(let branch): "Removing \(branch)…"
             }
+        }
+
+        var canCancel: Bool {
+            if case .removing = self { return false }
+            return true
         }
     }
 
@@ -113,6 +127,15 @@ final class WorktreeSessionStart {
         let repository: RepositoryID
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
+        /// Set right before createBranch is called. From then on, canceling leaves removal to run.
+        var mayHaveCreated = false
+        /// The branch name shown while removing.
+        var branchName: String?
+        /// The task closing the CLI, set when startup fails or is canceled after starting it, awaited before removing.
+        var closing: Task<Void, Never>?
+        /// The worktree folder startup uses: the selected worktree's folder from start(), or the new worktree's folder
+        /// once addWorktree returns. Read by sessionPlace.
+        var worktree: URL?
     }
 
     private(set) var target: WorkTarget?
@@ -120,6 +143,8 @@ final class WorktreeSessionStart {
     /// The repository list isn't empty. Set by the window through repositoriesChanged.
     private(set) var hasRepository = false
     private(set) var error: String?
+    /// What removing a failed or canceled startup's branch and worktree left. Cleared with error.
+    private(set) var removal: WorktreeRemoval?
     private(set) var step: Step?
     /// The repository the CLI was last started in. Registers the session until it returns to setup.
     private var launchedRepository: RepositoryID?
@@ -213,15 +238,17 @@ final class WorktreeSessionStart {
         choose(next, sessionActive: sessionActive)
     }
 
-    /// The repository to register as having this window's session: the repository startup began in while starting,
-    /// the repository the session was started in while phase isn't .setup, otherwise nil. Never reads target.
-    func sessionRepository(_ phase: ChatSession.Phase) -> RepositoryID? {
-        if let attempt { return attempt.repository }
-        return phase == .setup ? nil : launchedRepository
+    /// Where this window's session is, for the window registry: while starting, the repository startup began in and
+    /// the worktree folder once it is known (the selected worktree, or the new worktree once added); while phase isn't
+    /// .setup, the repository the session was started in and session.worktree; otherwise nil. Never reads target.
+    func sessionPlace(_ session: ChatSession) -> SessionPlace? {
+        if let attempt { return SessionPlace(repository: attempt.repository, worktree: attempt.worktree) }
+        guard session.phase != .setup, let launchedRepository else { return nil }
+        return SessionPlace(repository: launchedRepository, worktree: session.worktree)
     }
 
-    /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, and error
-    /// when their repository is gone, and otherwise rebuilds them from their repository's current list unless starting.
+    /// Call whenever repositories.version changes. Updates hasRepository and clears target, pendingTarget, error, and
+    /// removal when their repository is gone, and otherwise rebuilds them from their repository's current list unless starting.
     /// If startup began in a removed repository, cancels it. If session isn't in setup
     /// and was started in a removed repository, closes it and returns the closing task; otherwise returns nil.
     /// Then re-evaluates a waiting restoration.
@@ -237,6 +264,7 @@ final class WorktreeSessionStart {
         if let target, repositories.entry(target.repositoryID) == nil {
             self.target = nil
             error = nil
+            removal = nil
         }
         if let pendingTarget, repositories.entry(pendingTarget.repositoryID) == nil {
             self.pendingTarget = nil
@@ -267,14 +295,18 @@ final class WorktreeSessionStart {
     }
 
     /// Starts a session with draft as its first message. Does nothing and returns nil unless canSend.
-    /// Clears the previous error, then calls executable, which may show a file panel.
-    /// onWorktreeCreated gets the list read again after creating a worktree: when the request has started on it,
-    /// or when startup failed after creating it.
+    /// Clears the previous error and removal, then calls executable, which may show a file panel.
+    /// onWorktreesChanged gets the list read again after creating a worktree, when the request has started on it,
+    /// and after removing what a failed or canceled startup created.
+    /// isInUseElsewhere tells whether another window has a starting or running session in a worktree folder.
+    /// Startup keeps what it created when it returns true for the new worktree's folder.
     @discardableResult
     func start(_ launch: SessionLaunch, session: ChatSession, executable: () -> ExecutableChoice,
-               onWorktreeCreated: @escaping (RepositoryID, RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
+               isInUseElsewhere: @escaping (URL) -> Bool,
+               onWorktreesChanged: @escaping (RepositoryID, RepositoryWorktrees) -> Void) -> Task<Void, Never>? {
         guard canSend, let target else { return nil }
         error = nil
+        removal = nil
         let url: URL
         switch executable() {
         case .found(let found):
@@ -285,37 +317,54 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        let next = Attempt(session: session, repository: target.repositoryID)
+        var next = Attempt(session: session, repository: target.repositoryID)
+        if case .existing(let selection, _) = target { next.worktree = selection.worktree.directory }
         attempt = next
         let message = draft
         switch target {
         case .newWorktree: step = .naming
         case .existing: step = .starting(launch.provider)
         }
+        let callbacks = Callbacks(isInUseElsewhere: isInUseElsewhere, onWorktreesChanged: onWorktreesChanged)
         let running = Task {
             await run(next.id, target: target, message: message, launch: launch, executable: url,
-                      session: session, onWorktreeCreated: onWorktreeCreated)
+                      session: session, callbacks: callbacks)
         }
         task = running
         return running
     }
 
     /// Stops startup. Keeps the message and shows no error. Returns the session to setup if the CLI was being started.
+    /// When startup may have created a branch, startup goes on to remove it and step becomes .removing until done.
+    /// Does nothing while removing.
     func cancel() {
-        guard let current = attempt else { return }
+        guard var current = attempt, step?.canCancel != false else { return }
         task?.cancel()
-        task = nil
-        if current.launched { current.session.closeImmediately() }
-        attempt = nil
-        step = nil
+        guard current.mayHaveCreated, let branch = current.branchName else {
+            task = nil
+            if current.launched { current.session.closeImmediately() }
+            attempt = nil
+            step = nil
+            return
+        }
+        // The run task removes what startup created once the CLI has exited, so the attempt stays until then.
+        if current.launched { current.closing = current.session.closeImmediately() }
+        attempt = current
+        step = .removing(branch: branch)
+    }
+
+    private struct Callbacks {
+        let isInUseElsewhere: (URL) -> Bool
+        let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
     }
 
     private func run(_ id: UUID, target: WorkTarget, message: String, launch: SessionLaunch, executable: URL,
-                     session: ChatSession, onWorktreeCreated: @escaping (RepositoryID, RepositoryWorktrees) -> Void) async {
+                     session: ChatSession, callbacks: Callbacks) async {
         let directory: URL
         var title: String?
         var notices: [String] = []
         var created: CreatedWorktree?
+        var branch: NewBranch?
         switch target {
         case .existing(let selection, _):
             do {
@@ -343,8 +392,14 @@ final class WorktreeSessionStart {
                 unique = try await uniqued(names, base: base, repository: repository)
                 guard isCurrent(id) else { return }
                 step = .creating(branch: unique.branch)
-                let worktree = try await services.create(unique, base, repository, fetchError)
-                guard isCurrent(id) else { return }
+                attempt?.mayHaveCreated = true
+                attempt?.branchName = unique.branch
+                let newBranch = try await services.createBranch(unique, base, fetchError)
+                branch = newBranch
+                guard isCurrent(id) else { throw CancellationError() }
+                let worktree = try await services.addWorktree(newBranch, repository)
+                attempt?.worktree = worktree.directory
+                guard isCurrent(id) else { throw CancellationError() }
                 created = worktree
                 directory = worktree.directory
                 title = unique.session
@@ -354,9 +409,15 @@ final class WorktreeSessionStart {
                 }
                 step = .starting(launch.provider)
             } catch {
-                guard isCurrent(id) else { return }
-                finish()
-                self.error = error.localizedDescription
+                // Once a branch may have been created, cancel() leaves the attempt for this task to finish.
+                guard attempt?.id == id else { return }
+                let reason = Task.isCancelled ? nil : error.localizedDescription
+                if let branch {
+                    await removeCreated(branch, in: target, error: reason, callbacks: callbacks)
+                } else {
+                    finish()
+                    self.error = reason
+                }
                 return
             }
         }
@@ -365,30 +426,63 @@ final class WorktreeSessionStart {
         launchedRepository = attempt?.repository
         await session.start(worktree: directory, settings: launch.settings, executable: executable,
                             provider: launch.provider, title: title, notices: notices)
-        guard isCurrent(id) else { return }
-        if session.phase == .ready {
+        if isCurrent(id), session.phase == .ready {
             let accepted = await session.send(message)
-            guard isCurrent(id) else { return }
-            if accepted {
+            if isCurrent(id), accepted {
                 finish()
                 draft = ""
                 if let created {
-                    onWorktreeCreated(target.repositoryID, created.selection.repository)
+                    callbacks.onWorktreesChanged(target.repositoryID, created.selection.repository)
                     self.target = .existing(created.selection, target.repositoryID)
                     record(self.target)
                 }
                 return
             }
         }
-        // notice is cleared by closeImmediately, so read it first.
-        let reason = session.notice ?? "Couldn't start \(launch.provider.rawValue)."
-        session.closeImmediately()
-        finish()
-        error = reason
-        if let created {
-            onWorktreeCreated(target.repositoryID, created.selection.repository)
-            self.target = .newWorktree(created.selection.repository, target.repositoryID)
+        guard attempt?.id == id else { return }
+        let reason: String?
+        if Task.isCancelled {
+            // cancel() has closed the session and kept the closing task in the attempt.
+            reason = nil
+        } else {
+            // notice is cleared by closeImmediately, so read it first.
+            reason = session.notice ?? "Couldn't start \(launch.provider.rawValue)."
+            attempt?.closing = session.closeImmediately()
         }
+        guard let branch else {
+            finish()
+            error = reason
+            return
+        }
+        await removeCreated(branch, in: target, error: reason, callbacks: callbacks)
+    }
+
+    /// Removes what startup created once the CLI has exited, then returns to setup with error and the result.
+    private func removeCreated(_ branch: NewBranch, in target: WorkTarget, error reason: String?,
+                               callbacks: Callbacks) async {
+        step = .removing(branch: branch.name)
+        await attempt?.closing?.value
+        let repository = target.repository, services = services
+        let result: WorktreeRemoval
+        let reloaded: RepositoryWorktrees?
+        // Removal and reading the list again run in tasks that don't inherit cancellation, so a canceled
+        // startup still finishes them.
+        if callbacks.isInUseElsewhere(branch.destination) {
+            result = .kept("Kept \(branch.destination.path) and branch \(branch.name) "
+                           + "because another Quetzal window is using the worktree.")
+            reloaded = await Task { try? await services.list(repository) }.value
+        } else {
+            (result, reloaded) = await Task {
+                (await services.remove(branch), try? await services.list(repository))
+            }.value
+        }
+        finish()
+        if let reloaded { callbacks.onWorktreesChanged(target.repositoryID, reloaded) }
+        // The repository may have been removed from the sidebar meanwhile, which clears the target.
+        guard self.target?.repositoryID == target.repositoryID else { return }
+        error = reason
+        removal = result == .removed ? nil : result
+        if let reloaded { self.target = .newWorktree(reloaded, target.repositoryID) }
     }
 
     private func uniqued(_ names: WorkNames, base: NewWorktreeBase, repository: RepositoryWorktrees) async throws -> WorkNames {
@@ -420,6 +514,7 @@ final class WorktreeSessionStart {
         if let target, target.isSame(as: next) { return }
         target = next
         error = nil
+        removal = nil
     }
 
     private func record(_ choice: WorkTarget?) {

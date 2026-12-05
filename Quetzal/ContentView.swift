@@ -30,7 +30,8 @@ struct ContentView: View {
             Group {
                 if session.phase == .setup || worktreeStart.isStarting {
                     StartView(state: worktreeStart, session: session,
-                              onWorktreeCreated: { repositories.show($1, in: $0) })
+                              isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) },
+                              onWorktreesChanged: { repositories.show($1, in: $0) })
                 } else {
                     ChatView(session: session)
                 }
@@ -51,11 +52,12 @@ struct ContentView: View {
             Button("Remove", role: .destructive) { repositories.remove(id) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("A session is running in this repository. Removing it ends the session, and the conversation can't be "
-                 + "restored. The folder isn't changed.")
+            Text("A session is running or starting in this repository. Removing it ends the session, and the conversation "
+                 + "can't be restored. The folder isn't changed, except that a startup that is stopped removes the branch "
+                 + "and worktree it created.")
         }
-        .onChange(of: worktreeStart.sessionRepository(session.phase), initial: true) { _, id in
-            repositories.setSession(in: id, window: windowID)
+        .onChange(of: worktreeStart.sessionPlace(session), initial: true) { _, place in
+            repositories.setSession(place, window: windowID)
         }
         .onChange(of: repositories.version, initial: true) {
             worktreeStart.repositoriesChanged(repositories, session: session)
@@ -75,7 +77,7 @@ struct ContentView: View {
         }
         .onDisappear {
             worktreeStart.cancel()
-            repositories.setSession(in: nil, window: windowID)
+            repositories.setSession(nil, window: windowID)
             Task { await session.close() }
         }
     }
@@ -131,7 +133,8 @@ struct ContentView: View {
 struct StartView: View {
     @Bindable var state: WorktreeSessionStart
     let session: ChatSession
-    let onWorktreeCreated: (RepositoryID, RepositoryWorktrees) -> Void
+    let isInUseElsewhere: (URL) -> Bool
+    let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
     @State private var provider = Provider.codex
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()
@@ -145,10 +148,17 @@ struct StartView: View {
                         ProgressView().controlSize(.small)
                         Text(step.label)
                         Spacer()
-                        Button("Cancel", action: state.cancel)
+                        if step.canCancel { Button("Cancel", action: state.cancel) }
                     }
-                } else if let error = state.error {
-                    Text(error).foregroundStyle(.red)
+                } else {
+                    if let error = state.error {
+                        Text(error).foregroundStyle(.red)
+                    }
+                    switch state.removal {
+                    case .failed(let reason): Text(reason).foregroundStyle(.red)
+                    case .kept(let reason): Text(reason).foregroundStyle(.secondary)
+                    case .removed, nil: EmptyView()
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -221,7 +231,8 @@ struct StartView: View {
         let provider = self.provider
         let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
         state.start(SessionLaunch(provider: provider, settings: settings), session: session,
-                    executable: { Self.chooseExecutable(provider) }, onWorktreeCreated: onWorktreeCreated)
+                    executable: { Self.chooseExecutable(provider) }, isInUseElsewhere: isInUseElsewhere,
+                    onWorktreesChanged: onWorktreesChanged)
     }
 
     private static func chooseExecutable(_ provider: Provider) -> ExecutableChoice {

@@ -231,6 +231,11 @@ nonisolated struct GitWorktreeCatalog: Sendable {
     struct Record {
         let worktree: GitWorktree
         let isBare: Bool
+        /// The `HEAD` line's object ID. nil for a bare entry.
+        let head: String?
+        /// The `branch` line, for example "refs/heads/main". nil when detached or bare.
+        let branch: String?
+        let isLocked: Bool
     }
 
     static func parse(_ output: Data) throws -> [Record] {
@@ -242,13 +247,20 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         var directory: URL?
         var isBare = false
         var isPrunable = false
+        var head: String?
+        var branch: String?
+        var isLocked = false
         for field in fields.dropLast() {
             if field.isEmpty {
                 guard let root = directory else { throw CatalogError.unexpectedOutput }
-                records.append(Record(worktree: GitWorktree(directory: root, isPrunable: isPrunable), isBare: isBare))
+                records.append(Record(worktree: GitWorktree(directory: root, isPrunable: isPrunable), isBare: isBare,
+                                      head: head, branch: branch, isLocked: isLocked))
                 directory = nil
                 isBare = false
                 isPrunable = false
+                head = nil
+                branch = nil
+                isLocked = false
             } else if directory == nil {
                 let prefix = "worktree ".utf8
                 guard field.starts(with: prefix),
@@ -260,9 +272,18 @@ nonisolated struct GitWorktreeCatalog: Sendable {
                 if name.elementsEqual("worktree".utf8) { throw CatalogError.unexpectedOutput }
                 if name.elementsEqual("bare".utf8) { isBare = true }
                 if name.elementsEqual("prunable".utf8) { isPrunable = true }
+                if name.elementsEqual("locked".utf8) { isLocked = true }
+                if name.elementsEqual("HEAD".utf8) { head = value(of: field, after: name) }
+                if name.elementsEqual("branch".utf8) { branch = value(of: field, after: name) }
             }
         }
         return records
+    }
+
+    /// The text after "<name> ", or nil when there is none or it isn't UTF-8.
+    private static func value(of field: Data.SubSequence, after name: Data.SubSequence) -> String? {
+        guard field.count > name.count + 1 else { return nil }
+        return String(bytes: field.dropFirst(name.count + 1), encoding: .utf8)
     }
 
     private enum CatalogError: LocalizedError {

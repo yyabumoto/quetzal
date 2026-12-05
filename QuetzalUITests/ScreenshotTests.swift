@@ -27,6 +27,12 @@ final class ScreenshotTests: XCTestCase {
     func testStartingDark() { captureStarting("dark") }
     func testStartupFailedLight() { captureStartupFailed("light") }
     func testStartupFailedDark() { captureStartupFailed("dark") }
+    func testRemovingLight() { captureRemoving("light") }
+    func testRemovingDark() { captureRemoving("dark") }
+    func testRemovalFailedLight() { captureRemovalFailed("light") }
+    func testRemovalFailedDark() { captureRemovalFailed("dark") }
+    func testWorktreeKeptLight() { captureWorktreeKept("light") }
+    func testWorktreeKeptDark() { captureWorktreeKept("dark") }
     func testSessionInProgressLight() { captureSessionInProgress("light") }
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
@@ -87,6 +93,40 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts["Couldn't create the worktree: fatal: invalid reference: origin/main"]),
              .enabled(app.buttons["Send"])]
         }
+    }
+
+    private static let newWorktree = "/Users/example/Developer/quetzal/.worktrees/copy-agent-message"
+    private static let launchFailure = "Codex exited: error: not signed in"
+
+    private func captureRemoving(_ appearance: String) {
+        capture("removing", appearance) { app in
+            [.exists(app.staticTexts["Removing feat/copy-agent-message…"]), .absent(app.buttons["Cancel"]),
+             .disabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureRemovalFailed(_ appearance: String) {
+        capture("removal-failed", appearance) { app in
+            [.exists(app.staticTexts[Self.launchFailure]),
+             .exists(staticText("Couldn't remove \(Self.newWorktree) and branch feat/copy-agent-message: "
+                                + "error: failed to delete '\(Self.newWorktree)': Permission denied", in: app)),
+             .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureWorktreeKept(_ appearance: String) {
+        capture("worktree-kept", appearance) { app in
+            [.exists(app.staticTexts[Self.launchFailure]),
+             .exists(staticText("Kept \(Self.newWorktree) and branch feat/copy-agent-message because the worktree "
+                                + "has changes.", in: app)),
+             .exists(app.staticTexts["copy-agent-message"]),
+             .enabled(app.buttons["Send"])]
+        }
+    }
+
+    /// The static text showing text. Subscripting staticTexts rejects identifiers longer than 128 characters.
+    private func staticText(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text)).firstMatch
     }
 
     private func captureSessionInProgress(_ appearance: String) {
