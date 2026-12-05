@@ -155,6 +155,8 @@ struct UIFixture: Equatable {
                                                          : "fatal: the UI fixture can't create worktrees")
             },
             addWorktree: { _, _ in throw NewWorktreeError.git("fatal: the UI fixture can't create worktrees") },
+            remove: { _ in .removed },
+            list: { $0 },
             validate: { $0.worktree.directory }
         )
         return WorktreeSessionStart(namer: namer, services: services)
@@ -226,7 +228,7 @@ struct UIFixture: Equatable {
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
-                                onWorktreeCreated: { repositories.show($1, in: $0) })
+                                isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) })
             _ = await wait(until: deadline) {
                 scenario == .starting ? worktreeStart.step == .creating(branch: "feat/copy-agent-message")
                                       : worktreeStart.error != nil
