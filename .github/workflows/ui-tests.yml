@@ -1,0 +1,89 @@
+name: UI Tests
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui-tests:
+    name: UI Tests (${{ matrix.macos }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - macos: macOS 26
+            runner: macos-26
+            xcode: /Applications/Xcode_26.6.app/Contents/Developer
+          - macos: macOS 27
+            runner: xcode-27
+            xcode: /Applications/Xcode_27.2.app/Contents/Developer
+    env:
+      DEVELOPER_DIR: ${{ matrix.xcode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Check UI test prerequisites
+        run: |
+          automation_status=$(automationmodetool)
+          printf '%s\n' "$automation_status"
+          if [[ "$automation_status" != *"DOES NOT REQUIRE user authentication"* ]]; then
+            echo "::error::Automation Mode requires authentication on this runner."
+            exit 1
+          fi
+
+          if pgrep -x Quetzal; then
+            echo "::error::Quetzal is already running."
+            exit 1
+          else
+            pgrep_status=$?
+            if [[ "$pgrep_status" -ne 1 ]]; then
+              echo "::error::Unable to check whether Quetzal is running."
+              exit "$pgrep_status"
+            fi
+          fi
+
+      - name: Run UI tests
+        id: run-tests
+        run: |
+          xcodebuild test \
+            -project Quetzal.xcodeproj \
+            -scheme QuetzalUITests \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/UITests.xcresult"
+
+      - name: Export screenshots
+        id: export-results
+        if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
+        run: |
+          if [[ -d "$RUNNER_TEMP/UITests.xcresult" ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+            xcrun xcresulttool export attachments \
+              --path "$RUNNER_TEMP/UITests.xcresult" \
+              --output-path "$RUNNER_TEMP/screenshots"
+          fi
+
+      - name: Upload UI test results
+        if: ${{ !cancelled() && steps.export-results.outputs.available == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-test-results-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/UITests.xcresult
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: error
