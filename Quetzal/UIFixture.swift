@@ -9,6 +9,9 @@ struct UIFixture: Equatable {
         case newWorktreeUnavailable = "new-worktree-unavailable"
         case starting
         case startupFailed = "startup-failed"
+        case removing
+        case removalFailed = "removal-failed"
+        case worktreeKept = "worktree-kept"
         case sessionInProgress = "session-in-progress"
         case pendingApproval = "pending-approval"
         case errorNotice = "error-notice"
@@ -97,6 +100,21 @@ struct UIFixture: Equatable {
 
     static let message = "Add a Copy button to each agent message so I can copy the response."
     static let proposal = NameProposal(type: "feat", slug: "copy-agent-message", title: "Copy agent messages")
+    static let newBranch = NewBranch(main: folder, name: "feat/copy-agent-message",
+                                     startCommit: "4f2c1e8a9b7d6c5e3f1a0b9c8d7e6f5a4b3c2d1e",
+                                     destination: folder.appendingPathComponent(".worktrees/copy-agent-message",
+                                                                                isDirectory: true))
+    /// The repository read again after the new worktree was added.
+    static let repositoryWithNewWorktree = RepositoryWorktrees(
+        openedFolder: repository.openedFolder, identity: repository.identity,
+        entries: repository.entries + [GitWorktree(directory: newBranch.destination, isPrunable: false)],
+        mainLocation: repository.mainLocation, newWorktree: repository.newWorktree
+    )
+    /// Why the CLI fails to start in the scenarios that remove what startup created.
+    static let launchFailure = "Codex exited: error: not signed in"
+    static let removalFailure = "Couldn't remove \(newBranch.destination.path) and branch \(newBranch.name): "
+        + "error: failed to delete '\(newBranch.destination.path)': Permission denied"
+    static let keptReason = "Kept \(newBranch.destination.path) and branch \(newBranch.name) because the worktree has changes."
 
     static let firstPrompt = "Summarize the open issues in this repository."
     static let firstReply = "There are three open issues: the sidebar empty state, the status line layout, and screenshot capture."
@@ -113,8 +131,9 @@ struct UIFixture: Equatable {
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .settings,
-             .severalRepositories, .repositoryAdded, .repositoryUnreadable, .repositoryLoading:
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
+             .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
+             .repositoryLoading:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -132,15 +151,26 @@ struct UIFixture: Equatable {
         }
     }
 
+    /// The scenarios where startup creates the worktree, the CLI fails to start, and startup removes what it created.
+    private var removesCreated: Bool {
+        [.removing, .removalFailed, .worktreeKept].contains(scenario)
+    }
+
     func makeSession() -> ChatSession {
         let turns = exchanges.map(\.turn)
         let disconnect = scenario == .errorNotice ? CodexFailure.disconnected.message : nil
-        return ChatSession(namer: .fallbackOnly) { _, _ in FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect) }
+        let startFailure = removesCreated ? Self.launchFailure : nil
+        return ChatSession(namer: .fallbackOnly) { _, _ in
+            FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect, startFailure: startFailure)
+        }
     }
 
     func makeWorktreeStart() -> WorktreeSessionStart {
         let proposal = Self.proposal, folder = Self.folder
         let holdsFetch = scenario == .starting, failsCreation = scenario == .startupFailed
+        let createsWorktree = removesCreated, current = scenario
+        let branch = Self.newBranch, reloaded = Self.repositoryWithNewWorktree
+        let removalFailure = Self.removalFailure, keptReason = Self.keptReason
         let namer = WorkNamer(model: { _ in nil }, propose: { _ in proposal })
         let services = WorktreeStartServices(
             base: { _ in NewWorktreeBase(main: folder, defaultBranch: "main") },
@@ -151,12 +181,27 @@ struct UIFixture: Equatable {
             },
             takenNames: { _, _ in .none },
             createBranch: { _, _, _ in
+                if createsWorktree { return branch }
                 throw NewWorktreeError.git(failsCreation ? "fatal: invalid reference: origin/main"
                                                          : "fatal: the UI fixture can't create worktrees")
             },
-            addWorktree: { _, _ in throw NewWorktreeError.git("fatal: the UI fixture can't create worktrees") },
-            remove: { _ in .removed },
-            list: { $0 },
+            addWorktree: { branch, _ in
+                guard createsWorktree else { throw NewWorktreeError.git("fatal: the UI fixture can't create worktrees") }
+                return CreatedWorktree(directory: branch.destination, selection: WorktreeSelection(
+                    worktree: GitWorktree(directory: branch.destination, isPrunable: false), repository: reloaded))
+            },
+            remove: { _ in
+                switch current {
+                case .removing:
+                    // Keeps the removing scenario on "Removing <branch>…" until the window closes.
+                    try? await Task.sleep(for: .seconds(3600))
+                    return .removed
+                case .removalFailed: return .failed(removalFailure)
+                case .worktreeKept: return .kept(keptReason)
+                default: return .removed
+                }
+            },
+            list: { createsWorktree ? reloaded : $0 },
             validate: { $0.worktree.directory }
         )
         return WorktreeSessionStart(namer: namer, services: services)
@@ -175,8 +220,8 @@ struct UIFixture: Equatable {
         case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
-             .sessionInProgress, .pendingApproval, .errorNotice, .settings: return []
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
+             .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings: return []
         }
     }
 
@@ -224,14 +269,18 @@ struct UIFixture: Equatable {
         case .newWorktree, .newWorktreeUnavailable:
             worktreeStart.draft = Self.message
             return
-        case .starting, .startupFailed:
+        case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept:
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
                                 isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) })
             _ = await wait(until: deadline) {
-                scenario == .starting ? worktreeStart.step == .creating(branch: "feat/copy-agent-message")
-                                      : worktreeStart.error != nil
+                switch scenario {
+                case .starting: worktreeStart.step == .creating(branch: "feat/copy-agent-message")
+                case .removing: worktreeStart.step == .removing(branch: "feat/copy-agent-message")
+                case .removalFailed, .worktreeKept: worktreeStart.removal != nil
+                default: worktreeStart.error != nil
+                }
             }
             return
         default:
@@ -287,7 +336,8 @@ struct UIFixture: Equatable {
         _ = await wait(until: deadline) {
             switch scenario {
             case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
-                 .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable, .repositoryLoading: true
+                 .removing, .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded,
+                 .repositoryUnreadable, .repositoryLoading: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -315,16 +365,19 @@ actor FixtureAgentClient: AgentClient {
     private let continuation: AsyncThrowingStream<AgentEvent, Error>.Continuation
     private let turns: [FixtureTurn]
     private let disconnectAfterLastTurn: String?
+    private let startFailure: String?
     private var sent = 0
 
-    init(turns: [FixtureTurn], disconnectAfterLastTurn: String?) {
+    init(turns: [FixtureTurn], disconnectAfterLastTurn: String?, startFailure: String? = nil) {
         (events, continuation) = AsyncThrowingStream.makeStream()
         self.turns = turns
         self.disconnectAfterLastTurn = disconnectAfterLastTurn
+        self.startFailure = startFailure
     }
 
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
-        "fixture-thread"
+        if let startFailure { throw CodexFailure(startFailure) }
+        return "fixture-thread"
     }
 
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String {
