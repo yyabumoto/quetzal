@@ -277,6 +277,252 @@ final class GitWorktreeCreatorTests: XCTestCase {
         XCTAssertThrowsError(try output(["rev-parse", "--verify", "refs/heads/feat/canceled"], in: clone))
     }
 
+    // MARK: - Removing
+
+    /// Creates feat/<description> from origin/main, and its worktree unless withWorktree is false.
+    private func created(_ description: String, withWorktree: Bool = true) async throws -> NewBranch {
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository)
+        let branch = try await creator.createBranch(names(description), from: base, fetchError: nil)
+        if withWorktree { _ = try await creator.addWorktree(branch, in: repository) }
+        return branch
+    }
+
+    private func hasBranch(_ branch: NewBranch) -> Bool {
+        (try? output(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch.name)"], in: clone)) != nil
+    }
+
+    private func isListed(_ branch: NewBranch) throws -> Bool {
+        let suffix = "/.worktrees/\(branch.destination.lastPathComponent)"
+        return try output(["worktree", "list", "--porcelain"], in: clone).split(separator: "\n")
+            .contains { $0.hasPrefix("worktree ") && $0.hasSuffix(suffix) }
+    }
+
+    private func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// Asserts that both the worktree and the branch are still there and that remove kept them for reason.
+    private func assertKept(_ branch: NewBranch, because reason: String, file: StaticString = #filePath,
+                            line: UInt = #line) async throws {
+        let removal = await GitWorktreeCreator().remove(branch)
+        XCTAssertEqual(removal, .kept("Kept \(branch.destination.path) and branch \(branch.name) because \(reason)"),
+                       file: file, line: line)
+        XCTAssertTrue(exists(branch.destination), file: file, line: line)
+        XCTAssertTrue(try isListed(branch), file: file, line: line)
+        XCTAssertTrue(hasBranch(branch), file: file, line: line)
+    }
+
+    func testRemovesCleanWorktreeAndBranch() async throws {
+        let branch = try await created("clean")
+        XCTAssertTrue(exists(branch.destination))
+        let removal = await GitWorktreeCreator().remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertNil(removal.message)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertFalse(try isListed(branch))
+        XCTAssertFalse(hasBranch(branch))
+        XCTAssertFalse(exists(clone.appendingPathComponent(".git/logs/refs/heads/feat/clean")))
+    }
+
+    func testKeepsWorktreeWithUntrackedFile() async throws {
+        let branch = try await created("untracked")
+        let notes = branch.destination.appendingPathComponent("notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false)
+        try Data("note\n".utf8).write(to: notes.appendingPathComponent("new.txt"))
+        try await assertKept(branch, because: "the worktree has changes.")
+    }
+
+    func testKeepsWorktreeWithModifiedOrStagedFile() async throws {
+        try Data("a\n".utf8).write(to: remote.appendingPathComponent("tracked.txt"))
+        try git(["add", "tracked.txt"], in: remote)
+        try commit(in: remote)
+        try git(["fetch", "--quiet", "origin"], in: clone)
+
+        let modified = try await created("modified")
+        try Data("b\n".utf8).write(to: modified.destination.appendingPathComponent("tracked.txt"))
+        try await assertKept(modified, because: "the worktree has changes.")
+
+        let staged = try await created("staged")
+        try Data("new\n".utf8).write(to: staged.destination.appendingPathComponent("staged.txt"))
+        try git(["add", "staged.txt"], in: staged.destination)
+        try await assertKept(staged, because: "the worktree has changes.")
+    }
+
+    func testRemovesWorktreeWithOnlyIgnoredFiles() async throws {
+        try Data("ignored.txt\n".utf8).write(to: clone.appendingPathComponent(".git/info/exclude"))
+        let branch = try await created("ignored")
+        try Data("cache\n".utf8).write(to: branch.destination.appendingPathComponent("ignored.txt"))
+        let removal = await GitWorktreeCreator().remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertFalse(hasBranch(branch))
+    }
+
+    func testKeepsWorktreeWhoseBranchHasNewCommits() async throws {
+        let branch = try await created("committed")
+        try commit(in: branch.destination)
+        try await assertKept(branch, because: "the branch has changed since it was created.")
+    }
+
+    func testKeepsWorktreeThatNoLongerHasTheBranchCheckedOut() async throws {
+        let switched = try await created("switched")
+        try git(["switch", "--quiet", "-c", "side"], in: switched.destination)
+        try await assertKept(switched, because: "the worktree no longer has feat/switched checked out.")
+
+        let detached = try await created("detached")
+        try git(["switch", "--quiet", "--detach"], in: detached.destination)
+        try await assertKept(detached, because: "the worktree no longer has feat/detached checked out.")
+    }
+
+    func testKeepsLockedWorktree() async throws {
+        let branch = try await created("locked")
+        try git(["worktree", "lock", branch.destination.path], in: clone)
+        try await assertKept(branch, because: "the worktree is locked.")
+    }
+
+    func testRemovesWhatAFailedWorktreeAddLeft() async throws {
+        let hooks = root.appendingPathComponent("hooks", isDirectory: true)
+        try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: false)
+        let hook = hooks.appendingPathComponent("post-checkout")
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        try git(["config", "core.hooksPath", hooks.path], in: clone)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository)
+        let branch = try await creator.createBranch(names("hooked"), from: base, fetchError: nil)
+        do {
+            _ = try await creator.addWorktree(branch, in: repository)
+            XCTFail("A failing post-checkout hook must fail.")
+        } catch is NewWorktreeError {}
+        XCTAssertTrue(exists(branch.destination))
+
+        let removal = await creator.remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertFalse(try isListed(branch))
+        XCTAssertFalse(hasBranch(branch))
+    }
+
+    func testKeepsAFolderThatWasAlreadyAtTheDestination() async throws {
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository)
+        let branch = try await creator.createBranch(names("occupied"), from: base, fetchError: nil)
+        try FileManager.default.createDirectory(at: branch.destination, withIntermediateDirectories: true)
+        let kept = branch.destination.appendingPathComponent("keep.txt")
+        try Data("mine\n".utf8).write(to: kept)
+        do {
+            _ = try await creator.addWorktree(branch, in: repository)
+            XCTFail("An existing destination must fail.")
+        } catch is NewWorktreeError {}
+
+        let removal = await creator.remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(hasBranch(branch))
+        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "mine\n")
+    }
+
+    func testKeepsBranchCheckedOutInAnotherWorktree() async throws {
+        let branch = try await created("elsewhere", withWorktree: false)
+        let other = root.appendingPathComponent("other", isDirectory: true)
+        try git(["worktree", "add", "--quiet", other.path, branch.name], in: clone)
+        let removal = await GitWorktreeCreator().remove(branch)
+        guard case .kept(let message) = removal else { return XCTFail("Unexpected result: \(removal)") }
+        XCTAssertTrue(message.hasPrefix("Kept branch feat/elsewhere because it is checked out in /"), message)
+        XCTAssertTrue(message.hasSuffix("/other."), message)
+        XCTAssertTrue(hasBranch(branch))
+        XCTAssertTrue(exists(other))
+    }
+
+    func testRemovesWhenTheMainWorktreeIsOnAnUnrelatedBranch() async throws {
+        let branch = try await created("unrelated")
+        try git(["switch", "--quiet", "--orphan", "lonely"], in: clone)
+        try commit(in: clone)
+        let removal = await GitWorktreeCreator().remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertFalse(hasBranch(branch))
+    }
+
+    func testRemovesWorktreeWhoseFolderWasDeleted() async throws {
+        let branch = try await created("deleted")
+        try FileManager.default.removeItem(at: branch.destination)
+        let removal = await GitWorktreeCreator().remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(try isListed(branch))
+        XCTAssertFalse(hasBranch(branch))
+    }
+
+    func testNothingToRemoveIsRemoved() async throws {
+        let branch = NewBranch(main: clone, name: "feat/never", startCommit: try output(["rev-parse", "HEAD"], in: clone),
+                               destination: clone.appendingPathComponent(".worktrees/never", isDirectory: true))
+        let removal = await GitWorktreeCreator().remove(branch)
+        XCTAssertEqual(removal, .removed)
+    }
+
+    func testFailedWorktreeRemovalKeepsTheBranch() async throws {
+        let branch = try await created("stuck")
+        let folder = clone.appendingPathComponent(".worktrees", isDirectory: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let removal = await GitWorktreeCreator().remove(branch)
+        guard case .failed(let message) = removal else { return XCTFail("Unexpected result: \(removal)") }
+        let prefix = "Couldn't remove \(branch.destination.path) and branch feat/stuck: "
+        XCTAssertTrue(message.hasPrefix(prefix), message)
+        XCTAssertGreaterThan(message.count, prefix.count)
+        XCTAssertEqual(removal.message, message)
+        XCTAssertTrue(hasBranch(branch))
+    }
+
+    func testFailedBranchDeletionAfterRemovingTheWorktree() async throws {
+        let branch = try await created("held-ref")
+        try Data().write(to: clone.appendingPathComponent(".git/refs/heads/feat/held-ref.lock"))
+        let removal = await GitWorktreeCreator().remove(branch)
+        guard case .failed(let message) = removal else { return XCTFail("Unexpected result: \(removal)") }
+        XCTAssertTrue(message.hasPrefix("Removed \(branch.destination.path), but couldn't delete branch feat/held-ref: "
+                                        + "error: could not delete reference"), message)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertTrue(hasBranch(branch))
+    }
+
+    func testFailedBranchDeletionWithoutWorktree() async throws {
+        let branch = try await created("held-ref", withWorktree: false)
+        try Data().write(to: clone.appendingPathComponent(".git/refs/heads/feat/held-ref.lock"))
+        let removal = await GitWorktreeCreator().remove(branch)
+        guard case .failed(let message) = removal else { return XCTFail("Unexpected result: \(removal)") }
+        XCTAssertTrue(message.hasPrefix("Couldn't delete branch feat/held-ref: error: could not delete reference"), message)
+        XCTAssertTrue(hasBranch(branch))
+    }
+
+    func testUnreadableRepositoryFails() async throws {
+        let existing = try await created("unreadable", withWorktree: false)
+        let missing = root.appendingPathComponent("missing", isDirectory: true)
+        let branch = NewBranch(main: missing, name: existing.name, startCommit: existing.startCommit,
+                               destination: missing.appendingPathComponent(".worktrees/unreadable", isDirectory: true))
+        let removal = await GitWorktreeCreator().remove(branch)
+        guard case .failed(let message) = removal else { return XCTFail("Unexpected result: \(removal)") }
+        XCTAssertTrue(message.hasPrefix("Couldn't remove \(branch.destination.path) and branch feat/unreadable: "
+                                        + "fatal: cannot change to"), message)
+        XCTAssertTrue(hasBranch(existing))
+    }
+
+    func testRemovalRunsToTheEndInACanceledTask() async throws {
+        let branch = try await created("canceled-removal")
+        let creator = GitWorktreeCreator()
+        let task = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await creator.remove(branch)
+        }
+        task.cancel()
+        let removal = await task.value
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertFalse(hasBranch(branch))
+    }
+
     private func canonical(_ url: URL) -> URL {
         url.resolvingSymlinksInPath().standardizedFileURL
     }
