@@ -18,12 +18,16 @@ struct MockServer {
             print(json.dumps(message, ensure_ascii=False), flush=True)
         def response(request, result): send({"id":request["id"], "result":result})
         def notify(method, params): send({"method":method, "params":params})
-        def start(expected=None):
+        def handshake():
             assert sys.argv[1:] == ["app-server", "--stdio"]
+            with open("pid.tmp", "w") as marker: marker.write(str(os.getpid()))
+            os.rename("pid.tmp", "pid")
             req = read()
             assert req["method"] == "initialize" and req["params"]["clientInfo"]["name"]
             response(req, {})
             assert read()["method"] == "initialized"
+        def start(expected=None):
+            handshake()
             req = read()
             assert req["method"] == "thread/start" and os.path.samefile(req["params"]["cwd"], os.getcwd())
             assert set(req["params"]) <= {"cwd","model","config"}
@@ -37,6 +41,12 @@ struct MockServer {
             if effort is not None: expected["effort"] = effort
             assert req["params"] == expected, req
             return req
+        def resumed(expected, cwd=None):
+            handshake()
+            req = read()
+            assert req["method"] == "thread/resume" and os.path.samefile(req["params"]["cwd"], os.getcwd()), req
+            assert req["params"] == dict(expected, cwd=req["params"]["cwd"]), req
+            response(req, {"thread":{"id":"t"},"cwd":cwd or os.getcwd(),"model":"test"})
         def completed(number, status="completed"):
             notify("turn/completed", {"threadId":"t","turn":{"id":str(number),"status":status}})
         """ + "\n" + program
@@ -46,6 +56,12 @@ struct MockServer {
 
     func remove() throws { try FileManager.default.removeItem(at: folder) }
     func client() -> CodexClient { CodexClient(executable: executable) }
+
+    /// Whether the server process that wrote its ID has exited and been reaped.
+    func hasExited() throws -> Bool {
+        let pid = try XCTUnwrap(Int32(String(contentsOf: folder.appendingPathComponent("pid"), encoding: .utf8)))
+        return kill(pid, 0) == -1 && errno == ESRCH
+    }
 }
 
 final class CodexClientTests: XCTestCase {
@@ -210,5 +226,96 @@ final class CodexClientTests: XCTestCase {
         XCTAssertNotNil(try legacy.result(allow: false)["decision"]["denied"]["rejection"].text)
         let permission = ApprovalRequest(id: .integer(9), kind: .permissions, key: key, params: .object(["permissions": .object(["network": .object(["enabled": .bool(true)])])]))
         XCTAssertEqual(try permission.result(allow: false), .object(["permissions": .object([:]), "scope": .string("turn")]))
+    }
+
+    func testReadHistoryReadsTurnsAndStopsTheServer() async throws {
+        let server = try MockServer(#"""
+        handshake()
+        req = read()
+        assert req["method"] == "thread/read" and req["params"] == {"threadId":"saved","includeTurns":True}, req
+        notify("deprecationNotice", {"summary":"includeTurns is deprecated"})
+        text = lambda t: {"type":"text","text":t,"text_elements":[]}
+        response(req, {"thread":{"id":"saved","status":{"type":"notLoaded"},"turns":[
+            {"id":"1","status":"completed","items":[
+                {"type":"userMessage","id":"u1","content":[text("first"),{"type":"image","url":"x"},text("line")]},
+                {"type":"reasoning","id":"r","summary":[],"content":[]},
+                {"type":"commandExecution","id":"c","command":"ls"},
+                {"type":"agentMessage","id":"a1","text":"answer"}]},
+            {"id":"2","status":"failed","error":{"message":"Sign in again"},"items":[
+                {"type":"userMessage","id":"u2","content":[text("second")]}]},
+            {"id":"3","status":"interrupted","items":[
+                {"type":"userMessage","id":"u3","content":[text("third")]},
+                {"type":"agentMessage","id":"a3","text":"partial"}]},
+            {"id":"4","status":"failed","items":[{"type":"userMessage","id":"u4","content":[text("fourth")]}]},
+            {"id":"5","status":"inProgress","items":[{"type":"userMessage","id":"u5","content":[text("fifth")]}]}]}})
+        time.sleep(60)
+        """#)
+        defer { try? server.remove() }
+        let history = try await server.client().readHistory(threadID: "saved", worktree: server.folder)
+        XCTAssertEqual(history, [.user("first\nline"), .agent("answer"), .user("second"), .status("Sign in again"),
+                                 .user("third"), .agent("partial"), .status("Turn interrupted."),
+                                 .user("fourth"), .status("Turn failed."), .user("fifth")])
+        XCTAssertTrue(try server.hasExited())
+    }
+
+    func testReadHistoryErrorStopsTheServer() async throws {
+        let server = try MockServer(#"""
+        handshake()
+        req = read()
+        send({"id":req["id"],"error":{"code":-32600,"message":"thread not loaded: missing"}})
+        time.sleep(60)
+        """#)
+        defer { try? server.remove() }
+        do {
+            _ = try await server.client().readHistory(threadID: "missing", worktree: server.folder)
+            XCTFail("Unexpected success")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "thread not loaded: missing")
+        }
+        XCTAssertTrue(try server.hasExited())
+    }
+
+    func testResumeOpensTheThreadAndContinues() async throws {
+        let server = try MockServer(#"""
+        resumed({"threadId":"t","model":"test","config":{"model_reasoning_effort":"high"},"excludeTurns":True})
+        req = turn(1, model="test")
+        response(req,{"turn":{"id":"1"}})
+        p = {"threadId":"t","turnId":"1","itemId":"cmd"}
+        send({"id":7,"method":"item/commandExecution/requestApproval","params":dict(p,command="ls")})
+        assert read() == {"id":7,"result":{"decision":"accept"}}
+        notify("item/completed",dict(p,itemId="a",item={"type":"agentMessage","id":"a","text":"done"}))
+        completed(1)
+        time.sleep(60)
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.resume(threadID: "t", worktree: server.folder, settings: settings)
+        XCTAssertEqual(thread, "t")
+        let turn = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        XCTAssertEqual(turn, "1")
+        guard case .approval(let request) = try await events.next() else { return XCTFail() }
+        try await client.answer(request, allow: true)
+        guard case let .message(_, text, _) = try await events.next() else { return XCTFail() }
+        XCTAssertEqual(text, "done")
+        guard case let .completed(_, completed, status, _) = try await events.next() else { return XCTFail() }
+        XCTAssertEqual([completed, status], ["1", "completed"])
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testResumeInAnotherFolderFailsAndStopsTheServer() async throws {
+        let server = try MockServer(#"""
+        resumed({"threadId":"t","excludeTurns":True}, cwd="/")
+        time.sleep(60)
+        """#)
+        defer { try? server.remove() }
+        do {
+            _ = try await server.client().resume(threadID: "t", worktree: server.folder, settings: ModelSettings(model: nil, effort: nil))
+            XCTFail("Unexpected success")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Codex did not open the selected worktree.")
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertTrue(try server.hasExited())
     }
 }

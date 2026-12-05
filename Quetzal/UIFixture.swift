@@ -366,18 +366,26 @@ actor FixtureAgentClient: AgentClient {
     private let turns: [FixtureTurn]
     private let disconnectAfterLastTurn: String?
     private let startFailure: String?
+    private let holdsResume: Bool
     private var sent = 0
 
-    init(turns: [FixtureTurn], disconnectAfterLastTurn: String?, startFailure: String? = nil) {
+    /// holdsResume keeps resume from returning until the window closes.
+    init(turns: [FixtureTurn], disconnectAfterLastTurn: String?, startFailure: String? = nil, holdsResume: Bool = false) {
         (events, continuation) = AsyncThrowingStream.makeStream()
         self.turns = turns
         self.disconnectAfterLastTurn = disconnectAfterLastTurn
         self.startFailure = startFailure
+        self.holdsResume = holdsResume
     }
 
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
         if let startFailure { throw CodexFailure(startFailure) }
         return "fixture-thread"
+    }
+
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String {
+        if holdsResume { try await Task.sleep(for: .seconds(3600)) }
+        return threadID
     }
 
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String {

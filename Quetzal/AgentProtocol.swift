@@ -210,6 +210,14 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One entry of a conversation read back from a CLI.
+nonisolated enum HistoryEntry: Equatable, Sendable {
+    case user(String)
+    case agent(String)
+    /// A failed or interrupted request, worded as in a live conversation.
+    case status(String)
+}
+
 nonisolated protocol AgentClient: Actor {
     nonisolated var events: AsyncThrowingStream<AgentEvent, Error> { get }
     /// 会話を開き、その ID（Codex は thread ID、Claude Code は session ID）を返す。
