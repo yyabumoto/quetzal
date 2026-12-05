@@ -13,7 +13,7 @@ xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platfo
 xcodebuild test -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS'
 ```
 
-CI ([.github/workflows/build.yml](.github/workflows/build.yml)) runs only the build, on macOS 26 and 27. Run the tests locally before opening a PR.
+Run the `Quetzal` tests locally before opening a PR. See [CI build and test coverage](design/macos-build.md).
 
 ### UI screenshots
 

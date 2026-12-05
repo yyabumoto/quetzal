@@ -201,7 +201,7 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureRemoveRepository(_ appearance: String) {
         capture("remove-repository", appearance) { app in
-            [.enabled(app.buttons["Remove"])]
+            [.enabled(app.windows.firstMatch.buttons["Remove"])]
         }
     }
 

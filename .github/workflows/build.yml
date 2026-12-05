@@ -46,6 +46,15 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Build UI tests
+        run: |
+          xcodebuild build-for-testing \
+            -project Quetzal.xcodeproj \
+            -scheme QuetzalUITests \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO
+
   build-macos-26:
     name: Build (macOS 26)
     runs-on: macos-26
@@ -67,6 +76,15 @@ jobs:
           xcodebuild build \
             -project Quetzal.xcodeproj \
             -scheme Quetzal \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build UI tests
+        run: |
+          xcodebuild build-for-testing \
+            -project Quetzal.xcodeproj \
+            -scheme QuetzalUITests \
             -configuration Debug \
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO
