@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var windowID = UUID()
     /// The repository whose removal waits for confirmation.
     @State private var removing: RepositoryID?
+    /// The session whose Close Session waits for confirmation.
+    @State private var closing: SessionID?
     private let makeSession: () -> ChatSession
 
     init() {
@@ -19,18 +21,21 @@ struct ContentView: View {
 
     /// makeSession creates the setup screen's next session after session starts.
     init(session: ChatSession, makeSession: @escaping () -> ChatSession, worktreeStart: WorktreeSessionStart,
-         removing: RepositoryID? = nil) {
+         removing: RepositoryID? = nil, closing: SessionID? = nil) {
         self.makeSession = makeSession
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
         _removing = State(initialValue: removing)
+        _closing = State(initialValue: closing)
     }
 
     var body: some View {
         NavigationSplitView {
-            WorktreeSidebar(repositories: repositories, selectedItem: worktreeStart.selectedItem,
+            WorktreeSidebar(repositories: repositories, sessions: sessions, selectedItem: worktreeStart.selectedItem,
                             onSelect: { worktreeStart.request($0) },
                             onSelectSession: { worktreeStart.selectSession($0, in: $1) },
+                            onNewSession: { worktreeStart.request($0) },
+                            onCloseSession: closeSession,
                             onOpen: open, onRemove: remove)
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
@@ -55,6 +60,14 @@ struct ContentView: View {
             Text("A session is running or starting in this repository. Removing it stops those sessions. They return with "
                  + "their history when you open the repository again. The folder isn't changed, except that a startup "
                  + "that is stopped removes the branch and worktree it created.")
+        }
+        .alert(Text(closeTitle), isPresented: closeAlert, presenting: closing) { id in
+            Button("Close Session", role: .destructive) { Task { await sessions.close(id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { id in
+            Text("This session is running a request or waiting for approval. Closing it stops "
+                 + "\(sessions.record(id)?.provider.rawValue ?? "the CLI") and ends that request. The session stays in "
+                 + "the sidebar, and sending a message resumes it.")
         }
         .onChange(of: worktreeStart.sessionPlace(), initial: true) { _, place in
             repositories.setSession(place, window: windowID)
@@ -120,6 +133,27 @@ struct ContentView: View {
     private func removeRepository(_ id: RepositoryID) {
         sessions.closeSessions(in: id)
         repositories.remove(id)
+    }
+
+    /// Asks first only while the session runs a request or waits for approval.
+    private func closeSession(_ id: SessionID) {
+        if sessions.needsConfirmationToClose(id) {
+            closing = id
+        } else {
+            Task { await sessions.close(id) }
+        }
+    }
+
+    private var closeTitle: String {
+        let record = closing.flatMap { sessions.record($0) }
+        return "Close “\(record?.name ?? record?.provider.rawValue ?? "")”?"
+    }
+
+    private var closeAlert: Binding<Bool> {
+        Binding(
+            get: { closing != nil },
+            set: { if !$0 { closing = nil } }
+        )
     }
 
     private var removeTitle: String {

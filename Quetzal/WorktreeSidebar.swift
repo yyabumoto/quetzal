@@ -16,9 +16,13 @@ nonisolated enum WorktreeListItem: Hashable, Sendable {
 
 struct WorktreeSidebar: View {
     let repositories: RepositoryList
+    let sessions: SessionStore
     let selectedItem: WorktreeListItem?
     let onSelect: (WorkTarget) -> Void
     let onSelectSession: (SessionID, WorkTarget) -> Void
+    /// The + button of a worktree row.
+    let onNewSession: (WorkTarget) -> Void
+    let onCloseSession: (SessionID) -> Void
     let onOpen: (URL) -> Void
     let onRemove: (RepositoryID) -> Void
 
@@ -105,21 +109,18 @@ struct WorktreeSidebar: View {
         Label("New Worktree", systemImage: "plus")
             .tag(WorktreeListItem.newWorktree(id))
         ForEach(repository.entries) { worktree in
-            VStack(alignment: .leading) {
-                Text(verbatim: worktree.directory.lastPathComponent)
-                Text(verbatim: worktree.directory.path)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if worktree.isPrunable {
-                    Text("Unavailable").font(.caption)
+            let records = sessions.records(in: worktree)
+            if records.isEmpty {
+                worktreeRow(worktree, in: repository, id: id)
+            } else {
+                DisclosureGroup(isExpanded: isExpanded(worktree)) {
+                    ForEach(records, id: \.id) { record in
+                        sessionRow(record, worktree: worktree, in: id)
+                    }
+                } label: {
+                    worktreeRow(worktree, in: repository, id: id)
                 }
             }
-            .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
-            .help(worktree.directory.path)
-            .tag(WorktreeListItem.worktree(id, worktree.id))
-            .selectionDisabled(worktree.isPrunable)
         }
         if !repository.entries.contains(where: { !$0.isPrunable }) {
             Text("This repository has no available worktrees.").foregroundStyle(.secondary)
@@ -134,6 +135,84 @@ struct WorktreeSidebar: View {
         case .bare, .confirmed:
             EmptyView()
         }
+    }
+
+    private func worktreeRow(_ worktree: GitWorktree, in repository: RepositoryWorktrees, id: RepositoryID) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(verbatim: worktree.directory.lastPathComponent)
+                Text(verbatim: worktree.directory.path)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if worktree.isPrunable {
+                    Text("Unavailable").font(.caption)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !worktree.isPrunable {
+                Button("New Session", systemImage: "plus") {
+                    guard let target = repository.target(for: .worktree(id, worktree.id), in: id) else { return }
+                    sessions.setExpanded(worktree, true)
+                    onNewSession(target)
+                }
+                .labelStyle(.iconOnly)
+                .help("New Session")
+                .buttonStyle(.borderless)
+            }
+        }
+        .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
+        .help(worktree.directory.path)
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { items, _ in moveSession(items, before: nil, in: worktree) }
+        .tag(WorktreeListItem.worktree(id, worktree.id))
+        .selectionDisabled(worktree.isPrunable)
+    }
+
+    private func sessionRow(_ record: SessionRecord, worktree: GitWorktree, in id: RepositoryID) -> some View {
+        HStack {
+            Text(verbatim: record.name ?? record.provider.rawValue)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            switch sessions.rowState(record.id) {
+            case .running:
+                ProgressView().controlSize(.small).accessibilityLabel("Running")
+            case .waitingForApproval:
+                Image(systemName: "hand.raised.fill").accessibilityLabel("Waiting for Approval")
+            case .disconnected:
+                Image(systemName: "bolt.slash").accessibilityLabel("Disconnected")
+            case .none:
+                EmptyView()
+            }
+        }
+        .contentShape(Rectangle())
+        .draggable(Self.sessionPayload + record.id.rawValue.uuidString)
+        .dropDestination(for: String.self) { items, _ in moveSession(items, before: record.id, in: worktree) }
+        .contextMenu {
+            Button("Close Session") { onCloseSession(record.id) }
+                .disabled(!sessions.canClose(record.id))
+        }
+        .tag(WorktreeListItem.session(id, worktree.id, record.id))
+    }
+
+    private func isExpanded(_ worktree: GitWorktree) -> Binding<Bool> {
+        Binding(
+            get: { sessions.isExpanded(worktree) },
+            set: { sessions.setExpanded(worktree, $0) }
+        )
+    }
+
+    private static let sessionPayload = "session:"
+
+    /// Moves a dropped session of the same worktree. Sessions of other worktrees and other text are ignored.
+    private func moveSession(_ items: [String], before target: SessionID?, in worktree: GitWorktree) {
+        guard let item = items.first, item.hasPrefix(Self.sessionPayload),
+              let uuid = UUID(uuidString: String(item.dropFirst(Self.sessionPayload.count))) else { return }
+        let id = SessionID(uuid)
+        guard sessions.records(in: worktree).contains(where: { $0.id == id }) else { return }
+        sessions.move(id, before: target)
     }
 
     /// Moves the dropped repository. Only IDs of listed repositories are accepted, so text dropped from

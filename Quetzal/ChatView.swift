@@ -22,34 +22,22 @@ struct ChatView: View {
                     Text(session.worktree?.path ?? "").foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Spacer()
-                Button("New Session") { Task { await session.close() } }
             }
             .padding()
             Divider()
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(session.messages) { message in
-                            let isUser = message.author == .user
-                            VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-                                Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
-                                Text(verbatim: message.text)
-                                    .multilineTextAlignment(isUser ? .trailing : .leading)
-                                    .textSelection(.enabled)
-                            }
-                            .padding(.leading, isUser ? 32 : 0)
-                            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
-                        }
-                        ForEach(session.approvals) { request in
-                            approvalCard(request)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            switch session.history {
+            case .loading:
+                ProgressView("Loading history…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .unavailable(let reason):
+                ContentUnavailableView {
+                    Label("History Unavailable", systemImage: "clock.badge.exclamationmark")
+                } description: {
+                    Text("Quetzal couldn't read this session's history from \(session.provider.rawValue). "
+                         + "Sending a message resumes the conversation.\n\(reason)")
                 }
-                .onChange(of: session.messages.last?.text) { scroll.scrollTo("bottom", anchor: .bottom) }
-                .onChange(of: session.approvals.map(\.id)) { scroll.scrollTo("bottom", anchor: .bottom) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .live, .notLoaded:
+                conversation
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -73,6 +61,38 @@ struct ChatView: View {
                 .disabled(!session.canEditSettings)
             }
             .padding()
+        }
+        // Selecting a closed session, or closing the one shown, reads its history from the CLI.
+        .onChange(of: session.history, initial: true) { _, history in
+            if history == .notLoaded { session.loadHistoryIfNeeded() }
+        }
+    }
+
+    private var conversation: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(session.messages) { message in
+                        let isUser = message.author == .user
+                        VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+                            Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
+                            Text(verbatim: message.text)
+                                .multilineTextAlignment(isUser ? .trailing : .leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.leading, isUser ? 32 : 0)
+                        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+                    }
+                    ForEach(session.approvals) { request in
+                        approvalCard(request)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: session.messages.last?.text) { scroll.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: session.approvals.map(\.id)) { scroll.scrollTo("bottom", anchor: .bottom) }
         }
     }
 
