@@ -18,13 +18,23 @@ nonisolated enum ClaudeCodeEffort {
     static let levels = ["low", "medium", "high", "xhigh", "max", "ultracode"]
 }
 
+/// How the CLI opens its conversation: a new one with the given ID, or a saved one.
+nonisolated enum ClaudeSessionArgument: Equatable, Sendable {
+    case new(String)
+    case resume(String)
+}
+
 nonisolated enum ClaudeCodeArguments {
-    static func make(settings: ModelSettings, sessionID: String, project: ClaudeCodeProject) -> [String] {
+    static func make(settings: ModelSettings, session: ClaudeSessionArgument, project: ClaudeCodeProject) -> [String] {
         var arguments = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"]
         if let effort = settings.effort { arguments += ["--effort", effort] }
         if let model = settings.model { arguments += ["--model", model] }
-        arguments += ["--permission-prompt-tool", "stdio", "--include-partial-messages",
-                      "--session-id", sessionID, "--disallowedTools", "AskUserQuestion",
+        arguments += ["--permission-prompt-tool", "stdio", "--include-partial-messages"]
+        switch session {
+        case .new(let id): arguments += ["--session-id", id]
+        case .resume(let id): arguments += ["--resume", id]
+        }
+        arguments += ["--disallowedTools", "AskUserQuestion",
                       // 作業先は信頼の確認を経ていないので、プロジェクトの設定（許可、フック、MCP）を読ませない。
                       "--setting-sources", "user"]
         var permissions: [String: JSON] = [:]

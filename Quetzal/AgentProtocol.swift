@@ -222,6 +222,8 @@ nonisolated protocol AgentClient: Actor {
     nonisolated var events: AsyncThrowingStream<AgentEvent, Error> { get }
     /// 会話を開き、その ID（Codex は thread ID、Claude Code は session ID）を返す。
     func start(worktree: URL, settings: ModelSettings) async throws -> String
+    /// Opens a saved conversation in worktree and returns its ID. Fails when the CLI opens it elsewhere.
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String
     /// 依頼を 1 件送り、その依頼の ID を返す。
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String
     func interrupt(threadID: String, turnID: String) async throws
