@@ -17,6 +17,18 @@ nonisolated struct CreatedWorktree: Sendable {
     let selection: WorktreeSelection
 }
 
+/// The branch a startup created, and where its worktree goes. Startup removes only what this describes.
+nonisolated struct NewBranch: Equatable, Sendable {
+    /// The validated root of the main worktree, where Git commands run.
+    let main: URL
+    /// For example "feat/copy-button".
+    let name: String
+    /// The object ID origin/<default-branch> pointed to when the branch was created.
+    let startCommit: String
+    /// <main>/.worktrees/<worktree name>. The worktree may not exist.
+    let destination: URL
+}
+
 nonisolated enum NewWorktreeError: LocalizedError, Equatable {
     case unsupported(NewWorktreeSupport)
     case mainUnavailable
@@ -129,13 +141,14 @@ nonisolated struct GitWorktreeCreator: Sendable {
         return taken
     }
 
-    /// Checks the start point, ignores `.worktrees/` in `.gitignore` when needed, runs `git worktree add`,
-    /// and validates the new worktree in the list read again.
-    func create(_ names: WorkNames, from base: NewWorktreeBase, in repository: RepositoryWorktrees,
-                fetchError: String?) async throws -> CreatedWorktree {
+    /// Checks the start point and resolves it to a commit, ignores `.worktrees/` in `.gitignore` when needed,
+    /// and runs `git branch --no-track <branch> <commit>`. Once Git has created the branch, returns it even
+    /// when the task is canceled; throws CancellationError only before that.
+    func createBranch(_ names: WorkNames, from base: NewWorktreeBase, fetchError: String?) async throws -> NewBranch {
         let startPoint = try await GitCommand.run(
             ["rev-parse", "--verify", "--quiet", "refs/remotes/\(base.startPoint)^{commit}"], in: base.main)
-        guard startPoint.status == 0 else {
+        let commit = String(decoding: startPoint.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard startPoint.status == 0, !commit.isEmpty else {
             throw NewWorktreeError.noStartPoint(branch: base.defaultBranch, fetchError: fetchError)
         }
 
@@ -146,15 +159,24 @@ nonisolated struct GitWorktreeCreator: Sendable {
         default: throw NewWorktreeError.git(ignored.errorLine ?? "git check-ignore exited with status \(ignored.status).")
         }
 
-        let destination = base.folder.appendingPathComponent(names.worktree, isDirectory: true)
-        try await git(["worktree", "add", "--no-track", "-b", names.branch, destination.path, base.startPoint],
-                      in: base.main)
+        try Task.checkCancellation()
+        // Only this command's exit status shows that startup created the branch, so it runs in a task that
+        // doesn't inherit cancellation, and its result is read even when startup is canceled meanwhile.
+        let arguments = ["branch", "--no-track", names.branch, commit]
+        try await Task { try await git(arguments, in: base.main) }.value
+        return NewBranch(main: base.main, name: names.branch, startCommit: commit,
+                         destination: base.folder.appendingPathComponent(names.worktree, isDirectory: true))
+    }
+
+    /// Runs `git worktree add <destination> <branch>` and validates the new worktree in the list read again.
+    func addWorktree(_ branch: NewBranch, in repository: RepositoryWorktrees) async throws -> CreatedWorktree {
+        try await git(["worktree", "add", branch.destination.path, branch.name], in: branch.main)
 
         let reloaded = try await catalog.list(in: repository.openedFolder)
         guard reloaded.identity == repository.identity else { throw NewWorktreeError.mainUnavailable }
-        let expected = destination.resolvingSymlinksInPath().standardizedFileURL
+        let expected = branch.destination.resolvingSymlinksInPath().standardizedFileURL
         let worktree = reloaded.entries.first { $0.resolvedDirectory == expected }
-            ?? GitWorktree(directory: destination, isPrunable: false)
+            ?? GitWorktree(directory: branch.destination, isPrunable: false)
         let directory = try await catalog.validate(worktree, in: reloaded)
         return CreatedWorktree(directory: directory, selection: WorktreeSelection(worktree: worktree, repository: reloaded))
     }

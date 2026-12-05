@@ -62,13 +62,15 @@ final class WorktreeSessionStartTests: XCTestCase {
             main: URL(fileURLWithPath: "/temporary/main", isDirectory: true), defaultBranch: "main"))
         var fetch = HeldStep<NewWorktreeBase, String?>(returning: nil)
         var takenNames = HeldStep<NewWorktreeBase, TakenNames>(returning: .none)
-        var create: HeldStep<WorkNames, CreatedWorktree>
+        var createBranch: HeldStep<WorkNames, NewBranch>
+        var addWorktree: HeldStep<NewBranch, CreatedWorktree>
         var validate = HeldStep<WorktreeSelection, URL> { _ in .failure(CocoaError(.fileNoSuchFile)) }
         let client = ControlledAgentClient()
         var created: [(id: RepositoryID, repository: RepositoryWorktrees)] = []
 
-        init(created worktree: CreatedWorktree) {
-            create = HeldStep(returning: worktree)
+        init(branch: NewBranch, created worktree: CreatedWorktree) {
+            createBranch = HeldStep(returning: branch)
+            addWorktree = HeldStep(returning: worktree)
         }
 
         var services: WorktreeStartServices {
@@ -76,7 +78,8 @@ final class WorktreeSessionStartTests: XCTestCase {
                 base: { [self] in try await self.base.call($0) },
                 fetch: { [self] in try await self.fetch.call($0) },
                 takenNames: { [self] base, _ in try await self.takenNames.call(base) },
-                create: { [self] names, _, _, _ in try await self.create.call(names) },
+                createBranch: { [self] names, _, _ in try await self.createBranch.call(names) },
+                addWorktree: { [self] branch, _ in try await self.addWorktree.call(branch) },
                 validate: { [self] in try await self.validate.call($0) }
             )
         }
@@ -102,7 +105,9 @@ final class WorktreeSessionStartTests: XCTestCase {
         let repository = repository(["/temporary/main", "/temporary/feature"], support: support)
         let reloaded = self.repository(["/temporary/main", "/temporary/feature", createdFolder.path], support: support)
         let worktree = reloaded.entries[2]
-        let fakes = Fakes(created: CreatedWorktree(directory: createdFolder,
+        let branch = NewBranch(main: mainFolder, name: "feat/x", startCommit: "1234567", destination: createdFolder)
+        let fakes = Fakes(branch: branch,
+                          created: CreatedWorktree(directory: createdFolder,
                                                    selection: WorktreeSelection(worktree: worktree, repository: reloaded)))
         let client = fakes.client
         let session = ChatSession(namer: sessionNamer, connect: connect ?? { _, _ in client })
@@ -218,7 +223,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(state.step, .starting(.codex))
         XCTAssertTrue(setup.fakes.created.isEmpty)
         XCTAssertTrue(isNewWorktree(state.target))
-        XCTAssertEqual(setup.fakes.create.calls.map(\.branch), ["feat/x"])
+        XCTAssertEqual(setup.fakes.createBranch.calls.map(\.branch), ["feat/x"])
         await setup.fakes.client.resumeStart(.success("thread"))
 
         let text = await setup.fakes.client.waitForTurn()
@@ -253,7 +258,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(state.step, .creating(branch: "feat/x"))
         setup.fakes.fetch.resume(.success(nil))
         _ = await setup.fakes.client.waitForStart()
-        XCTAssertEqual(setup.fakes.create.calls.map(\.branch), ["feat/x-2"])
+        XCTAssertEqual(setup.fakes.createBranch.calls.map(\.branch), ["feat/x-2"])
         state.cancel()
     }
 
@@ -298,7 +303,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertFalse(state.isStarting)
         XCTAssertEqual(setup.session.phase, .running)
         XCTAssertTrue(setup.fakes.base.calls.isEmpty)
-        XCTAssertTrue(setup.fakes.create.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.createBranch.calls.isEmpty)
         XCTAssertTrue(setup.fakes.created.isEmpty)
         XCTAssertNil(setup.session.title)
         XCTAssertEqual(state.selectedItem, .worktree(repositoryID, mainFolder))
@@ -338,13 +343,13 @@ final class WorktreeSessionStartTests: XCTestCase {
             let setup = setup(namer: stage == .naming ? probe.namer
                                   : WorkNamer(model: { _ in nil }, propose: { _ in Self.proposal }))
             if stage == .fetching { setup.fakes.fetch = .held }
-            if stage == .creating { setup.fakes.create = .held }
+            if stage == .creating { setup.fakes.addWorktree = .held }
             let state = setup.state
             let task = try XCTUnwrap(start(setup))
             switch stage {
             case .naming: try await waitFor { probe.messages.count == 1 }
             case .fetching: try await waitFor { setup.fakes.fetch.calls.count == 1 }
-            case .creating: try await waitFor { setup.fakes.create.calls.count == 1 }
+            case .creating: try await waitFor { setup.fakes.addWorktree.calls.count == 1 }
             case .launching: _ = await setup.fakes.client.waitForStart()
             case .sendingFirstRequest:
                 _ = await setup.fakes.client.waitForStart()
@@ -359,7 +364,7 @@ final class WorktreeSessionStartTests: XCTestCase {
             switch stage {
             case .naming: probe.resolve(0, title: "Late")
             case .fetching: setup.fakes.fetch.resume(.success(nil))
-            case .creating: setup.fakes.create.resume(.success(CreatedWorktree(
+            case .creating: setup.fakes.addWorktree.resume(.success(CreatedWorktree(
                 directory: createdFolder,
                 selection: WorktreeSelection(worktree: GitWorktree(directory: createdFolder, isPrunable: false),
                                              repository: setup.repository))))
@@ -387,7 +392,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         let cases: [(Fakes) -> Void] = [
             { $0.base = HeldStep { _ in .failure(NewWorktreeError.noDefaultBranch) } },
             { $0.takenNames = HeldStep(returning: TakenNames(branches: ["feat", "feature"])) },
-            { $0.create = HeldStep { _ in .failure(NewWorktreeError.git("fatal: invalid reference: origin/main")) } },
+            { $0.createBranch = HeldStep { _ in .failure(NewWorktreeError.git("fatal: invalid reference: origin/main")) } },
         ]
         let reasons = [
             NewWorktreeError.noDefaultBranch.localizedDescription,

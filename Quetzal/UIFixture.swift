@@ -150,10 +150,11 @@ struct UIFixture: Equatable {
                 return nil
             },
             takenNames: { _, _ in .none },
-            create: { _, _, _, _ in
+            createBranch: { _, _, _ in
                 throw NewWorktreeError.git(failsCreation ? "fatal: invalid reference: origin/main"
                                                          : "fatal: the UI fixture can't create worktrees")
             },
+            addWorktree: { _, _ in throw NewWorktreeError.git("fatal: the UI fixture can't create worktrees") },
             validate: { $0.worktree.directory }
         )
         return WorktreeSessionStart(namer: namer, services: services)

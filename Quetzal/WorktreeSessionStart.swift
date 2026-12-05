@@ -68,7 +68,8 @@ nonisolated struct WorktreeStartServices: Sendable {
     var base: @Sendable (RepositoryWorktrees) async throws -> NewWorktreeBase
     var fetch: @Sendable (NewWorktreeBase) async throws -> String?
     var takenNames: @Sendable (NewWorktreeBase, RepositoryWorktrees) async throws -> TakenNames
-    var create: @Sendable (WorkNames, NewWorktreeBase, RepositoryWorktrees, String?) async throws -> CreatedWorktree
+    var createBranch: @Sendable (WorkNames, NewWorktreeBase, String?) async throws -> NewBranch
+    var addWorktree: @Sendable (NewBranch, RepositoryWorktrees) async throws -> CreatedWorktree
     var validate: @Sendable (WorktreeSelection) async throws -> URL
 
     static let live: WorktreeStartServices = {
@@ -77,7 +78,8 @@ nonisolated struct WorktreeStartServices: Sendable {
             base: { try await creator.base(for: $0) },
             fetch: { try await creator.fetch($0) },
             takenNames: { try await creator.takenNames($0, in: $1) },
-            create: { try await creator.create($0, from: $1, in: $2, fetchError: $3) },
+            createBranch: { try await creator.createBranch($0, from: $1, fetchError: $2) },
+            addWorktree: { try await creator.addWorktree($0, in: $1) },
             validate: { try await GitWorktreeCatalog().validate($0.worktree, in: $0.repository) }
         )
     }()
@@ -343,7 +345,9 @@ final class WorktreeSessionStart {
                 unique = try await uniqued(names, base: base, repository: repository)
                 guard isCurrent(id) else { return }
                 step = .creating(branch: unique.branch)
-                let worktree = try await services.create(unique, base, repository, fetchError)
+                let branch = try await services.createBranch(unique, base, fetchError)
+                guard isCurrent(id) else { return }
+                let worktree = try await services.addWorktree(branch, repository)
                 guard isCurrent(id) else { return }
                 created = worktree
                 directory = worktree.directory
