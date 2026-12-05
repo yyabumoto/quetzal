@@ -108,8 +108,8 @@ final class ScreenshotTests: XCTestCase {
     private func captureRemovalFailed(_ appearance: String) {
         capture("removal-failed", appearance) { app in
             [.exists(app.staticTexts[Self.launchFailure]),
-             .exists(app.staticTexts["Couldn't remove \(Self.newWorktree) and branch feat/copy-agent-message: "
-                                     + "error: failed to delete '\(Self.newWorktree)': Permission denied"]),
+             .exists(staticText("Couldn't remove \(Self.newWorktree) and branch feat/copy-agent-message: "
+                                + "error: failed to delete '\(Self.newWorktree)': Permission denied", in: app)),
              .enabled(app.buttons["Send"])]
         }
     }
@@ -117,11 +117,16 @@ final class ScreenshotTests: XCTestCase {
     private func captureWorktreeKept(_ appearance: String) {
         capture("worktree-kept", appearance) { app in
             [.exists(app.staticTexts[Self.launchFailure]),
-             .exists(app.staticTexts["Kept \(Self.newWorktree) and branch feat/copy-agent-message because the worktree "
-                                     + "has changes."]),
+             .exists(staticText("Kept \(Self.newWorktree) and branch feat/copy-agent-message because the worktree "
+                                + "has changes.", in: app)),
              .exists(app.staticTexts["copy-agent-message"]),
              .enabled(app.buttons["Send"])]
         }
+    }
+
+    /// The static text showing text. Subscripting staticTexts rejects identifiers longer than 128 characters.
+    private func staticText(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text)).firstMatch
     }
 
     private func captureSessionInProgress(_ appearance: String) {
