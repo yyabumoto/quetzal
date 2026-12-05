@@ -8,6 +8,7 @@ final class UIFixtureTests: XCTestCase {
         let session: ChatSession
         let worktreeStart: WorktreeSessionStart
         let repositories: RepositoryList
+        let sessions: SessionStore
 
         @MainActor var repositoryID: RepositoryID? { repositories.entries.first?.id }
     }
@@ -19,8 +20,9 @@ final class UIFixtureTests: XCTestCase {
     private func prepared(_ scenario: UIFixture.Scenario) async -> Models {
         let fixture = fixture(scenario)
         let models = Models(session: fixture.makeSession(), worktreeStart: fixture.makeWorktreeStart(),
-                            repositories: fixture.makeRepositories())
-        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, repositories: models.repositories)
+                            repositories: fixture.makeRepositories(), sessions: fixture.makeSessions())
+        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, repositories: models.repositories,
+                              sessions: models.sessions)
         return models
     }
 
@@ -241,7 +243,10 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(titles(models.repositories), ["quetzal", "dotfiles", "site"])
         XCTAssertEqual(models.session.phase, .ready)
         XCTAssertEqual(models.session.messages.count, 4)
-        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.folder))
+        let id = try? XCTUnwrap(models.worktreeStart.selectedSession)
+        XCTAssertEqual(models.worktreeStart.selectedItem, id.map { .session(UIFixture.quetzalID, UIFixture.folder, $0) })
+        XCTAssertTrue(models.sessions.session(id ?? SessionID()) === models.session)
+        XCTAssertTrue(models.sessions.hasLiveSession(in: UIFixture.quetzalID))
         await models.session.close()
     }
 

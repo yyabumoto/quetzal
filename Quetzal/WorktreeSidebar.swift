@@ -4,10 +4,12 @@ import SwiftUI
 nonisolated enum WorktreeListItem: Hashable, Sendable {
     case worktree(RepositoryID, URL)
     case newWorktree(RepositoryID)
+    /// A session row. The URL is its worktree row's GitWorktree.id.
+    case session(RepositoryID, URL, SessionID)
 
     var repository: RepositoryID {
         switch self {
-        case .worktree(let id, _), .newWorktree(let id): id
+        case .worktree(let id, _), .newWorktree(let id), .session(let id, _, _): id
         }
     }
 }
@@ -16,6 +18,7 @@ struct WorktreeSidebar: View {
     let repositories: RepositoryList
     let selectedItem: WorktreeListItem?
     let onSelect: (WorkTarget) -> Void
+    let onSelectSession: (SessionID, WorkTarget) -> Void
     let onOpen: (URL) -> Void
     let onRemove: (RepositoryID) -> Void
 
@@ -55,7 +58,7 @@ struct WorktreeSidebar: View {
             get: { selectedItem },
             set: { item in
                 guard let item, let target = repositories.target(for: item) else { return }
-                onSelect(target)
+                if case .session(_, _, let id) = item { onSelectSession(id, target) } else { onSelect(target) }
             }
         )
     }

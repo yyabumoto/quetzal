@@ -2,11 +2,14 @@ import SwiftUI
 
 struct ChatView: View {
     @Bindable var session: ChatSession
+    /// Called right before a message resumes a closed or disconnected session.
+    let onResume: () -> Void
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
 
-    init(session: ChatSession) {
+    init(session: ChatSession, onResume: @escaping () -> Void = {}) {
         self.session = session
+        self.onResume = onResume
         _savedModel = AppStorage(wrappedValue: "", session.provider.key("model"))
         _savedEffort = AppStorage(wrappedValue: "", session.provider.key("effort"))
     }
@@ -77,8 +80,13 @@ struct ChatView: View {
         if session.phase == .sending || session.phase == .running || session.phase == .interrupting {
             .interrupt(enabled: session.canInterrupt, perform: { Task { await session.interrupt() } })
         } else {
-            .send(enabled: session.canSend, help: "Send", perform: { Task { await session.send(session.draft) } })
+            .send(enabled: session.canSend, help: "Send", perform: send)
         }
+    }
+
+    private func send() {
+        if session.phase == .closed || session.phase == .disconnected { onResume() }
+        Task { await session.send(session.draft) }
     }
 
     private func approvalCard(_ request: ApprovalRequest) -> some View {

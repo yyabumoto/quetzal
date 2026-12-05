@@ -165,6 +165,11 @@ struct UIFixture: Equatable {
         }
     }
 
+    /// Sessions kept in memory only, so the fixture never reads or writes the user's index.
+    func makeSessions() -> SessionStore {
+        SessionStore(index: nil) { ChatSession(restoring: $0, settings: Self.settings, namer: .fallbackOnly) }
+    }
+
     func makeWorktreeStart() -> WorktreeSessionStart {
         let proposal = Self.proposal, folder = Self.folder
         let holdsFetch = scenario == .starting, failsCreation = scenario == .startupFailed
@@ -255,15 +260,16 @@ struct UIFixture: Equatable {
     }
 
     /// Drives the real models into `scenario` and returns once its final state is reached or 5 seconds pass.
-    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList) async {
+    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
+                 sessions: SessionStore) async {
         guard scenario != .noRepository, scenario != .settings else { return }
         let deadline = ContinuousClock.now + .seconds(5)
         guard savedRepositories.isEmpty else {
             await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
-                                   deadline: deadline)
+                                   sessions: sessions, deadline: deadline)
             return
         }
-        guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, session: session)
+        guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
         else { return }
         switch scenario {
         case .newWorktree, .newWorktreeUnavailable:
@@ -273,7 +279,8 @@ struct UIFixture: Equatable {
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
-                                isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) })
+                                isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) },
+                                onStarted: { sessions.adopt($0, in: $1) })
             _ = await wait(until: deadline) {
                 switch scenario {
                 case .starting: worktreeStart.step == .creating(branch: "feat/copy-agent-message")
@@ -287,27 +294,27 @@ struct UIFixture: Equatable {
             break
         }
         guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return }
-        worktreeStart.request(target, sessionActive: false)
+        worktreeStart.request(target)
         guard scenario != .worktreeSelected else {
             worktreeStart.draft = Self.message
             return
         }
-        await startSession(session, deadline: deadline)
+        await startSession(session, in: target, worktreeStart: worktreeStart, sessions: sessions, deadline: deadline)
     }
 
     /// Opens folder as Open Repository… does, selecting its New Worktree, and returns its ID.
     private func open(_ folder: URL, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
-                      session: ChatSession) async -> RepositoryID? {
+                      sessions: SessionStore) async -> RepositoryID? {
         let token = worktreeStart.beginOpening()
         guard let id = await repositories.open(folder).value,
               let opened = repositories.target(for: .newWorktree(id)) else { return nil }
-        worktreeStart.repositoriesChanged(repositories, session: session)
-        worktreeStart.finishOpening(token, target: opened, sessionActive: false)
+        worktreeStart.repositoriesChanged(repositories, sessions: sessions)
+        worktreeStart.finishOpening(token, target: opened)
         return id
     }
 
     private func prepareSavedList(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
-                                  deadline: ContinuousClock.Instant) async {
+                                  sessions: SessionStore, deadline: ContinuousClock.Instant) async {
         repositories.loadSaved()
         _ = await wait(until: deadline) {
             repositories.entries.allSatisfy { entry in
@@ -315,20 +322,25 @@ struct UIFixture: Equatable {
                 return scenario == .repositoryLoading && entry.folder == Self.dotfiles
             }
         }
-        worktreeStart.repositoriesChanged(repositories, session: session)
+        worktreeStart.repositoriesChanged(repositories, sessions: sessions)
         if scenario == .repositoryAdded {
-            _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, session: session)
+            _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
             return
         }
         let worktree = scenario == .severalRepositories ? Self.sidebarWorktree : Self.folder
         guard let target = repositories.target(for: .worktree(Self.quetzalID, worktree)) else { return }
-        worktreeStart.request(target, sessionActive: false)
-        if scenario == .removeRepository { await startSession(session, deadline: deadline) }
+        worktreeStart.request(target)
+        if scenario == .removeRepository {
+            await startSession(session, in: target, worktreeStart: worktreeStart, sessions: sessions, deadline: deadline)
+        }
     }
 
-    private func startSession(_ session: ChatSession, deadline: ContinuousClock.Instant) async {
+    /// Starts session in target's worktree and selects its row, as a first request accepted on the setup screen does.
+    private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
+                              sessions: SessionStore, deadline: ContinuousClock.Instant) async {
         await session.start(worktree: Self.folder, settings: Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
+        if let id = sessions.adopt(session, in: target.repositoryID) { worktreeStart.selectSession(id, in: target) }
         for exchange in exchanges {
             guard await wait(until: deadline, for: { session.phase == .ready }) else { return }
             await session.send(exchange.prompt)
@@ -421,12 +433,14 @@ struct UIFixtureRoot: View {
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
     @State private var repositories: RepositoryList
+    @State private var sessions: SessionStore
 
     init(fixture: UIFixture) {
         self.fixture = fixture
         _session = State(initialValue: fixture.makeSession())
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _repositories = State(initialValue: fixture.makeRepositories())
+        _sessions = State(initialValue: fixture.makeSessions())
     }
 
     var body: some View {
@@ -436,10 +450,14 @@ struct UIFixtureRoot: View {
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
-            ContentView(session: session, worktreeStart: worktreeStart,
+            ContentView(session: session, makeSession: fixture.makeSession, worktreeStart: worktreeStart,
                         removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil)
                 .environment(repositories)
-                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, repositories: repositories) }
+                .environment(sessions)
+                .task {
+                    await fixture.prepare(session: session, worktreeStart: worktreeStart, repositories: repositories,
+                                          sessions: sessions)
+                }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
                 .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)
