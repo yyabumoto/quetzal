@@ -18,12 +18,27 @@ final class UIFixtureTests: XCTestCase {
     }
 
     private func prepared(_ scenario: UIFixture.Scenario) async -> Models {
+        await preparedWithClosing(scenario).models
+    }
+
+    private func preparedWithClosing(_ scenario: UIFixture.Scenario) async -> (models: Models, closing: SessionID?) {
         let fixture = fixture(scenario)
         let models = Models(session: fixture.makeSession(), worktreeStart: fixture.makeWorktreeStart(),
                             repositories: fixture.makeRepositories(), sessions: fixture.makeSessions())
-        await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart, repositories: models.repositories,
-                              sessions: models.sessions)
-        return models
+        let closing = await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart,
+                                            repositories: models.repositories, sessions: models.sessions)
+        return (models, closing)
+    }
+
+    /// The listed session named name.
+    private func listed(_ name: String, in models: Models) -> (id: SessionID, session: ChatSession)? {
+        guard let record = models.sessions.records.first(where: { $0.name == name }),
+              let session = models.sessions.session(record.id) else { return nil }
+        return (record.id, session)
+    }
+
+    private func closeAll(_ models: Models) async {
+        await models.sessions.closeAll()
     }
 
     private func entries(_ repositories: RepositoryList) -> [URL]? {
@@ -268,6 +283,80 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(session.notice, "The fixture has no reply for this message.")
         XCTAssertEqual(session.messages.count, 4)
         await session.close()
+    }
+
+    func testSessionListScenariosShareTheMockupList() async throws {
+        let models = await prepared(.sessionRunning)
+        let copy = GitWorktree(directory: UIFixture.copyWorktree, isPrunable: false)
+        let main = GitWorktree(directory: UIFixture.folder, isPrunable: false)
+        let dotfiles = GitWorktree(directory: UIFixture.dotfiles, isPrunable: false)
+        XCTAssertEqual(models.sessions.records(in: copy).map(\.name),
+                       [UIFixture.runningName, UIFixture.approvalName, UIFixture.disconnectedName])
+        XCTAssertEqual(models.sessions.records(in: main).map(\.name), [UIFixture.closedName])
+        XCTAssertEqual(models.sessions.records(in: dotfiles).map(\.name), [UIFixture.dotfilesName])
+        XCTAssertFalse(models.sessions.isExpanded(dotfiles))
+        XCTAssertTrue(models.sessions.isExpanded(copy))
+        let ids = models.sessions.records.map(\.id)
+        XCTAssertEqual(ids.map(models.sessions.rowState).sorted { "\($0)" < "\($1)" },
+                       [.disconnected, .none, .none, .running, .waitingForApproval].sorted { "\($0)" < "\($1)" })
+        let running = try XCTUnwrap(listed(UIFixture.runningName, in: models))
+        XCTAssertEqual(models.worktreeStart.selectedItem, .session(UIFixture.quetzalID, UIFixture.copyWorktree, running.id))
+        XCTAssertEqual(running.session.messages.map(\.text), [UIFixture.message, UIFixture.copyReply])
+        XCTAssertTrue(running.session.canInterrupt)
+        XCTAssertEqual(listed(UIFixture.dotfilesName, in: models)?.session.phase, .closed)
+        XCTAssertEqual(models.sessions.busyCount, 2)
+        await closeAll(models)
+    }
+
+    func testNewSessionShowsTheWorktreeSetupScreen() async {
+        let models = await prepared(.newSession)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(UIFixture.quetzalID, UIFixture.copyWorktree))
+        XCTAssertNil(models.worktreeStart.selectedSession)
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.reviewPrompt)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        await closeAll(models)
+    }
+
+    func testSessionDisconnected() async throws {
+        let models = await prepared(.sessionDisconnected)
+        let disconnected = try XCTUnwrap(listed(UIFixture.disconnectedName, in: models))
+        XCTAssertEqual(models.worktreeStart.selectedSession, disconnected.id)
+        XCTAssertEqual(disconnected.session.phase, .disconnected)
+        XCTAssertEqual(disconnected.session.messages.last?.text, CodexFailure.disconnected.message)
+        XCTAssertTrue(disconnected.session.canEditDraft)
+        await closeAll(models)
+    }
+
+    func testClosedSessionScenarios() async throws {
+        let expected: [(UIFixture.Scenario, ChatSession.History, ChatSession.Phase)] = [
+            (.sessionRestored, .live, .closed),
+            (.historyUnavailable, .unavailable(reason: UIFixture.historyFailure), .closed),
+            (.historyLoading, .loading, .closed),
+            (.sessionResuming, .live, .resuming)
+        ]
+        for (scenario, history, phase) in expected {
+            let models = await prepared(scenario)
+            let closed = try XCTUnwrap(listed(UIFixture.closedName, in: models))
+            XCTAssertEqual(models.worktreeStart.selectedItem, .session(UIFixture.quetzalID, UIFixture.folder, closed.id))
+            XCTAssertEqual(closed.session.history, history, "\(scenario)")
+            XCTAssertEqual(closed.session.phase, phase, "\(scenario)")
+            if scenario == .sessionRestored {
+                XCTAssertEqual(closed.session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply])
+                XCTAssertTrue(closed.session.canEditDraft)
+            }
+            if scenario == .historyLoading || scenario == .sessionResuming {
+                XCTAssertFalse(closed.session.canEditDraft, "\(scenario)")
+            }
+            await closeAll(models)
+        }
+    }
+
+    func testCloseSessionAsksAboutTheRunningSession() async throws {
+        let (models, closing) = await preparedWithClosing(.closeSession)
+        let running = try XCTUnwrap(listed(UIFixture.runningName, in: models))
+        XCTAssertEqual(closing, running.id)
+        XCTAssertTrue(models.sessions.needsConfirmationToClose(running.id))
+        await closeAll(models)
     }
 }
 #endif
