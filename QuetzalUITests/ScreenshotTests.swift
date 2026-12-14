@@ -264,7 +264,7 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureCloseSession(_ appearance: String) {
         capture("close-session", appearance) { app in
-            [.enabled(app.buttons["Close Session"])]
+            [.enabled(app.windows.firstMatch.buttons["Close Session"])]
         }
     }
 
