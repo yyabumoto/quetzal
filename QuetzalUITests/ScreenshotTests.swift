@@ -230,10 +230,11 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureSessionDisconnected(_ appearance: String) {
         capture("session-disconnected", appearance) { app in
-            // The + button of each of the three worktree rows is the only New Session button.
+            // The List folds each worktree row into one accessibility element, so the row's +
+            // button isn't exposed and any New Session button found would be the chat header's.
             [.exists(app.staticTexts["The CLI disconnected. Sending a message resumes this session."]),
              .enabled(composer(app)), .exists(app.buttons["Send"]),
-             Condition { app.buttons.matching(NSPredicate(format: "label == %@", "New Session")).count == 3 }]
+             .absent(app.windows.firstMatch.buttons["New Session"])]
         }
     }
 
