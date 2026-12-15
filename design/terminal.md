@@ -29,10 +29,10 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 | The worktree leaves the list or becomes **Unavailable** | Keep running until the repository is removed or Quetzal quits. The worktree can't be selected, so its terminal can be reached again only when the worktree returns |
 | **Close Terminal** | End, after asking while a command is running |
 | [Remove from Sidebar](worktrees.md#repository-list) | Every terminal opened from the repository ends, after asking while a command is running in one |
-| [Quitting Quetzal](chat-sessions.md#quit) | Every terminal ends, after asking while a command is running in one. Quetzal quits once the shells have exited |
+| [Quitting Quetzal](chat-sessions.md#quit) | Every terminal ends, after asking while a command is running in one. Quetzal quits once the shells have exited, or after about 4 seconds at most |
 
 - A command counts as running while a process group other than the shell's is in the terminal's foreground. Background jobs don't count.
-- To end a terminal, Quetzal sends SIGHUP to the foreground command and the shell, and kills the shell if it hasn't exited after 2 seconds. A process that ignores SIGHUP, such as one started with `nohup`, can keep running.
+- To end a terminal, Quetzal sends SIGHUP to the foreground command and the shell, and kills the shell if it hasn't exited after 2 seconds. If the shell can't be killed, such as after `exec sudo -s` replaced it with a process of another user, Quetzal stops waiting: at once when it isn't permitted to kill it, otherwise 2 seconds later. That process can keep running without a panel, and loses its terminal when Quetzal quits. A process that ignores SIGHUP, such as one started with `nohup`, can keep running.
 - When the shell exits by itself, the panel keeps the output and the header says "The shell exited.", with the status if it isn't 0, or the signal that stopped it. **Restart Shell** starts a new shell with an empty terminal in the same worktree.
 - If the shell can't start, the panel shows the reason in red in place of the terminal, with **Restart Shell** to try again.
 

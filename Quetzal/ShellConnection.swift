@@ -64,7 +64,8 @@ protocol TerminalConnection: AnyObject {
     func resize(_ size: TerminalSize)
     /// Whether a process group other than the shell's owns the terminal's foreground.
     var hasRunningCommand: Bool { get }
-    /// Ends the shell and returns once it has been reaped. exit isn't called afterwards.
+    /// Ends the shell and returns once it has been reaped, or after at most about 4 seconds when it can't be ended.
+    /// exit isn't called afterwards.
     func close() async
 }
 
@@ -243,9 +244,14 @@ nonisolated enum DescriptorHygiene {
 
 /// Waits for a shell to exit after it was hung up, and kills it after 2 seconds. Never signals a reaped pid.
 nonisolated final class ShellReaper: Sendable {
+    private struct State {
+        var isReaped = false
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
     private let pid: pid_t
     private let signal: @Sendable (pid_t, Int32) -> Int32
-    private let isReaped = Mutex(false)
+    private let state = Mutex(State())
 
     /// signal is kill(2); tests pass a recorder.
     init(pid: pid_t, signal: @escaping @Sendable (pid_t, Int32) -> Int32 = { kill($0, $1) }) {
@@ -255,31 +261,43 @@ nonisolated final class ShellReaper: Sendable {
 
     /// Sends SIGHUP to the foreground process group, unless it is the shell's, and to the shell.
     func hangUp(foreground: pid_t?) {
-        isReaped.withLock { isReaped in
-            guard !isReaped else { return }
+        state.withLock { state in
+            guard !state.isReaped else { return }
             if let foreground, foreground != pid { _ = signal(-foreground, SIGHUP) }
             _ = signal(pid, SIGHUP)
         }
     }
 
+    /// Returns once the shell is reaped. A shell that can't be killed, such as one replaced by sudo with exec, must not
+    /// keep Quetzal from quitting, so this also returns when SIGKILL fails or hasn't ended the shell after 2 seconds.
+    /// The shell is still reaped when it exits later.
     func waitForExit() async {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
-            isReaped.withLock { isReaped in
-                if !isReaped { _ = signal(pid, SIGKILL) }
-            }
-        }
         await withCheckedContinuation { continuation in
+            state.withLock { $0.waiter = continuation }
             DispatchQueue.global().async { [self] in
                 // Waits without reaping, so the pid stays the shell's until it is reaped under the lock.
                 var info = siginfo_t()
                 while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
-                isReaped.withLock { isReaped in
+                state.withLock { state in
                     var status: Int32 = 0
                     while waitpid(pid, &status, 0) == -1, errno == EINTR {}
-                    isReaped = true
+                    state.isReaped = true
                 }
-                continuation.resume()
+                resumeWaiter()
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
+                let isEnding = state.withLock { $0.isReaped || signal(pid, SIGKILL) == 0 }
+                guard isEnding else { return resumeWaiter() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in resumeWaiter() }
             }
         }
+    }
+
+    private func resumeWaiter() {
+        let waiter = state.withLock { state in
+            defer { state.waiter = nil }
+            return state.waiter
+        }
+        waiter?.resume()
     }
 }

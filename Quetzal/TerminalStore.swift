@@ -132,7 +132,7 @@ final class TerminalStore {
         terminals[folder] = terminal
     }
 
-    /// Ends the shell, removes the terminal, and returns once the shell is reaped.
+    /// Ends the shell, removes the terminal, and returns once the shell is reaped or TerminalConnection.close gave up.
     func close(_ worktree: GitWorktree) async {
         await close(Self.folder(worktree))?.value
     }
@@ -187,7 +187,8 @@ final class TerminalStore {
         terminals.values.filter(\.hasRunningCommand).count
     }
 
-    /// Ends every shell and returns once all are reaped, including those still ending after an earlier close.
+    /// Ends every shell and returns once each is reaped or given up on, including those still ending after an earlier
+    /// close.
     func closeAll() async {
         for folder in Array(terminals.keys) { close(folder) }
         for task in Array(closing.values) { await task.value }

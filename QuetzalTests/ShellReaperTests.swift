@@ -93,4 +93,44 @@ final class ShellReaperTests: XCTestCase {
             XCTAssertEqual(missed.withLock { $0 }, 0)
         }
     }
+
+    /// Ends a child that waitForExit gave up on, and checks that the reaper still reaps it. A zombie would still be found.
+    private func assertReapedLater(_ pid: pid_t) async throws {
+        XCTAssertEqual(kill(pid, SIGKILL), 0, "The child must still run.")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while kill(pid, 0) == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(kill(pid, 0), -1)
+        XCTAssertEqual(errno, ESRCH)
+    }
+
+    func testReturnsWhenTheShellCantBeSignaled() async throws {
+        let pid = try spawn(["/bin/sleep", "30"])
+        let start = ContinuousClock.now
+        let reaper = ShellReaper(pid: pid, signal: { _, _ in
+            errno = EPERM
+            return -1
+        })
+        reaper.hangUp(foreground: nil)
+        await reaper.waitForExit()
+        let elapsed = ContinuousClock.now - start
+        XCTAssertGreaterThan(elapsed, .milliseconds(1500))
+        XCTAssertLessThan(elapsed, .seconds(3), "A failed SIGKILL must end the wait at once.")
+        try await assertReapedLater(pid)
+    }
+
+    func testReturnsWhenSIGKILLDoesntEndTheShell() async throws {
+        let pid = try spawn(["/bin/sleep", "30"])
+        let sent = Mutex<[Int32]>([]), start = ContinuousClock.now
+        let reaper = ShellReaper(pid: pid, signal: { _, signal in
+            sent.withLock { $0.append(signal) }
+            return 0
+        })
+        reaper.hangUp(foreground: nil)
+        await reaper.waitForExit()
+        let elapsed = ContinuousClock.now - start
+        XCTAssertGreaterThan(elapsed, .milliseconds(3500))
+        XCTAssertLessThan(elapsed, .seconds(6))
+        XCTAssertEqual(sent.withLock { $0 }, [SIGHUP, SIGKILL])
+        try await assertReapedLater(pid)
+    }
 }
