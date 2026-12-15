@@ -297,12 +297,15 @@ final class ScreenshotTests: XCTestCase {
         of app: XCUIApplication, timeout: TimeInterval
     ) -> (png: Data, settled: Bool, excluded: Int) {
         let window = app.windows.firstMatch
+        // Query the spinners once: the conditions have already been met, and querying them
+        // on every pass slows each pass enough that the composer's blinking caret can differ
+        // between every pair of screenshots.
+        let excluded = (app.progressIndicators.allElementsBoundByIndex
+            + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
         let deadline = Date().addingTimeInterval(timeout)
         var previous: Data?
         while true {
             let screenshot = window.screenshot()
-            let excluded = (app.progressIndicators.allElementsBoundByIndex
-                + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
             let pixels = comparablePixels(of: screenshot, window: window.frame, excluding: excluded)
             if let pixels, pixels == previous { return (screenshot.pngRepresentation, true, excluded.count) }
             guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }
