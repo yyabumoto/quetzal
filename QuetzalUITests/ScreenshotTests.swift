@@ -77,6 +77,12 @@ final class ScreenshotTests: XCTestCase {
     func testTerminalElsewhereDark() { captureTerminalElsewhere("dark") }
     func testCloseTerminalLight() { captureCloseTerminal("light") }
     func testCloseTerminalDark() { captureCloseTerminal("dark") }
+    func testSettingsFolderChosenLight() { captureSettingsFolderChosen("light") }
+    func testSettingsFolderChosenDark() { captureSettingsFolderChosen("dark") }
+    func testNewWorktreeFolderChosenLight() { captureNewWorktreeFolderChosen("light") }
+    func testNewWorktreeFolderChosenDark() { captureNewWorktreeFolderChosen("dark") }
+    func testNewWorktreeFolderMissingLight() { captureNewWorktreeFolderMissing("light") }
+    func testNewWorktreeFolderMissingDark() { captureNewWorktreeFolderMissing("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -96,6 +102,23 @@ final class ScreenshotTests: XCTestCase {
         capture("new-worktree", appearance) { app in
             [.exists(app.staticTexts[
                 "Sending the first message creates a branch and worktree from origin/main, named from the message."]),
+             .exists(app.staticTexts["~/.quetzal/worktrees/github.com/yyabumoto/quetzal"]),
+             .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private static let chosenFolder = "/Volumes/Work/worktrees"
+
+    private func captureNewWorktreeFolderChosen(_ appearance: String) {
+        capture("new-worktree-folder-chosen", appearance) { app in
+            [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureNewWorktreeFolderMissing(_ appearance: String) {
+        capture("new-worktree-folder-missing", appearance) { app in
+            [.exists(staticText("Couldn't create the worktree: the folder \(Self.chosenFolder) no longer exists. "
+                                + "Choose another folder in Settings, then send again.", in: app)),
              .enabled(app.buttons["Send"])]
         }
     }
@@ -177,7 +200,14 @@ final class ScreenshotTests: XCTestCase {
     private func captureSettings(_ appearance: String) {
         capture("settings", appearance) { app in
             [.exists(app.staticTexts["Naming"]),
-             .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch)]
+             .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch),
+             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
+        }
+    }
+
+    private func captureSettingsFolderChosen(_ appearance: String) {
+        capture("settings-folder-chosen", appearance) { app in
+            [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Use Default"])]
         }
     }
 
