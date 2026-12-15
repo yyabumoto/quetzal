@@ -6,6 +6,7 @@ Quetzal is a native macOS app for chatting with [Claude Code](https://docs.claud
 
 - macOS 26.0 or later
 - Xcode 26.6 or later (to build from source)
+- The Metal Toolchain component for Xcode (to build from source): Xcode > Settings > Components, or `xcodebuild -downloadComponent MetalToolchain`
 - The `claude` and/or `codex` CLI, installed and signed in
 
 ## Install
@@ -17,7 +18,7 @@ Builds will be published on [GitHub Releases](https://github.com/yyabumoto/quetz
 Open `Quetzal.xcodeproj` in Xcode and run the `Quetzal` scheme, or build from the command line:
 
 ```sh
-xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS'
+xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' -skipPackagePluginValidation
 ```
 
 ## Repository layout
@@ -33,3 +34,5 @@ xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platfo
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
+
+Quetzal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), licensed under the MIT License.

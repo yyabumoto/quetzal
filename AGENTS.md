@@ -9,21 +9,21 @@ Write everything in English: code comments, commit messages, issues, PRs, review
 ## Build and test
 
 ```sh
-xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
-xcodebuild test -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS'
+xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO -skipPackagePluginValidation
+xcodebuild test -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' -skipPackagePluginValidation
 ```
 
 Run the `Quetzal` tests locally before opening a PR. See [CI build and test coverage](design/macos-build.md).
 
 ### UI screenshots
 
-The `QuetzalUITests` scheme launches Quetzal in fixed fixture states (no repository open, worktree selected, New Worktree selected, New Worktree unavailable, starting, startup failed, removing, removal failed, worktree kept, session in progress, pending approval, error notice, Settings, several repositories, repository added, repository unreadable, repository loading, remove repository, a session running among other sessions, new session, session disconnected, session restored, history unavailable, history loading, session resuming, close session) in light and dark appearance. Each state and appearance is its own test, which fails when the state is not reached or the window keeps changing for 5 seconds after it (progress spinners aside), and attaches a PNG of the window named `<scenario>-<appearance>` (for example `pending-approval-dark`). The tests need no agent CLIs. `xcodebuild test -scheme Quetzal` does not run them.
+The `QuetzalUITests` scheme launches Quetzal in fixed fixture states (no repository open, worktree selected, New Worktree selected, New Worktree unavailable, starting, startup failed, removing, removal failed, worktree kept, session in progress, pending approval, error notice, Settings, several repositories, repository added, repository unreadable, repository loading, remove repository, a session running among other sessions, new session, session disconnected, session restored, history unavailable, history loading, session resuming, close session, terminal open, terminal exited, terminal failed, terminal in another window, close terminal) in light and dark appearance. Each state and appearance is its own test, which fails when the state is not reached or the window keeps changing for 5 seconds after it (progress spinners aside), and attaches a PNG of the window named `<scenario>-<appearance>` (for example `pending-approval-dark`). The tests need no agent CLIs. `xcodebuild test -scheme Quetzal` does not run them.
 
 Run these commands one at a time from the repository root, each exactly as written: no `cd` prefix, `&&` chain, pipe, or redirect. Tools that let the developer allow a command outside the sandbox match the command line as written, and anything added around it stops the match. Replace `<output-dir>` with a path outside the repository that does not exist yet or is an empty directory, for example under `$TMPDIR`.
 
 1. `automationmodetool` must report "DOES NOT REQUIRE user authentication".
 2. `pgrep -x Quetzal` must print nothing.
-3. `xcodebuild test -project Quetzal.xcodeproj -scheme QuetzalUITests -configuration Debug -destination 'platform=macOS' -resultBundlePath <output-dir>/UITests.xcresult`
+3. `xcodebuild test -project Quetzal.xcodeproj -scheme QuetzalUITests -configuration Debug -destination 'platform=macOS' -resultBundlePath <output-dir>/UITests.xcresult -skipPackagePluginValidation`
 4. `xcrun xcresulttool export attachments --path <output-dir>/UITests.xcresult --output-path <output-dir>/screenshots`
 
 The exported PNGs keep generated file names. Read `<output-dir>/screenshots/manifest.json` to find each screenshot: it is an array with one entry per test (`testIdentifier`, such as `ScreenshotTests/testPendingApprovalDark()`), and each entry's `attachments` list gives the file in `<output-dir>/screenshots/` as `exportedFileName` and the attachment name as `suggestedHumanReadableName`, which starts with `<scenario>-<appearance>`. Attachments with `isAssociatedWithFailure` set to `true` are ones XCTest adds for a failed test.

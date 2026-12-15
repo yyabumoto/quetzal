@@ -46,6 +46,17 @@ final class SessionLifecycleTests: XCTestCase {
         }
     }
 
+    func testQuittingAsksAboutBusySessionsAndTerminals() {
+        XCTAssertNil(AppDelegate.quitMessage(busySessions: 0, busyTerminals: 0))
+        XCTAssertEqual(AppDelegate.quitMessage(busySessions: 1, busyTerminals: 0),
+                       "A session is running or waiting for approval. Quitting stops it.")
+        XCTAssertEqual(AppDelegate.quitMessage(busySessions: 0, busyTerminals: 1),
+                       "A command is running in a terminal. Quitting ends it.")
+        XCTAssertEqual(AppDelegate.quitMessage(busySessions: 2, busyTerminals: 3),
+                       "2 sessions are running or waiting for approval. Quitting stops them. "
+                       + "Commands are running in 3 terminals. Quitting ends them.")
+    }
+
     func testModelMenuKeepsNormalizedValuesWithoutAnEmptyOption() {
         let current = ModelSettings(model: " current-model ", effort: nil)
         let saved = ModelSettings(model: " saved-model ", effort: nil)

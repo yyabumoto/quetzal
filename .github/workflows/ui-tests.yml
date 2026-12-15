@@ -39,6 +39,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
 
+      - name: Install the Metal Toolchain
+        run: |
+          xcodebuild -showComponent MetalToolchain || true
+          xcodebuild -downloadComponent MetalToolchain
+
       - name: Check UI test prerequisites
         run: |
           automation_status=$(automationmodetool)
@@ -67,6 +72,8 @@ jobs:
             -scheme QuetzalUITests \
             -configuration Debug \
             -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile \
             -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/UITests.xcresult"
 

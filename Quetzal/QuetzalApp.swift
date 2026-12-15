@@ -15,23 +15,25 @@ struct QuetzalApp: App {
             if let fixture {
                 UIFixtureRoot(fixture: fixture)
             } else {
-                ContentView().environment(repositories).environment(delegate.sessions)
+                ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
             }
 #else
-            ContentView().environment(repositories).environment(delegate.sessions)
+            ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
 #endif
         }
 #if DEBUG
         .windowResizability(fixture == nil ? .automatic : .contentSize)
 #endif
+        .commands { TerminalCommands() }
         Settings { SettingsView() }
     }
 }
 
-/// Owns the sessions, which outlive windows.
+/// Owns the sessions and terminals, which outlive windows.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions: SessionStore
+    let terminals = TerminalStore { ShellConnection() }
 
     override init() {
         let process = ProcessInfo.processInfo
@@ -41,25 +43,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
     }
 
-    /// Asks first while a session runs a request or waits for approval, then stops every CLI before quitting.
+    /// Asks first while a session runs a request or waits for approval, or a command runs in a terminal, then stops
+    /// every CLI and shell before quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let busy = sessions.busyCount
-        if busy > 0 {
-            // An alert of its own, because every window may be closed while sessions keep running.
+        if let message = Self.quitMessage(busySessions: sessions.busyCount, busyTerminals: terminals.busyCount) {
+            // An alert of its own, because every window may be closed while sessions and terminals keep running.
             let alert = NSAlert()
             alert.messageText = "Quit Quetzal?"
-            alert.informativeText = busy == 1
-                ? "A session is running or waiting for approval. Quitting stops it."
-                : "\(busy) sessions are running or waiting for approval. Quitting stops them."
+            alert.informativeText = message
             alert.addButton(withTitle: "Quit").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
         Task {
-            await sessions.closeAll()
+            async let sessionsClosed: Void = sessions.closeAll()
+            async let terminalsClosed: Void = terminals.closeAll()
+            _ = await (sessionsClosed, terminalsClosed)
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// What quitting stops, for its confirmation. nil when it needs none.
+    nonisolated static func quitMessage(busySessions: Int, busyTerminals: Int) -> String? {
+        var sentences: [String] = []
+        if busySessions > 0 {
+            sentences.append(busySessions == 1
+                ? "A session is running or waiting for approval. Quitting stops it."
+                : "\(busySessions) sessions are running or waiting for approval. Quitting stops them.")
+        }
+        if busyTerminals > 0 {
+            sentences.append(busyTerminals == 1
+                ? "A command is running in a terminal. Quitting ends it."
+                : "Commands are running in \(busyTerminals) terminals. Quitting ends them.")
+        }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 
     /// nil, so nothing reads or writes the user's index, for UI fixtures and when hosting unit tests.
