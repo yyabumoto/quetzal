@@ -56,10 +56,13 @@ final class SessionStoreTests: XCTestCase {
     }
 
     func testAdoptAddsAtTheBottomOfTheWorktreeAndSaves() async throws {
+        let probe = NamingProbe()
         let store = store(index: index)
         let repository = RepositoryID()
         let sessions = [try await running(in: worktreeA, thread: "1"), try await running(in: worktreeB, thread: "2"),
-                        try await running(in: worktreeA, thread: "3", title: nil)]
+                        try await running(in: worktreeA, thread: "3", title: nil, namer: probe.namer)]
+        try await waitFor { probe.messages.count == 1 }
+        defer { probe.resolve(0, title: "Decided") }
         let first = try XCTUnwrap(store.adopt(sessions[0], in: repository))
         let other = try XCTUnwrap(store.adopt(sessions[1], in: repository))
         let second = try XCTUnwrap(store.adopt(sessions[2], in: repository))
