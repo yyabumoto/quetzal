@@ -29,6 +29,11 @@ struct UIFixture: Equatable {
         case historyLoading = "history-loading"
         case sessionResuming = "session-resuming"
         case closeSession = "close-session"
+        case terminalOpen = "terminal-open"
+        case terminalExited = "terminal-exited"
+        case terminalFailed = "terminal-failed"
+        case terminalElsewhere = "terminal-elsewhere"
+        case closeTerminal = "close-terminal"
     }
 
     enum Appearance: String, CaseIterable {
@@ -142,7 +147,8 @@ struct UIFixture: Equatable {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
              .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
-             .sessionResuming, .closeSession:
+             .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
+             .closeTerminal:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -180,7 +186,12 @@ struct UIFixture: Equatable {
     }
 
     func makeTerminals() -> TerminalStore {
-        TerminalStore { FixtureTerminalConnection() }
+        let scenario = scenario
+        return TerminalStore {
+            FixtureTerminalConnection(startError: scenario == .terminalFailed ? .launchFailed(shell: "/bin/zsh") : nil,
+                                      ended: scenario == .terminalExited ? .status(0) : nil,
+                                      hasRunningCommand: scenario == .closeTerminal)
+        }
     }
 
     func makeWorktreeStart() -> WorktreeSessionStart {
@@ -239,7 +250,8 @@ struct UIFixture: Equatable {
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
         case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
-             .sessionResuming, .closeSession: return [quetzal, dotfiles]
+             .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
+             .closeTerminal: return [quetzal, dotfiles]
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings: return []
         }
@@ -282,12 +294,12 @@ struct UIFixture: Equatable {
     /// Returns the session whose Close Session the window asks to confirm, in close-session.
     @discardableResult
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
-                 sessions: SessionStore) async -> SessionID? {
+                 sessions: SessionStore, terminals: TerminalStore) async -> SessionID? {
         guard scenario != .noRepository, scenario != .settings else { return nil }
         let deadline = ContinuousClock.now + .seconds(5)
         guard savedRepositories.isEmpty else {
             return await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
-                                          sessions: sessions, deadline: deadline)
+                                          sessions: sessions, terminals: terminals, deadline: deadline)
         }
         guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
         else { return nil }
@@ -335,7 +347,8 @@ struct UIFixture: Equatable {
     }
 
     private func prepareSavedList(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
-                                  sessions: SessionStore, deadline: ContinuousClock.Instant) async -> SessionID? {
+                                  sessions: SessionStore, terminals: TerminalStore,
+                                  deadline: ContinuousClock.Instant) async -> SessionID? {
         repositories.loadSaved()
         _ = await wait(until: deadline) {
             repositories.entries.allSatisfy { entry in
@@ -346,7 +359,7 @@ struct UIFixture: Equatable {
         worktreeStart.repositoriesChanged(repositories, sessions: sessions)
         if listsSessions {
             return await prepareSessions(worktreeStart: worktreeStart, repositories: repositories, sessions: sessions,
-                                         deadline: deadline)
+                                         terminals: terminals, deadline: deadline)
         }
         if scenario == .repositoryAdded {
             _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
@@ -363,8 +376,18 @@ struct UIFixture: Equatable {
 
     /// The scenarios that list sessions under the worktrees of quetzal and dotfiles, as in the issue's mockups.
     var listsSessions: Bool {
-        [.sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
-         .sessionResuming, .closeSession].contains(scenario)
+        showsTerminal || [.sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable,
+                          .historyLoading, .sessionResuming, .closeSession].contains(scenario)
+    }
+
+    /// The scenarios that show the terminal of the running session's worktree.
+    private var showsTerminal: Bool {
+        [.terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere, .closeTerminal].contains(scenario)
+    }
+
+    /// The worktree whose Close Terminal the window asks to confirm, in close-terminal.
+    var closingTerminal: GitWorktree? {
+        scenario == .closeTerminal ? GitWorktree(directory: Self.copyWorktree, isPrunable: false) : nil
     }
 
     /// The scenarios that select the closed "Review PR #46" session.
@@ -416,8 +439,17 @@ struct UIFixture: Equatable {
         return sessions.adopt(session, in: repository)
     }
 
+    /// Shows the terminal of target's worktree. In terminal-elsewhere another window hosts it; otherwise no window does
+    /// until the fixture's window shows the worktree.
+    private func showTerminal(in target: WorkTarget, terminals: TerminalStore) {
+        guard case .existing(let selection, let repository) = target else { return }
+        let otherWindow = UUID()
+        terminals.show(selection.worktree, from: repository, window: otherWindow)
+        terminals.display(scenario == .terminalElsewhere ? selection.worktree : nil, in: otherWindow)
+    }
+
     private func prepareSessions(worktreeStart: WorktreeSessionStart, repositories: RepositoryList, sessions: SessionStore,
-                                 deadline: ContinuousClock.Instant) async -> SessionID? {
+                                 terminals: TerminalStore, deadline: ContinuousClock.Instant) async -> SessionID? {
         guard let copy = repositories.target(for: .worktree(Self.quetzalID, Self.copyWorktree)),
               let main = repositories.target(for: .worktree(Self.quetzalID, Self.folder)),
               case .existing(let dotfiles, _)? = repositories.target(for: .worktree(Self.dotfilesID, Self.dotfiles)),
@@ -448,6 +480,9 @@ struct UIFixture: Equatable {
         case .sessionRunning, .closeSession:
             worktreeStart.selectSession(running, in: copy)
             return scenario == .closeSession ? running : nil
+        case _ where showsTerminal:
+            showTerminal(in: copy, terminals: terminals)
+            worktreeStart.selectSession(running, in: copy)
         case .sessionDisconnected:
             worktreeStart.selectSession(disconnected, in: copy)
         case .newSession:
@@ -492,7 +527,8 @@ struct UIFixture: Equatable {
             case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
                  .removing, .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded,
                  .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
-             .sessionResuming, .closeSession: true
+             .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
+             .closeTerminal: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -582,11 +618,22 @@ final class FixtureTerminalConnection: TerminalConnection {
         "quetzal-copy-agent-message % "
     ].joined(separator: "\r\n")
 
-    let hasRunningCommand = false
+    private let startError: TerminalStartError?
+    private let ended: ShellExit?
+    let hasRunningCommand: Bool
+
+    /// ended is how the shell exits right after its output. nil keeps it running.
+    init(startError: TerminalStartError?, ended: ShellExit?, hasRunningCommand: Bool) {
+        self.startError = startError
+        self.ended = ended
+        self.hasRunningCommand = hasRunningCommand
+    }
 
     func start(in directory: URL, size: TerminalSize, output: @escaping (ArraySlice<UInt8>) -> Void,
                exit: @escaping (ShellExit) -> Void) throws(TerminalStartError) {
+        if let startError { throw startError }
         output(ArraySlice(Data(Self.output.utf8)))
+        if let ended { exit(ended) }
     }
 
     func send(_ data: ArraySlice<UInt8>) {}
@@ -603,6 +650,8 @@ struct UIFixtureRoot: View {
     @State private var terminals: TerminalStore
     /// The session whose Close Session asks for confirmation, once prepare has started it.
     @State private var closing: SessionID?
+    /// The worktree whose Close Terminal asks for confirmation, once prepare has shown its terminal.
+    @State private var closingTerminal: GitWorktree?
 
     init(fixture: UIFixture) {
         self.fixture = fixture
@@ -621,15 +670,19 @@ struct UIFixtureRoot: View {
                 .preferredColorScheme(fixture.colorScheme)
         } else {
             ContentView(session: session, makeSession: fixture.makeSession, worktreeStart: worktreeStart,
-                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil, closing: closing)
-                // The confirmation is the window's initial state, so the window is made again once the session exists.
+                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil, closing: closing,
+                        closingTerminal: closingTerminal)
+                // The confirmation is the window's initial state, so the window is made again once the session or
+                // terminal exists.
                 .id(closing)
+                .id(closingTerminal?.id)
                 .environment(repositories)
                 .environment(sessions)
                 .environment(terminals)
                 .task {
                     closing = await fixture.prepare(session: session, worktreeStart: worktreeStart,
-                                                    repositories: repositories, sessions: sessions)
+                                                    repositories: repositories, sessions: sessions, terminals: terminals)
+                    closingTerminal = fixture.closingTerminal
                 }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
