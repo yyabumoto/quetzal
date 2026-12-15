@@ -67,6 +67,16 @@ final class ScreenshotTests: XCTestCase {
     func testSessionResumingDark() { captureSessionResuming("dark") }
     func testCloseSessionLight() { captureCloseSession("light") }
     func testCloseSessionDark() { captureCloseSession("dark") }
+    func testTerminalOpenLight() { captureTerminalOpen("light") }
+    func testTerminalOpenDark() { captureTerminalOpen("dark") }
+    func testTerminalExitedLight() { captureTerminalExited("light") }
+    func testTerminalExitedDark() { captureTerminalExited("dark") }
+    func testTerminalFailedLight() { captureTerminalFailed("light") }
+    func testTerminalFailedDark() { captureTerminalFailed("dark") }
+    func testTerminalElsewhereLight() { captureTerminalElsewhere("light") }
+    func testTerminalElsewhereDark() { captureTerminalElsewhere("dark") }
+    func testCloseTerminalLight() { captureCloseTerminal("light") }
+    func testCloseTerminalDark() { captureCloseTerminal("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -267,6 +277,49 @@ final class ScreenshotTests: XCTestCase {
         capture("close-session", appearance) { app in
             [.enabled(app.windows.firstMatch.buttons["Close Session"])]
         }
+    }
+
+    private func captureTerminalOpen(_ appearance: String) {
+        capture("terminal-open", appearance) { app in
+            [Condition { Self.terminalText(app).contains("nothing to commit, working tree clean") },
+             .enabled(app.buttons["Hide Terminal"]), .enabled(app.buttons["Close Terminal"]),
+             .absent(app.buttons["Restart Shell"])]
+        }
+    }
+
+    private func captureTerminalExited(_ appearance: String) {
+        capture("terminal-exited", appearance) { app in
+            [.exists(app.staticTexts["The shell exited."]), .enabled(app.buttons["Restart Shell"]),
+             Condition { Self.terminalText(app).contains("nothing to commit, working tree clean") }]
+        }
+    }
+
+    private func captureTerminalFailed(_ appearance: String) {
+        capture("terminal-failed", appearance) { app in
+            [.exists(app.staticTexts[
+                "Couldn't start the shell: Quetzal couldn't open a pseudo-terminal for /bin/zsh."]),
+             .enabled(app.buttons["Restart Shell"]), .absent(app.textViews["Terminal"])]
+        }
+    }
+
+    private func captureTerminalElsewhere(_ appearance: String) {
+        capture("terminal-elsewhere", appearance) { app in
+            [.exists(app.staticTexts["Terminal in Another Window"]), .enabled(app.buttons["Show Here"]),
+             .absent(app.textViews["Terminal"])]
+        }
+    }
+
+    private func captureCloseTerminal(_ appearance: String) {
+        // The panel has a Close Terminal button too, so the confirmation is recognized by its message.
+        capture("close-terminal", appearance) { app in
+            [.exists(app.staticTexts[
+                "A command is running in this terminal. Closing it ends the shell and the command."])]
+        }
+    }
+
+    private static func terminalText(_ app: XCUIApplication) -> String {
+        let terminal = app.textViews["Terminal"]
+        return terminal.exists ? terminal.value as? String ?? "" : ""
     }
 
     private func capture(_ scenario: String, _ appearance: String,

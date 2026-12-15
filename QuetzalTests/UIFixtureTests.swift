@@ -9,6 +9,7 @@ final class UIFixtureTests: XCTestCase {
         let worktreeStart: WorktreeSessionStart
         let repositories: RepositoryList
         let sessions: SessionStore
+        let terminals: TerminalStore
 
         @MainActor var repositoryID: RepositoryID? { repositories.entries.first?.id }
     }
@@ -24,9 +25,11 @@ final class UIFixtureTests: XCTestCase {
     private func preparedWithClosing(_ scenario: UIFixture.Scenario) async -> (models: Models, closing: SessionID?) {
         let fixture = fixture(scenario)
         let models = Models(session: fixture.makeSession(), worktreeStart: fixture.makeWorktreeStart(),
-                            repositories: fixture.makeRepositories(), sessions: fixture.makeSessions())
+                            repositories: fixture.makeRepositories(), sessions: fixture.makeSessions(),
+                            terminals: fixture.makeTerminals())
         let closing = await fixture.prepare(session: models.session, worktreeStart: models.worktreeStart,
-                                            repositories: models.repositories, sessions: models.sessions)
+                                            repositories: models.repositories, sessions: models.sessions,
+                                            terminals: models.terminals)
         return (models, closing)
     }
 
@@ -347,6 +350,30 @@ final class UIFixtureTests: XCTestCase {
             if scenario == .historyLoading || scenario == .sessionResuming {
                 XCTAssertFalse(closed.session.canEditDraft, "\(scenario)")
             }
+            await closeAll(models)
+        }
+    }
+
+    func testTerminalScenarios() async throws {
+        let copy = GitWorktree(directory: UIFixture.copyWorktree, isPrunable: false)
+        let expected: [(UIFixture.Scenario, TerminalState)] = [
+            (.terminalOpen, .running),
+            (.terminalExited, .exited(.status(0))),
+            (.terminalFailed, .failed(.launchFailed(shell: "/bin/zsh"))),
+            (.terminalElsewhere, .running),
+            (.closeTerminal, .running)
+        ]
+        for (scenario, state) in expected {
+            let models = await prepared(scenario)
+            let running = try XCTUnwrap(listed(UIFixture.runningName, in: models))
+            XCTAssertEqual(models.worktreeStart.selectedSession, running.id, "\(scenario)")
+            let terminal = try XCTUnwrap(models.terminals.terminal(for: copy), "\(scenario)")
+            XCTAssertTrue(models.terminals.isShown(copy), "\(scenario)")
+            XCTAssertEqual(terminal.state, state, "\(scenario)")
+            XCTAssertEqual(terminal.host != nil, scenario == .terminalElsewhere, "\(scenario)")
+            XCTAssertNil(scenario == .terminalElsewhere ? nil : terminal.pendingFocus, "\(scenario)")
+            XCTAssertEqual(models.terminals.needsConfirmationToClose(copy), scenario == .closeTerminal, "\(scenario)")
+            XCTAssertEqual(fixture(scenario).closingTerminal?.id, scenario == .closeTerminal ? copy.id : nil, "\(scenario)")
             await closeAll(models)
         }
     }

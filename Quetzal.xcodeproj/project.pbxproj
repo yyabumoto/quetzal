@@ -193,10 +193,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E50000000000000000000003 = {
+			isa = PBXBuildFile;
+			productRef = E50000000000000000000002;
+		};
 		01EECB016CDB493C8C6F9144 = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E50000000000000000000003,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -286,6 +291,9 @@
 				B4756B8E05F44D299128E235,
 			);
 			name = Quetzal;
+			packageProductDependencies = (
+				E50000000000000000000002,
+			);
 			productName = Quetzal;
 			productReference = 78C1C073E792416D9F8FEA2A;
 			productType = "com.apple.product-type.application";
@@ -414,6 +422,19 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		E50000000000000000000001 = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 1.21.0;
+			};
+		};
+		E50000000000000000000002 = {
+			isa = XCSwiftPackageProductDependency;
+			package = E50000000000000000000001;
+			productName = SwiftTerm;
+		};
 		DAF84FDFAF064F9FA814326B = {
 			isa = PBXProject;
 			attributes = {
@@ -435,6 +456,9 @@
 			);
 			mainGroup = DF399FE844A44332B2D24CCF;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E50000000000000000000001,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = C9AF4CDBB9BE4E76902B0C7F;
 			projectDirPath = "";
