@@ -68,7 +68,8 @@ struct ContentView: View {
             // Keeps the split view from extending under the title bar. There, the terminal of a window that opens with
             // one shown gets a gap of the title bar's height above it.
             .padding(.top, 1)
-            .frame(minWidth: 520, minHeight: 380)
+            // With a terminal, room for both panes at their minimum, the divider, and the padding above.
+            .frame(minWidth: 520, minHeight: shownTerminal == nil ? 380 : 402)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button(terminalToggle.title, systemImage: "terminal", action: terminalToggle.toggle)

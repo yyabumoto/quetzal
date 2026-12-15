@@ -4,7 +4,7 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 
 ## Open, hide, and close
 
-- The terminal appears in a panel below the chat or setup screen. Drag the divider to change the panel's height, which isn't saved. The panel is at least 200 points high and opens at that height, or higher in a window that opens with a terminal already shown. Selecting another session of the worktree doesn't move the divider.
+- The terminal appears in a panel below the chat or setup screen. Drag the divider to change the panel's height, which isn't saved. The panel is at least 200 points high and opens at that height, or higher in a window that opens with a terminal already shown. Selecting another session of the worktree doesn't move the divider. The window's minimum height is 22 points larger while the panel is shown, so that both panes fit, and a smaller window grows when the panel opens.
 - A terminal can be opened while a worktree or one of its sessions is selected in the sidebar. With **New Worktree** or nothing selected, the toolbar button and menu item are disabled, and the button's help text says "Select a worktree to open its terminal."
 - **Show Terminal** is a toolbar button and an item in the **View** menu with the shortcut ⌃`. It starts a shell if the worktree has no terminal, and shows the panel. While the panel is visible, the same controls are named **Hide Terminal**, which hides the panel and keeps the shell running.
 - Whether a worktree's terminal is shown belongs to the worktree. It is shared by every window and isn't saved. Selecting a worktree whose terminal isn't shown hides the panel; selecting the first worktree again brings its terminal back as it was.
