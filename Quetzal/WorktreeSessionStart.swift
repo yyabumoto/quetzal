@@ -128,6 +128,7 @@ final class WorktreeSessionStart {
         let session: ChatSession
         /// The repository startup began in.
         let repository: RepositoryID
+        let location: NewWorktreeLocation
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
         /// Set right before createBranch is called. From then on, canceling leaves removal to run.
@@ -171,6 +172,9 @@ final class WorktreeSessionStart {
     }
 
     var isStarting: Bool { step != nil }
+    /// The location the startup in progress uses, even if the setting changes meanwhile. nil when not starting.
+    // attempt isn't observed, but it is set and cleared together with step, and its location never changes.
+    var startingLocation: NewWorktreeLocation? { step == nil ? nil : attempt?.location }
     var selectedItem: WorktreeListItem? {
         if let selectedSession, case .existing(let selection, let id) = target {
             return .session(id, selection.worktree.id, selectedSession)
@@ -339,7 +343,7 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        var next = Attempt(session: session, repository: target.repositoryID)
+        var next = Attempt(session: session, repository: target.repositoryID, location: launch.location)
         if case .existing(let selection, _) = target { next.worktree = selection.worktree.directory }
         attempt = next
         let message = draft

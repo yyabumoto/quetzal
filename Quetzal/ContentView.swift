@@ -328,6 +328,17 @@ struct StartView: View {
                 }
             case .newWorktree(let repository, _):
                 LabeledContent("Worktree") { Text("New Worktree") }
+                if case .available(_, let path) = repository.newWorktree {
+                    // LabeledContent would move a path that doesn't fit below its label.
+                    HStack {
+                        Text("Location")
+                        Spacer()
+                        Text(verbatim: (state.startingLocation ?? location).folder(for: path).abbreviatedPath)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
                 Text(repository.newWorktree.unavailableReason ?? newWorktreeDescription(repository.newWorktree))
                     .foregroundStyle(.secondary)
             }
@@ -350,6 +361,7 @@ struct StartView: View {
     private var settingsDraft: SessionSettingsDraft { provider == .codex ? codexDraft : claudeDraft }
     private var defaultModel: String { provider == .codex ? codexModel : claudeModel }
     private var defaultEffort: String { provider == .codex ? codexEffort : claudeEffort }
+    private var location: NewWorktreeLocation { NewWorktreeLocation(saved: worktreeFolder) }
 
     private var statusSettings: Binding<ModelSettings> {
         let selectedDraft = provider == .codex ? $codexDraft : $claudeDraft
@@ -368,7 +380,6 @@ struct StartView: View {
     private func send() {
         let provider = self.provider
         let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
-        let location = NewWorktreeLocation(saved: worktreeFolder)
         state.start(SessionLaunch(provider: provider, settings: settings, location: location), session: session,
                     executable: { ExecutableChooser.choose(provider) }, isInUseElsewhere: isInUseElsewhere,
                     onWorktreesChanged: onWorktreesChanged, onStarted: onStarted)

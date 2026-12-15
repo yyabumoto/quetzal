@@ -185,6 +185,7 @@ final class WorktreeSessionStartTests: XCTestCase {
     private func assertReturnedToSetup(_ setup: Setup, error: String?, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(setup.state.isStarting, file: file, line: line)
         XCTAssertNil(setup.state.step, file: file, line: line)
+        XCTAssertNil(setup.state.startingLocation, file: file, line: line)
         XCTAssertEqual(setup.session.phase, .setup, file: file, line: line)
         XCTAssertEqual(setup.state.error, error, file: file, line: line)
         XCTAssertEqual(setup.state.draft, Self.message, file: file, line: line)
@@ -254,11 +255,13 @@ final class WorktreeSessionStartTests: XCTestCase {
         setup.fakes.base = .held
         setup.fakes.fetch = .held
         let state = setup.state
+        XCTAssertNil(state.startingLocation)
         let task = try XCTUnwrap(state.start(launch, session: setup.session, executable: { .found(executable) },
                                              isInUseElsewhere: setup.fakes.isInUseElsewhere,
                                              onWorktreesChanged: setup.fakes.onWorktreesChanged,
                                              onStarted: setup.onStarted))
         XCTAssertEqual(state.step, .naming)
+        XCTAssertEqual(state.startingLocation, launch.location)
         XCTAssertTrue(state.isStarting)
         XCTAssertFalse(state.canSend)
         try await waitFor { setup.fakes.base.calls.count == 1 }
@@ -285,6 +288,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         await task.value
 
         XCTAssertFalse(state.isStarting)
+        XCTAssertNil(state.startingLocation)
         XCTAssertNil(state.error)
         XCTAssertEqual(state.draft, "")
         XCTAssertEqual(setup.session.phase, .running)
@@ -517,6 +521,7 @@ final class WorktreeSessionStartTests: XCTestCase {
 
         XCTAssertEqual(state.step, .removing(branch: "feat/x"))
         XCTAssertEqual(state.step?.canCancel, false)
+        XCTAssertEqual(state.startingLocation, launch.location)
         XCTAssertTrue(state.isStarting)
         XCTAssertFalse(state.canSend)
         XCTAssertNotNil(state.sessionPlace(), "Removing the repository asks first while removing.")
