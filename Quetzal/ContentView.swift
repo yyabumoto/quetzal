@@ -82,10 +82,8 @@ struct ContentView: View {
         .alert(Text(removeTitle), isPresented: removeAlert, presenting: removing) { id in
             Button("Remove", role: .destructive) { removeRepository(id) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("A session is running or starting in this repository. Removing it stops those sessions. They return with "
-                 + "their history when you open the repository again. The folder isn't changed, except that a startup "
-                 + "that is stopped removes the branch and worktree it created.")
+        } message: { id in
+            Text(removeMessage(id))
         }
         .alert(Text(closeTitle), isPresented: closeAlert, presenting: closing) { id in
             Button("Close Session", role: .destructive) { Task { await sessions.close(id) } }
@@ -156,10 +154,10 @@ struct ContentView: View {
         }
     }
 
-    /// Removes the repository from the list, asking first when a window is starting a session in it or a session's
-    /// CLI started from it is running.
+    /// Removes the repository from the list, asking first when a window is starting a session in it, a session's CLI
+    /// started from it is running, or a command is running in a terminal opened from it.
     private func remove(_ id: RepositoryID) {
-        if repositories.hasSession(in: id) || sessions.hasLiveSession(in: id) {
+        if hasSession(in: id) || terminals.hasRunningCommand(in: id) {
             removing = id
         } else {
             removeRepository(id)
@@ -168,7 +166,28 @@ struct ContentView: View {
 
     private func removeRepository(_ id: RepositoryID) {
         sessions.closeSessions(in: id)
+        terminals.closeTerminals(in: id)
         repositories.remove(id)
+    }
+
+    /// Whether a window is starting a session in the repository or a session's CLI started from it is running.
+    private func hasSession(in id: RepositoryID) -> Bool {
+        repositories.hasSession(in: id) || sessions.hasLiveSession(in: id)
+    }
+
+    private func removeMessage(_ id: RepositoryID) -> String {
+        let runsCommand = terminals.hasRunningCommand(in: id)
+        if runsCommand, !hasSession(in: id) {
+            return "A command is running in a terminal of this repository. Removing it closes its terminals and ends "
+                + "those commands. The folder isn't changed."
+        }
+        let message = "A session is running or starting in this repository. Removing it stops those sessions. They return "
+            + "with their history when you open the repository again. The folder isn't changed, except that a startup "
+            + "that is stopped removes the branch and worktree it created."
+        if runsCommand {
+            return message + " Removing it also closes its terminals and ends the commands running in them."
+        }
+        return terminals.hasTerminals(in: id) ? message + " Removing it also closes its terminals." : message
     }
 
     /// Asks first only while the session runs a request or waits for approval.
