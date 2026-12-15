@@ -37,7 +37,7 @@
 
 ## Quit
 
-- Quitting while any session runs a request or waits for approval asks "Quit Quetzal?" first, saying how many sessions that is. **Quit** stops them; **Cancel** keeps Quetzal open. Startups in progress don't count.
-- Quetzal stops every running CLI and waits for it to exit before quitting, whether or not it asked.
+- Quitting while any session runs a request or waits for approval asks "Quit Quetzal?" first, saying how many sessions that is. **Quit** stops them; **Cancel** keeps Quetzal open. Startups in progress don't count. It also asks while a command is running in a [terminal](terminal.md), saying how many terminals that is. **Quit** ends those commands.
+- Quetzal stops every running CLI and ends every terminal's shell, and waits for them to exit before quitting, whether or not it asked.
 
 See [ChatSession.swift](../Quetzal/ChatSession.swift), [ChatView.swift](../Quetzal/ChatView.swift), [SessionStore.swift](../Quetzal/SessionStore.swift), [SessionIndex.swift](../Quetzal/SessionIndex.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ModelSettings.swift](../Quetzal/ModelSettings.swift).
