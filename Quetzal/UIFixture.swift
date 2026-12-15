@@ -179,6 +179,10 @@ struct UIFixture: Equatable {
         SessionStore(index: nil) { ChatSession(restoring: $0, settings: Self.settings, namer: .fallbackOnly) }
     }
 
+    func makeTerminals() -> TerminalStore {
+        TerminalStore { FixtureTerminalConnection() }
+    }
+
     func makeWorktreeStart() -> WorktreeSessionStart {
         let proposal = Self.proposal, folder = Self.folder
         let holdsFetch = scenario == .starting, failsCreation = scenario == .startupFailed
@@ -569,12 +573,34 @@ actor FixtureAgentClient: AgentClient {
     }
 }
 
+/// A terminal without a shell: shows fixed output and ignores input.
+final class FixtureTerminalConnection: TerminalConnection {
+    static let output = [
+        "quetzal-copy-agent-message % git status",
+        "On branch feat/copy-agent-message",
+        "nothing to commit, working tree clean",
+        "quetzal-copy-agent-message % "
+    ].joined(separator: "\r\n")
+
+    let hasRunningCommand = false
+
+    func start(in directory: URL, size: TerminalSize, output: @escaping (ArraySlice<UInt8>) -> Void,
+               exit: @escaping (ShellExit) -> Void) throws(TerminalStartError) {
+        output(ArraySlice(Data(Self.output.utf8)))
+    }
+
+    func send(_ data: ArraySlice<UInt8>) {}
+    func resize(_ size: TerminalSize) {}
+    func close() async {}
+}
+
 struct UIFixtureRoot: View {
     let fixture: UIFixture
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
     @State private var repositories: RepositoryList
     @State private var sessions: SessionStore
+    @State private var terminals: TerminalStore
     /// The session whose Close Session asks for confirmation, once prepare has started it.
     @State private var closing: SessionID?
 
@@ -584,6 +610,7 @@ struct UIFixtureRoot: View {
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _repositories = State(initialValue: fixture.makeRepositories())
         _sessions = State(initialValue: fixture.makeSessions())
+        _terminals = State(initialValue: fixture.makeTerminals())
     }
 
     var body: some View {
@@ -599,6 +626,7 @@ struct UIFixtureRoot: View {
                 .id(closing)
                 .environment(repositories)
                 .environment(sessions)
+                .environment(terminals)
                 .task {
                     closing = await fixture.prepare(session: session, worktreeStart: worktreeStart,
                                                     repositories: repositories, sessions: sessions)

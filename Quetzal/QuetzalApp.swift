@@ -15,23 +15,25 @@ struct QuetzalApp: App {
             if let fixture {
                 UIFixtureRoot(fixture: fixture)
             } else {
-                ContentView().environment(repositories).environment(delegate.sessions)
+                ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
             }
 #else
-            ContentView().environment(repositories).environment(delegate.sessions)
+            ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
 #endif
         }
 #if DEBUG
         .windowResizability(fixture == nil ? .automatic : .contentSize)
 #endif
+        .commands { TerminalCommands() }
         Settings { SettingsView() }
     }
 }
 
-/// Owns the sessions, which outlive windows.
+/// Owns the sessions and terminals, which outlive windows.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions: SessionStore
+    let terminals = TerminalStore { ShellConnection() }
 
     override init() {
         let process = ProcessInfo.processInfo

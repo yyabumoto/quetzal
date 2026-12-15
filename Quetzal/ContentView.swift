@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(RepositoryList.self) private var repositories
     @Environment(SessionStore.self) private var sessions
+    @Environment(TerminalStore.self) private var terminals
     /// The session the setup screen starts. Replaced once its first request is accepted and the store takes it.
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
@@ -12,6 +13,8 @@ struct ContentView: View {
     @State private var removing: RepositoryID?
     /// The session whose Close Session waits for confirmation.
     @State private var closing: SessionID?
+    /// The worktree whose Close Terminal waits for confirmation.
+    @State private var closingTerminal: GitWorktree?
     private let makeSession: () -> ChatSession
 
     init() {
@@ -21,12 +24,13 @@ struct ContentView: View {
 
     /// makeSession creates the setup screen's next session after session starts.
     init(session: ChatSession, makeSession: @escaping () -> ChatSession, worktreeStart: WorktreeSessionStart,
-         removing: RepositoryID? = nil, closing: SessionID? = nil) {
+         removing: RepositoryID? = nil, closing: SessionID? = nil, closingTerminal: GitWorktree? = nil) {
         self.makeSession = makeSession
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
         _removing = State(initialValue: removing)
         _closing = State(initialValue: closing)
+        _closingTerminal = State(initialValue: closingTerminal)
     }
 
     var body: some View {
@@ -40,19 +44,36 @@ struct ContentView: View {
                 .disabled(worktreeStart.isStarting)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
-            Group {
-                if let id = worktreeStart.selectedSession, let selected = sessions.session(id) {
-                    ChatView(session: selected, onResume: { resume(id) })
-                        .id(id)
-                } else {
-                    StartView(state: worktreeStart, session: session,
-                              isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) || sessions.isUsing($0) },
-                              onWorktreesChanged: { repositories.show($1, in: $0) },
-                              onStarted: started)
+            VSplitView {
+                Group {
+                    if let id = worktreeStart.selectedSession, let selected = sessions.session(id) {
+                        ChatView(session: selected, onResume: { resume(id) })
+                            .id(id)
+                    } else {
+                        StartView(state: worktreeStart, session: session,
+                                  isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) || sessions.isUsing($0) },
+                                  onWorktreesChanged: { repositories.show($1, in: $0) },
+                                  onStarted: started)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
+                if let worktree = shownTerminal {
+                    TerminalPanel(worktree: worktree, window: windowID, onClose: { closeTerminal(worktree) })
+                        // VSplitView opens a new pane at its minimum height and ignores idealHeight.
+                        .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
                 }
             }
             .frame(minWidth: 520, minHeight: 380)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(terminalToggle.title, systemImage: "terminal", action: terminalToggle.toggle)
+                        .labelStyle(.iconOnly)
+                        .disabled(!terminalToggle.isAvailable)
+                        .help(terminalToggle.isAvailable ? terminalToggle.title : "Select a worktree to open its terminal.")
+                }
+            }
         }
+        .focusedSceneValue(\.terminalToggle, terminalToggle)
         .alert(Text(removeTitle), isPresented: removeAlert, presenting: removing) { id in
             Button("Remove", role: .destructive) { removeRepository(id) }
             Button("Cancel", role: .cancel) {}
@@ -68,6 +89,15 @@ struct ContentView: View {
             Text("This session is running a request or waiting for approval. Closing it stops "
                  + "\(sessions.record(id)?.provider.rawValue ?? "the CLI") and ends that request. The session stays in "
                  + "the sidebar, and sending a message resumes it.")
+        }
+        .alert(Text(closeTerminalTitle), isPresented: closeTerminalAlert, presenting: closingTerminal) { worktree in
+            Button("Close Terminal", role: .destructive) { Task { await terminals.close(worktree) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("A command is running in this terminal. Closing it ends the shell and the command.")
+        }
+        .onChange(of: shownTerminal?.resolvedDirectory, initial: true) {
+            terminals.display(shownTerminal, in: windowID)
         }
         .onChange(of: worktreeStart.sessionPlace(), initial: true) { _, place in
             repositories.setSession(place, window: windowID)
@@ -89,9 +119,10 @@ struct ContentView: View {
                                          in: repositories, sessions: sessions)
         }
         .onDisappear {
-            // Started sessions belong to the store and keep running. Only this window's startup stops.
+            // Started sessions and terminals belong to their stores and keep running. Only this window's startup stops.
             worktreeStart.cancel()
             repositories.setSession(nil, window: windowID)
+            terminals.display(nil, in: windowID)
             Task { await session.close() }
         }
     }
@@ -142,6 +173,48 @@ struct ContentView: View {
         } else {
             Task { await sessions.close(id) }
         }
+    }
+
+    /// The selected worktree, or the selected session's, and its repository. nil when neither is selected.
+    private var terminalWorktree: (worktree: GitWorktree, repository: RepositoryID)? {
+        guard case .existing(let selection, let repository) = worktreeStart.target else { return nil }
+        return (selection.worktree, repository)
+    }
+
+    /// The worktree whose terminal the panel shows. nil when there is no panel.
+    private var shownTerminal: GitWorktree? {
+        terminalWorktree.flatMap { terminals.isShown($0.worktree) ? $0.worktree : nil }
+    }
+
+    private var terminalToggle: TerminalToggle {
+        TerminalToggle(isShown: shownTerminal != nil, isAvailable: terminalWorktree != nil) {
+            guard let (worktree, repository) = terminalWorktree else { return }
+            if terminals.isShown(worktree) {
+                terminals.hide(worktree)
+            } else {
+                terminals.show(worktree, from: repository, window: windowID)
+            }
+        }
+    }
+
+    /// Asks first only while a command runs in the terminal.
+    private func closeTerminal(_ worktree: GitWorktree) {
+        if terminals.needsConfirmationToClose(worktree) {
+            closingTerminal = worktree
+        } else {
+            Task { await terminals.close(worktree) }
+        }
+    }
+
+    private var closeTerminalTitle: String {
+        "Close the terminal for “\(closingTerminal?.directory.lastPathComponent ?? "")”?"
+    }
+
+    private var closeTerminalAlert: Binding<Bool> {
+        Binding(
+            get: { closingTerminal != nil },
+            set: { if !$0 { closingTerminal = nil } }
+        )
     }
 
     private var closeTitle: String {
