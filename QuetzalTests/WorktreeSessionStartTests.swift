@@ -44,7 +44,10 @@ final class HeldStep<Arguments: Sendable, Value: Sendable>: @unchecked Sendable 
 @MainActor
 final class WorktreeSessionStartTests: XCTestCase {
     private static let message = "Add a copy button"
-    private let launch = SessionLaunch(provider: .codex, settings: ModelSettings(model: nil, effort: nil))
+    nonisolated private static let location = NewWorktreeLocation.chosen(URL(fileURLWithPath: "/temporary/worktrees", isDirectory: true))
+    nonisolated private static let base = NewWorktreeBase(main: URL(fileURLWithPath: "/temporary/main", isDirectory: true),
+                                                          defaultBranch: "main", location: location, repositoryPath: "local/main")
+    private let launch = SessionLaunch(provider: .codex, settings: ModelSettings(model: nil, effort: nil), location: location)
     private let executable = URL(fileURLWithPath: "/usr/bin/false")
     private let mainFolder = URL(fileURLWithPath: "/temporary/main", isDirectory: true)
     private let createdFolder = URL(fileURLWithPath: "/temporary/main/.worktrees/x", isDirectory: true)
@@ -58,8 +61,7 @@ final class WorktreeSessionStartTests: XCTestCase {
     /// The fakes of one test. Every step returns at once unless a test replaces it.
     // Steps are read when called, so a test can replace one after creating the state. Used on the main actor only.
     private final class Fakes: @unchecked Sendable {
-        var base = HeldStep<RepositoryWorktrees, NewWorktreeBase>(returning: NewWorktreeBase(
-            main: URL(fileURLWithPath: "/temporary/main", isDirectory: true), defaultBranch: "main"))
+        var base = HeldStep<NewWorktreeLocation, NewWorktreeBase>(returning: WorktreeSessionStartTests.base)
         var fetch = HeldStep<NewWorktreeBase, String?>(returning: nil)
         var takenNames = HeldStep<NewWorktreeBase, TakenNames>(returning: .none)
         var createBranch: HeldStep<WorkNames, NewBranch>
@@ -85,7 +87,7 @@ final class WorktreeSessionStartTests: XCTestCase {
 
         var services: WorktreeStartServices {
             WorktreeStartServices(
-                base: { [self] in try await self.base.call($0) },
+                base: { [self] _, location in try await self.base.call(location) },
                 fetch: { [self] in try await self.fetch.call($0) },
                 takenNames: { [self] base, _ in try await self.takenNames.call(base) },
                 createBranch: { [self] names, _, _ in try await self.createBranch.call(names) },
@@ -260,7 +262,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertTrue(state.isStarting)
         XCTAssertFalse(state.canSend)
         try await waitFor { setup.fakes.base.calls.count == 1 }
-        setup.fakes.base.resume(.success(NewWorktreeBase(main: mainFolder, defaultBranch: "main")))
+        XCTAssertEqual(setup.fakes.base.calls, [launch.location])
+        setup.fakes.base.resume(.success(Self.base))
 
         try await waitFor { setup.fakes.fetch.calls.count == 1 }
         XCTAssertEqual(state.step, .creating(branch: "feat/x"))
@@ -446,6 +449,19 @@ final class WorktreeSessionStartTests: XCTestCase {
         }
     }
 
+    func testFolderMissingAfterCancelingShowsNoError() async throws {
+        let setup = setup()
+        setup.fakes.createBranch = .held
+        let task = try XCTUnwrap(start(setup))
+        try await waitFor { setup.fakes.createBranch.calls.count == 1 }
+        setup.state.cancel()
+        setup.fakes.createBranch.resume(.failure(NewWorktreeError.folderMissing(Self.location.folder)))
+        await task.value
+        assertReturnedToSetup(setup, error: nil)
+        XCTAssertNil(setup.state.removal)
+        XCTAssertTrue(setup.fakes.remove.calls.isEmpty)
+    }
+
     func testCancelWhileAddingTheWorktreeRemovesIt() async throws {
         let setup = setup()
         setup.fakes.addWorktree = .held
@@ -522,20 +538,30 @@ final class WorktreeSessionStartTests: XCTestCase {
     func testFailureBeforeCreatingKeepsMessageAndShowsReason() async throws {
         let cases: [(Fakes) -> Void] = [
             { $0.base = HeldStep { _ in .failure(NewWorktreeError.noDefaultBranch) } },
+            { $0.base = HeldStep { _ in .failure(NewWorktreeError.folderMissing(Self.location.folder)) } },
             { $0.takenNames = HeldStep(returning: TakenNames(branches: ["feat", "feature"])) },
             { $0.createBranch = HeldStep { _ in .failure(NewWorktreeError.git("fatal: invalid reference: origin/main")) } },
+            { $0.createBranch = HeldStep { _ in .failure(NewWorktreeError.folderMissing(Self.location.folder)) } },
         ]
+        let folderMissing = "Couldn't create the worktree: the folder /temporary/worktrees no longer exists. "
+            + "Choose another folder in Settings, then send again."
         let reasons = [
             NewWorktreeError.noDefaultBranch.localizedDescription,
+            folderMissing,
             "Couldn't create the worktree: feat/x and its numbered variants are all taken.",
             "Couldn't create the worktree: fatal: invalid reference: origin/main",
+            folderMissing,
         ]
-        for (configure, reason) in zip(cases, reasons) {
-            let setup = setup()
+        // Startup waits for names only once base has returned.
+        let namingCounts = [0, 0, 1, 1, 1]
+        for ((configure, reason), namingCount) in zip(zip(cases, reasons), namingCounts) {
+            let named = HeldStep<NamingRequest, NameProposal>(returning: Self.proposal)
+            let setup = setup(namer: WorkNamer(model: { _ in nil }, propose: { try await named.call($0) }))
             configure(setup.fakes)
             let task = start(setup)
             await task?.value
             assertReturnedToSetup(setup, error: reason)
+            XCTAssertEqual(named.calls.count, namingCount, reason)
             XCTAssertNil(setup.state.removal)
             XCTAssertTrue(isNewWorktree(setup.state.target))
             XCTAssertTrue(setup.fakes.changed.isEmpty)
@@ -990,7 +1016,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         await canceled?.value
         XCTAssertNil(state.sessionPlace())
 
-        setup.fakes.base = HeldStep(returning: NewWorktreeBase(main: mainFolder, defaultBranch: "main"))
+        setup.fakes.base = HeldStep(returning: Self.base)
         let held = HeldStep<NewBranch, CreatedWorktree>.held
         setup.fakes.addWorktree = held
         let task = start(setup)

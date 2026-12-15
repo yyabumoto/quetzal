@@ -91,7 +91,8 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         }
     }
 
-    private func runInBackground<Value: Sendable>(
+    /// Runs operation off the caller's actor. When canceled, waits for it to return and then throws CancellationError.
+    func runInBackground<Value: Sendable>(
         _ operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         let worker = Task.detached(priority: .userInitiated) { try await operation() }

@@ -345,6 +345,7 @@ struct StartView: View {
     @AppStorage(Provider.codex.key("effort")) private var codexEffort = ""
     @AppStorage(Provider.claudeCode.key("model")) private var claudeModel = ""
     @AppStorage(Provider.claudeCode.key("effort")) private var claudeEffort = ""
+    @AppStorage(NewWorktreeLocation.key) private var worktreeFolder = ""
 
     private var settingsDraft: SessionSettingsDraft { provider == .codex ? codexDraft : claudeDraft }
     private var defaultModel: String { provider == .codex ? codexModel : claudeModel }
@@ -367,7 +368,8 @@ struct StartView: View {
     private func send() {
         let provider = self.provider
         let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
-        state.start(SessionLaunch(provider: provider, settings: settings), session: session,
+        let location = NewWorktreeLocation(saved: worktreeFolder)
+        state.start(SessionLaunch(provider: provider, settings: settings, location: location), session: session,
                     executable: { ExecutableChooser.choose(provider) }, isInUseElsewhere: isInUseElsewhere,
                     onWorktreesChanged: onWorktreesChanged, onStarted: onStarted)
     }

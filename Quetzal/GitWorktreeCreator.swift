@@ -5,9 +5,13 @@ nonisolated struct NewWorktreeBase: Equatable, Sendable {
     let main: URL
     /// For example "main".
     let defaultBranch: String
+    let location: NewWorktreeLocation
+    /// The repository's folder in the default location, for example "github.com/yyabumoto/quetzal".
+    let repositoryPath: String
 
     var startPoint: String { "origin/\(defaultBranch)" }
-    var folder: URL { main.appendingPathComponent(".worktrees", isDirectory: true) }
+    /// The folder that will hold the new worktree.
+    var folder: URL { location.folder(for: repositoryPath) }
 }
 
 nonisolated struct CreatedWorktree: Sendable {
@@ -25,7 +29,7 @@ nonisolated struct NewBranch: Equatable, Sendable {
     let name: String
     /// The object ID origin/<default-branch> pointed to when the branch was created.
     let startCommit: String
-    /// <main>/.worktrees/<worktree name>. The worktree may not exist.
+    /// <NewWorktreeBase.folder>/<worktree name>. The worktree may not exist.
     let destination: URL
 }
 
@@ -55,7 +59,6 @@ nonisolated enum NewWorktreeError: LocalizedError, Equatable {
     case namesTaken(branch: String)
     /// The folder chosen for new worktrees is missing or isn't a folder.
     case folderMissing(URL)
-    case ignoreFile(String)
     case git(String)
 
     var errorDescription: String? {
@@ -76,15 +79,13 @@ nonisolated enum NewWorktreeError: LocalizedError, Equatable {
             return prefix + "\(branch) and its numbered variants are all taken."
         case .folderMissing(let folder):
             return prefix + "the folder \(folder.path) no longer exists. Choose another folder in Settings, then send again."
-        case .ignoreFile(let reason):
-            return prefix + "couldn't update .gitignore: \(reason)"
         case .git(let line):
             return prefix + line
         }
     }
 }
 
-/// Creates a branch and worktree from origin's default branch in `<main worktree>/.worktrees/`.
+/// Creates a branch and worktree from origin's default branch in the folder NewWorktreeLocation gives.
 nonisolated struct GitWorktreeCreator: Sendable {
     private let fetchTimeout: Duration
     private let catalog: GitWorktreeCatalog
@@ -94,8 +95,8 @@ nonisolated struct GitWorktreeCreator: Sendable {
         self.catalog = catalog
     }
 
-    /// Validates the main worktree and reads origin and its default branch again.
-    func base(for repository: RepositoryWorktrees) async throws -> NewWorktreeBase {
+    /// Validates the main worktree, reads origin, its default branch, and its URL again, and checks the chosen folder.
+    func base(for repository: RepositoryWorktrees, location: NewWorktreeLocation) async throws -> NewWorktreeBase {
         guard case .available = repository.newWorktree else { throw NewWorktreeError.unsupported(repository.newWorktree) }
         guard let main = repository.mainWorktree else { throw NewWorktreeError.unsupported(.mainUnknown) }
         let directory: URL
@@ -108,7 +109,9 @@ nonisolated struct GitWorktreeCreator: Sendable {
         }
         guard try await catalog.hasOrigin(in: directory) else { throw NewWorktreeError.unsupported(.noOrigin) }
         guard let branch = try await catalog.defaultBranch(in: directory) else { throw NewWorktreeError.noDefaultBranch }
-        return NewWorktreeBase(main: directory, defaultBranch: branch)
+        let path = try await catalog.repositoryPath(in: directory, main: directory)
+        try await catalog.runInBackground { try location.checkFolder() }
+        return NewWorktreeBase(main: directory, defaultBranch: branch, location: location, repositoryPath: path)
     }
 
     /// Runs `git fetch origin <defaultBranch>`. Returns nil on success, or why it failed or timed out.
@@ -138,7 +141,7 @@ nonisolated struct GitWorktreeCreator: Sendable {
     }
 
     /// Local branches, remote-tracking branches without the remote name, folder names of existing worktrees,
-    /// and names of entries in `.worktrees/`.
+    /// and names of entries in the folder that will hold the new worktree.
     func takenNames(_ base: NewWorktreeBase, in repository: RepositoryWorktrees) async throws -> TakenNames {
         let remotes = String(decoding: try await git(["remote"], in: base.main).stdout, as: UTF8.self)
             .split(whereSeparator: \.isNewline).map { "refs/remotes/\($0)/" }
@@ -157,15 +160,16 @@ nonisolated struct GitWorktreeCreator: Sendable {
             }
         }
         taken.worktrees = Set(repository.entries.map(\.directory.lastPathComponent))
-        if let items = try? FileManager.default.contentsOfDirectory(atPath: base.folder.path) {
-            taken.worktrees.formUnion(items)
-        }
+        let path = base.folder.path
+        taken.worktrees.formUnion(try await catalog.runInBackground {
+            (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+        })
         return taken
     }
 
-    /// Checks the start point and resolves it to a commit, ignores `.worktrees/` in `.gitignore` when needed,
-    /// and runs `git branch --no-track <branch> <commit>`. Once Git has created the branch, returns it even
-    /// when the task is canceled; throws CancellationError only before that.
+    /// Checks the start point and resolves it to a commit, checks the chosen folder again, and runs
+    /// `git branch --no-track <branch> <commit>`. Once Git has created the branch, returns it even when the task
+    /// is canceled; throws CancellationError only before that.
     func createBranch(_ names: WorkNames, from base: NewWorktreeBase, fetchError: String?) async throws -> NewBranch {
         let startPoint = try await GitCommand.run(
             ["rev-parse", "--verify", "--quiet", "refs/remotes/\(base.startPoint)^{commit}"], in: base.main)
@@ -174,12 +178,9 @@ nonisolated struct GitWorktreeCreator: Sendable {
             throw NewWorktreeError.noStartPoint(branch: base.defaultBranch, fetchError: fetchError)
         }
 
-        let ignored = try await GitCommand.run(["check-ignore", "-q", "--no-index", ".worktrees/"], in: base.main)
-        switch ignored.status {
-        case 0: break
-        case 1: try ignoreWorktrees(in: base.main)
-        default: throw NewWorktreeError.git(ignored.errorLine ?? "git check-ignore exited with status \(ignored.status).")
-        }
+        // git worktree add would create a missing chosen folder again.
+        let location = base.location
+        try await catalog.runInBackground { try location.checkFolder() }
 
         try Task.checkCancellation()
         // Only this command's exit status shows that startup created the branch, so it runs in a task that
@@ -323,28 +324,6 @@ nonisolated struct GitWorktreeCreator: Sendable {
 
         init(_ output: GitOutput, _ arguments: [String]) {
             reason = output.errorLine ?? "git \(arguments[0]) exited with status \(output.status)."
-        }
-    }
-
-    private func ignoreWorktrees(in main: URL) throws {
-        let file = main.appendingPathComponent(".gitignore")
-        do {
-            guard FileManager.default.fileExists(atPath: file.path) else {
-                try Data("/.worktrees/\n".utf8).write(to: file)
-                return
-            }
-            let handle = try FileHandle(forUpdating: file)
-            defer { try? handle.close() }
-            let end = try handle.seekToEnd()
-            var addition = Data("/.worktrees/\n".utf8)
-            if end > 0 {
-                try handle.seek(toOffset: end - 1)
-                if try handle.read(upToCount: 1) != Data([10]) { addition.insert(10, at: 0) }
-            }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: addition)
-        } catch {
-            throw NewWorktreeError.ignoreFile(error.localizedDescription)
         }
     }
 

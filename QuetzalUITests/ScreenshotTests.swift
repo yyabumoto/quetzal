@@ -121,7 +121,8 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
-    private static let newWorktree = "/Users/example/Developer/quetzal/.worktrees/copy-agent-message"
+    private static let newWorktree = 
+        "/Users/example/.quetzal/worktrees/github.com/yyabumoto/quetzal/copy-agent-message"
     private static let launchFailure = "Codex exited: error: not signed in"
 
     private func captureRemoving(_ appearance: String) {

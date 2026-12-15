@@ -116,8 +116,8 @@ struct UIFixture: Equatable {
     static let proposal = NameProposal(type: "feat", slug: "copy-agent-message", title: "Copy agent messages")
     static let newBranch = NewBranch(main: folder, name: "feat/copy-agent-message",
                                      startCommit: "4f2c1e8a9b7d6c5e3f1a0b9c8d7e6f5a4b3c2d1e",
-                                     destination: folder.appendingPathComponent(".worktrees/copy-agent-message",
-                                                                                isDirectory: true))
+                                     destination: URL(fileURLWithPath: "/Users/example/.quetzal/worktrees/\(repositoryPath)"
+                                                          + "/copy-agent-message", isDirectory: true))
     /// The repository read again after the new worktree was added.
     static let repositoryWithNewWorktree = RepositoryWorktrees(
         openedFolder: repository.openedFolder, identity: repository.identity,
@@ -196,14 +196,16 @@ struct UIFixture: Equatable {
     }
 
     func makeWorktreeStart() -> WorktreeSessionStart {
-        let proposal = Self.proposal, folder = Self.folder
+        let proposal = Self.proposal, folder = Self.folder, repositoryPath = Self.repositoryPath
         let holdsFetch = scenario == .starting, failsCreation = scenario == .startupFailed
         let createsWorktree = removesCreated, current = scenario
         let branch = Self.newBranch, reloaded = Self.repositoryWithNewWorktree
         let removalFailure = Self.removalFailure, keptReason = Self.keptReason
         let namer = WorkNamer(model: { _ in nil }, propose: { _ in proposal })
         let services = WorktreeStartServices(
-            base: { _ in NewWorktreeBase(main: folder, defaultBranch: "main") },
+            base: { _, location in
+                NewWorktreeBase(main: folder, defaultBranch: "main", location: location, repositoryPath: repositoryPath)
+            },
             fetch: { _ in
                 // Keeps the starting scenario on "Creating <branch>…" until the window closes.
                 if holdsFetch { try await Task.sleep(for: .seconds(3600)) }
@@ -310,7 +312,8 @@ struct UIFixture: Equatable {
             return nil
         case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept:
             worktreeStart.draft = Self.message
-            worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
+            let location = NewWorktreeLocation(saved: Self.defaults.string(forKey: NewWorktreeLocation.key) ?? "")
+            worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings, location: location), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
                                 isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) },
                                 onStarted: { sessions.adopt($0, in: $1) })
