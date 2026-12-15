@@ -45,7 +45,9 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             VSplitView {
-                Group {
+                // One pane whatever it shows. Without the stack, another session's view is a new pane, which moves the
+                // divider.
+                VStack(spacing: 0) {
                     if let id = worktreeStart.selectedSession, let selected = sessions.session(id) {
                         ChatView(session: selected, onResume: { resume(id) })
                             .id(id)
@@ -63,6 +65,9 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
                 }
             }
+            // Keeps the split view from extending under the title bar. There, the terminal of a window that opens with
+            // one shown gets a gap of the title bar's height above it.
+            .padding(.top, 1)
             .frame(minWidth: 520, minHeight: 380)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {

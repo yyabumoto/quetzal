@@ -108,6 +108,16 @@ final class TerminalStoreTests: XCTestCase {
         XCTAssertEqual(connections[0].sent, Array("ls\r".utf8))
     }
 
+    func testColorsFollowTheAppearance() throws {
+        let view = try show(a).view
+        func brightness(_ color: NSColor) throws -> CGFloat { try XCTUnwrap(color.usingColorSpace(.sRGB)).brightnessComponent }
+        for (name, isDark) in [(NSAppearance.Name.darkAqua, true), (.aqua, false), (.darkAqua, true)] {
+            view.appearance = NSAppearance(named: name)
+            XCTAssertEqual(try brightness(view.nativeForegroundColor) > 0.5, isDark)
+            XCTAssertEqual(try brightness(view.nativeBackgroundColor) < 0.5, isDark)
+        }
+    }
+
     func testExitKeepsTheOutputUntilRestart() throws {
         let ended = try show(a)
         connections[0].write("bye")

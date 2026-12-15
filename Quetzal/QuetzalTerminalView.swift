@@ -11,7 +11,7 @@ final class QuetzalTerminalView: TerminalView {
                    options: options)
         // With Option as Meta, Option-¥ on a JIS keyboard can't type a backslash.
         optionAsMetaKey = false
-        configureNativeColors()
+        resolveColors()
     }
 
     required init?(coder: NSCoder) {
@@ -25,10 +25,26 @@ final class QuetzalTerminalView: TerminalView {
                             pixelWidth: cell.width * terminal.cols, pixelHeight: cell.height * terminal.rows)
     }
 
-    /// SwiftTerm keeps the colors it resolved when they were set, so they are set again for the new appearance.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance { configureNativeColors() }
+        resolveColors()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        resolveColors()
+    }
+
+    /// Sets the system text colors as they look in this view's appearance. SwiftTerm draws the cursor in a layer where
+    /// a dynamic color would follow the app's appearance, and keeps the colors it converts for the terminal.
+    private func resolveColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            nativeForegroundColor = NSColor(cgColor: NSColor.textColor.cgColor) ?? .textColor
+            nativeBackgroundColor = NSColor(cgColor: NSColor.textBackgroundColor.cgColor) ?? .textBackgroundColor
+        }
+        // Redraws the cursor, which SwiftTerm doesn't do when the colors change.
+        let terminal = getTerminal()
+        cursorStyleChanged(source: terminal, newStyle: terminal.options.cursorStyle)
     }
 
     override func isAccessibilityElement() -> Bool { true }
