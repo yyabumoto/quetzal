@@ -21,6 +21,14 @@ struct UIFixture: Equatable {
         case repositoryUnreadable = "repository-unreadable"
         case repositoryLoading = "repository-loading"
         case removeRepository = "remove-repository"
+        case sessionRunning = "session-running"
+        case newSession = "new-session"
+        case sessionDisconnected = "session-disconnected"
+        case sessionRestored = "session-restored"
+        case historyUnavailable = "history-unavailable"
+        case historyLoading = "history-loading"
+        case sessionResuming = "session-resuming"
+        case closeSession = "close-session"
     }
 
     enum Appearance: String, CaseIterable {
@@ -133,7 +141,8 @@ struct UIFixture: Equatable {
         switch scenario {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
-             .repositoryLoading:
+             .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+             .sessionResuming, .closeSession:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -163,6 +172,11 @@ struct UIFixture: Equatable {
         return ChatSession(namer: .fallbackOnly) { _, _ in
             FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect, startFailure: startFailure)
         }
+    }
+
+    /// Sessions kept in memory only, so the fixture never reads or writes the user's index.
+    func makeSessions() -> SessionStore {
+        SessionStore(index: nil) { ChatSession(restoring: $0, settings: Self.settings, namer: .fallbackOnly) }
     }
 
     func makeWorktreeStart() -> WorktreeSessionStart {
@@ -220,6 +234,8 @@ struct UIFixture: Equatable {
         case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
+        case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+             .sessionResuming, .closeSession: return [quetzal, dotfiles]
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings: return []
         }
@@ -228,7 +244,11 @@ struct UIFixture: Equatable {
     /// A list saved in the fixture store. The store is reset first, so a list made earlier in the same
     /// process doesn't leak into this one.
     func makeRepositories() -> RepositoryList {
-        let repository = scenario == .newWorktreeUnavailable ? Self.repositoryWithoutOrigin : Self.repository
+        let repository = switch scenario {
+        case .newWorktreeUnavailable: Self.repositoryWithoutOrigin
+        case _ where listsSessions: Self.repositoryWithSessions
+        default: Self.repository
+        }
         let holdsDotfiles = scenario == .repositoryLoading
         Self.defaults.removeObject(forKey: RepositoryList.lastSelectionKey)
         if savedRepositories.isEmpty {
@@ -255,25 +275,28 @@ struct UIFixture: Equatable {
     }
 
     /// Drives the real models into `scenario` and returns once its final state is reached or 5 seconds pass.
-    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList) async {
-        guard scenario != .noRepository, scenario != .settings else { return }
+    /// Returns the session whose Close Session the window asks to confirm, in close-session.
+    @discardableResult
+    func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
+                 sessions: SessionStore) async -> SessionID? {
+        guard scenario != .noRepository, scenario != .settings else { return nil }
         let deadline = ContinuousClock.now + .seconds(5)
         guard savedRepositories.isEmpty else {
-            await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
-                                   deadline: deadline)
-            return
+            return await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
+                                          sessions: sessions, deadline: deadline)
         }
-        guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, session: session)
-        else { return }
+        guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
+        else { return nil }
         switch scenario {
         case .newWorktree, .newWorktreeUnavailable:
             worktreeStart.draft = Self.message
-            return
+            return nil
         case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept:
             worktreeStart.draft = Self.message
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
-                                isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) })
+                                isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) },
+                                onStarted: { sessions.adopt($0, in: $1) })
             _ = await wait(until: deadline) {
                 switch scenario {
                 case .starting: worktreeStart.step == .creating(branch: "feat/copy-agent-message")
@@ -282,32 +305,33 @@ struct UIFixture: Equatable {
                 default: worktreeStart.error != nil
                 }
             }
-            return
+            return nil
         default:
             break
         }
-        guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return }
-        worktreeStart.request(target, sessionActive: false)
+        guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return nil }
+        worktreeStart.request(target)
         guard scenario != .worktreeSelected else {
             worktreeStart.draft = Self.message
-            return
+            return nil
         }
-        await startSession(session, deadline: deadline)
+        await startSession(session, in: target, worktreeStart: worktreeStart, sessions: sessions, deadline: deadline)
+        return nil
     }
 
     /// Opens folder as Open Repository… does, selecting its New Worktree, and returns its ID.
     private func open(_ folder: URL, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
-                      session: ChatSession) async -> RepositoryID? {
+                      sessions: SessionStore) async -> RepositoryID? {
         let token = worktreeStart.beginOpening()
         guard let id = await repositories.open(folder).value,
               let opened = repositories.target(for: .newWorktree(id)) else { return nil }
-        worktreeStart.repositoriesChanged(repositories, session: session)
-        worktreeStart.finishOpening(token, target: opened, sessionActive: false)
+        worktreeStart.repositoriesChanged(repositories, sessions: sessions)
+        worktreeStart.finishOpening(token, target: opened)
         return id
     }
 
     private func prepareSavedList(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
-                                  deadline: ContinuousClock.Instant) async {
+                                  sessions: SessionStore, deadline: ContinuousClock.Instant) async -> SessionID? {
         repositories.loadSaved()
         _ = await wait(until: deadline) {
             repositories.entries.allSatisfy { entry in
@@ -315,20 +339,146 @@ struct UIFixture: Equatable {
                 return scenario == .repositoryLoading && entry.folder == Self.dotfiles
             }
         }
-        worktreeStart.repositoriesChanged(repositories, session: session)
+        worktreeStart.repositoriesChanged(repositories, sessions: sessions)
+        if listsSessions {
+            return await prepareSessions(worktreeStart: worktreeStart, repositories: repositories, sessions: sessions,
+                                         deadline: deadline)
+        }
         if scenario == .repositoryAdded {
-            _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, session: session)
-            return
+            _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
+            return nil
         }
         let worktree = scenario == .severalRepositories ? Self.sidebarWorktree : Self.folder
-        guard let target = repositories.target(for: .worktree(Self.quetzalID, worktree)) else { return }
-        worktreeStart.request(target, sessionActive: false)
-        if scenario == .removeRepository { await startSession(session, deadline: deadline) }
+        guard let target = repositories.target(for: .worktree(Self.quetzalID, worktree)) else { return nil }
+        worktreeStart.request(target)
+        if scenario == .removeRepository {
+            await startSession(session, in: target, worktreeStart: worktreeStart, sessions: sessions, deadline: deadline)
+        }
+        return nil
     }
 
-    private func startSession(_ session: ChatSession, deadline: ContinuousClock.Instant) async {
+    /// The scenarios that list sessions under the worktrees of quetzal and dotfiles, as in the issue's mockups.
+    var listsSessions: Bool {
+        [.sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+         .sessionResuming, .closeSession].contains(scenario)
+    }
+
+    /// The scenarios that select the closed "Review PR #46" session.
+    private var selectsClosedSession: Bool {
+        [.sessionRestored, .historyUnavailable, .historyLoading, .sessionResuming].contains(scenario)
+    }
+
+    static let dotfilesID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000002")!)
+    static let copyWorktree = newBranch.destination
+    /// quetzal with the worktree the session mockups show.
+    static let repositoryWithSessions = RepositoryWorktrees(
+        openedFolder: repository.openedFolder, identity: repository.identity,
+        entries: [GitWorktree(directory: folder, isPrunable: false), GitWorktree(directory: copyWorktree, isPrunable: false)],
+        mainLocation: repository.mainLocation, newWorktree: repository.newWorktree
+    )
+    static let copyReply = "I'll add a Copy button to the agent message row in ChatView.swift and copy the text with NSPasteboard."
+    static let reviewPrompt = "Review the Copy button change against the style guide."
+    static let reviewReply = "I'll read the style guide and the diff first."
+    static let historyFailure = "thread not loaded: fixture-thread"
+    static let runningName = "Add a Copy button to agent messages"
+    static let approvalName = "Review the Copy button change"
+    static let disconnectedName = "Investigate flaky UI test"
+    static let closedName = "Review PR #46"
+    static let dotfilesName = "Update the shell prompt"
+
+    /// Starts a session named name in worktree, sends prompts, and hands it to the store as an accepted first request does.
+    private func listedSession(_ name: String, in worktree: URL, repository: RepositoryID, prompts: [String],
+                               turns: [FixtureTurn], disconnect: String? = nil, sessions: SessionStore,
+                               deadline: ContinuousClock.Instant) async -> SessionID? {
+        let scenario = scenario
+        let history: [HistoryEntry] = [.user(Self.firstPrompt), .agent(Self.firstReply)], failure = Self.historyFailure
+        let session = ChatSession(namer: .fallbackOnly, connect: { _, _ in
+            FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect, holdsResume: scenario == .sessionResuming)
+        }, readHistory: { _, _, _ in
+            switch scenario {
+            case .historyUnavailable: throw CodexFailure(failure)
+            // Keeps the loading scenario reading until the window closes.
+            case .historyLoading: try await Task.sleep(for: .seconds(3600))
+            default: break
+            }
+            return history
+        })
+        await session.start(worktree: worktree, settings: Self.settings, executable: URL(fileURLWithPath: "/usr/bin/false"),
+                            provider: .codex, title: name)
+        for prompt in prompts {
+            guard await wait(until: deadline, for: { session.phase == .ready }) else { return nil }
+            await session.send(prompt)
+        }
+        return sessions.adopt(session, in: repository)
+    }
+
+    private func prepareSessions(worktreeStart: WorktreeSessionStart, repositories: RepositoryList, sessions: SessionStore,
+                                 deadline: ContinuousClock.Instant) async -> SessionID? {
+        guard let copy = repositories.target(for: .worktree(Self.quetzalID, Self.copyWorktree)),
+              let main = repositories.target(for: .worktree(Self.quetzalID, Self.folder)),
+              case .existing(let dotfiles, _)? = repositories.target(for: .worktree(Self.dotfilesID, Self.dotfiles)),
+              let closed = await listedSession(Self.closedName, in: Self.folder, repository: Self.quetzalID,
+                                               prompts: [Self.firstPrompt], turns: [FixtureTurn(reply: Self.firstReply)],
+                                               sessions: sessions, deadline: deadline),
+              let running = await listedSession(Self.runningName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply, holds: true)],
+                                                sessions: sessions, deadline: deadline),
+              let approval = await listedSession(Self.approvalName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                 prompts: [Self.reviewPrompt],
+                                                 turns: [FixtureTurn(reply: Self.reviewReply, approval: Self.approvalParams)],
+                                                 sessions: sessions, deadline: deadline),
+              let disconnected = await listedSession(Self.disconnectedName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                     prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply)],
+                                                     disconnect: CodexFailure.disconnected.message,
+                                                     sessions: sessions, deadline: deadline),
+              let hidden = await listedSession(Self.dotfilesName, in: Self.dotfiles, repository: Self.dotfilesID,
+                                               prompts: [], turns: [], sessions: sessions, deadline: deadline)
+        else { return nil }
+        await sessions.close(hidden)
+        sessions.setExpanded(dotfiles.worktree, false)
+        _ = await wait(until: deadline) {
+            sessions.rowState(running) == .running && sessions.rowState(approval) == .waitingForApproval
+                && sessions.rowState(disconnected) == .disconnected && sessions.session(closed)?.phase == .ready
+        }
+        switch scenario {
+        case .sessionRunning, .closeSession:
+            worktreeStart.selectSession(running, in: copy)
+            return scenario == .closeSession ? running : nil
+        case .sessionDisconnected:
+            worktreeStart.selectSession(disconnected, in: copy)
+        case .newSession:
+            if case .existing(let selection, _) = copy { sessions.setExpanded(selection.worktree, true) }
+            worktreeStart.request(copy)
+            worktreeStart.draft = Self.reviewPrompt
+        case _ where selectsClosedSession:
+            guard let session = sessions.session(closed) else { return nil }
+            await sessions.close(closed)
+            worktreeStart.selectSession(closed, in: main)
+            session.loadHistoryIfNeeded()
+            _ = await wait(until: deadline) {
+                switch scenario {
+                case .historyUnavailable: session.history == .unavailable(reason: Self.historyFailure)
+                case .historyLoading: session.history == .loading
+                default: session.history == .live
+                }
+            }
+            if scenario == .sessionResuming {
+                session.draft = Self.reviewPrompt
+                Task { await session.send(session.draft) }
+                _ = await wait(until: deadline) { session.phase == .resuming }
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// Starts session in target's worktree and selects its row, as a first request accepted on the setup screen does.
+    private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
+                              sessions: SessionStore, deadline: ContinuousClock.Instant) async {
         await session.start(worktree: Self.folder, settings: Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
+        if let id = sessions.adopt(session, in: target.repositoryID) { worktreeStart.selectSession(id, in: target) }
         for exchange in exchanges {
             guard await wait(until: deadline, for: { session.phase == .ready }) else { return }
             await session.send(exchange.prompt)
@@ -337,7 +487,8 @@ struct UIFixture: Equatable {
             switch scenario {
             case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
                  .removing, .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded,
-                 .repositoryUnreadable, .repositoryLoading: true
+                 .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+             .sessionResuming, .closeSession: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -358,6 +509,8 @@ nonisolated struct FixtureTurn: Sendable {
     let reply: String
     /// Params of a command approval. When set, the turn stays running with this approval pending.
     var approval: JSON? = nil
+    /// Keeps the turn running without an approval.
+    var holds = false
 }
 
 actor FixtureAgentClient: AgentClient {
@@ -366,18 +519,26 @@ actor FixtureAgentClient: AgentClient {
     private let turns: [FixtureTurn]
     private let disconnectAfterLastTurn: String?
     private let startFailure: String?
+    private let holdsResume: Bool
     private var sent = 0
 
-    init(turns: [FixtureTurn], disconnectAfterLastTurn: String?, startFailure: String? = nil) {
+    /// holdsResume keeps resume from returning until the window closes.
+    init(turns: [FixtureTurn], disconnectAfterLastTurn: String?, startFailure: String? = nil, holdsResume: Bool = false) {
         (events, continuation) = AsyncThrowingStream.makeStream()
         self.turns = turns
         self.disconnectAfterLastTurn = disconnectAfterLastTurn
         self.startFailure = startFailure
+        self.holdsResume = holdsResume
     }
 
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
         if let startFailure { throw CodexFailure(startFailure) }
         return "fixture-thread"
+    }
+
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String {
+        if holdsResume { try await Task.sleep(for: .seconds(3600)) }
+        return threadID
     }
 
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String {
@@ -390,7 +551,7 @@ actor FixtureAgentClient: AgentClient {
             let key = ItemKey(thread: threadID, turn: id, item: "command")
             continuation.yield(.approval(ApprovalRequest(id: .string("approval-\(sent)"), kind: .command,
                                                          key: key, params: approval)))
-        } else {
+        } else if !turn.holds {
             continuation.yield(.completed(thread: threadID, turn: id, status: "completed", error: nil))
         }
         if sent == turns.count, let disconnectAfterLastTurn {
@@ -413,12 +574,16 @@ struct UIFixtureRoot: View {
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
     @State private var repositories: RepositoryList
+    @State private var sessions: SessionStore
+    /// The session whose Close Session asks for confirmation, once prepare has started it.
+    @State private var closing: SessionID?
 
     init(fixture: UIFixture) {
         self.fixture = fixture
         _session = State(initialValue: fixture.makeSession())
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _repositories = State(initialValue: fixture.makeRepositories())
+        _sessions = State(initialValue: fixture.makeSessions())
     }
 
     var body: some View {
@@ -428,10 +593,16 @@ struct UIFixtureRoot: View {
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
-            ContentView(session: session, worktreeStart: worktreeStart,
-                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil)
+            ContentView(session: session, makeSession: fixture.makeSession, worktreeStart: worktreeStart,
+                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil, closing: closing)
+                // The confirmation is the window's initial state, so the window is made again once the session exists.
+                .id(closing)
                 .environment(repositories)
-                .task { await fixture.prepare(session: session, worktreeStart: worktreeStart, repositories: repositories) }
+                .environment(sessions)
+                .task {
+                    closing = await fixture.prepare(session: session, worktreeStart: worktreeStart,
+                                                    repositories: repositories, sessions: sessions)
+                }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
                 .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)

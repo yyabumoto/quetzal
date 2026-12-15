@@ -44,8 +44,8 @@ nonisolated struct CodexFailure: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 
-    static let malformed = Self("Codex sent an invalid message. Start a new session.")
-    static let disconnected = Self("The Codex connection closed. Start a new session.")
+    static let malformed = Self("Codex sent an invalid message.")
+    static let disconnected = Self("The Codex connection closed.")
 }
 
 nonisolated enum RequestID: Hashable, Sendable {
@@ -210,10 +210,20 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One entry of a conversation read back from a CLI.
+nonisolated enum HistoryEntry: Equatable, Sendable {
+    case user(String)
+    case agent(String)
+    /// A failed or interrupted request, worded as in a live conversation.
+    case status(String)
+}
+
 nonisolated protocol AgentClient: Actor {
     nonisolated var events: AsyncThrowingStream<AgentEvent, Error> { get }
     /// 会話を開き、その ID（Codex は thread ID、Claude Code は session ID）を返す。
     func start(worktree: URL, settings: ModelSettings) async throws -> String
+    /// Opens a saved conversation in worktree and returns its ID. Fails when the CLI opens it elsewhere.
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String
     /// 依頼を 1 件送り、その依頼の ID を返す。
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String
     func interrupt(threadID: String, turnID: String) async throws

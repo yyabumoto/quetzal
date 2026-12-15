@@ -51,6 +51,22 @@ final class ScreenshotTests: XCTestCase {
     func testRepositoryLoadingDark() { captureRepositoryLoading("dark") }
     func testRemoveRepositoryLight() { captureRemoveRepository("light") }
     func testRemoveRepositoryDark() { captureRemoveRepository("dark") }
+    func testSessionRunningLight() { captureSessionRunning("light") }
+    func testSessionRunningDark() { captureSessionRunning("dark") }
+    func testNewSessionLight() { captureNewSession("light") }
+    func testNewSessionDark() { captureNewSession("dark") }
+    func testSessionDisconnectedLight() { captureSessionDisconnected("light") }
+    func testSessionDisconnectedDark() { captureSessionDisconnected("dark") }
+    func testSessionRestoredLight() { captureSessionRestored("light") }
+    func testSessionRestoredDark() { captureSessionRestored("dark") }
+    func testHistoryUnavailableLight() { captureHistoryUnavailable("light") }
+    func testHistoryUnavailableDark() { captureHistoryUnavailable("dark") }
+    func testHistoryLoadingLight() { captureHistoryLoading("light") }
+    func testHistoryLoadingDark() { captureHistoryLoading("dark") }
+    func testSessionResumingLight() { captureSessionResuming("light") }
+    func testSessionResumingDark() { captureSessionResuming("dark") }
+    func testCloseSessionLight() { captureCloseSession("light") }
+    func testCloseSessionDark() { captureCloseSession("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -143,7 +159,7 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureErrorNotice(_ appearance: String) {
         capture("error-notice", appearance) { app in
-            [.exists(app.staticTexts["The Codex connection closed. Start a new session."]), .absent(app.buttons["Send"])]
+            [.exists(app.staticTexts["The Codex connection closed."]), .exists(app.buttons["Send"])]
         }
     }
 
@@ -189,6 +205,70 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    private static let copyReply =
+        "I'll add a Copy button to the agent message row in ChatView.swift and copy the text with NSPasteboard."
+    private static let firstReply =
+        "There are three open issues: the sidebar empty state, the status line layout, and screenshot capture."
+
+    private func composer(_ app: XCUIApplication) -> XCUIElement {
+        app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Message Codex")).firstMatch
+    }
+
+    private func captureSessionRunning(_ appearance: String) {
+        capture("session-running", appearance) { app in
+            [.exists(app.staticTexts[Self.copyReply]), .enabled(app.buttons["Interrupt"]),
+             .exists(app.images["Waiting for Approval"]), .exists(app.images["Disconnected"]),
+             .exists(app.staticTexts["Review PR #46"]), .absent(app.staticTexts["Update the shell prompt"])]
+        }
+    }
+
+    private func captureNewSession(_ appearance: String) {
+        capture("new-session", appearance) { app in
+            [.exists(app.staticTexts[Self.newWorktree]), .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureSessionDisconnected(_ appearance: String) {
+        capture("session-disconnected", appearance) { app in
+            // The List folds each worktree row into one accessibility element, so the row's +
+            // button isn't exposed and any New Session button found would be the chat header's.
+            [.exists(app.staticTexts["The CLI disconnected. Sending a message resumes this session."]),
+             .enabled(composer(app)), .exists(app.buttons["Send"]),
+             .absent(app.windows.firstMatch.buttons["New Session"])]
+        }
+    }
+
+    private func captureSessionRestored(_ appearance: String) {
+        capture("session-restored", appearance) { app in
+            [.exists(app.staticTexts[Self.firstReply]), .enabled(composer(app)), .exists(app.buttons["Send"])]
+        }
+    }
+
+    private func captureHistoryUnavailable(_ appearance: String) {
+        capture("history-unavailable", appearance) { app in
+            [.exists(app.staticTexts["History Unavailable"]), .enabled(composer(app)), .exists(app.buttons["Send"])]
+        }
+    }
+
+    private func captureHistoryLoading(_ appearance: String) {
+        capture("history-loading", appearance) { app in
+            [Condition { app.progressIndicators.count + app.activityIndicators.count > 0 },
+             .disabled(composer(app)), .disabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureSessionResuming(_ appearance: String) {
+        capture("session-resuming", appearance) { app in
+            [.exists(app.staticTexts["Resuming…"]), .disabled(composer(app)), .disabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureCloseSession(_ appearance: String) {
+        capture("close-session", appearance) { app in
+            [.enabled(app.windows.firstMatch.buttons["Close Session"])]
+        }
+    }
+
     private func capture(_ scenario: String, _ appearance: String,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
@@ -217,12 +297,15 @@ final class ScreenshotTests: XCTestCase {
         of app: XCUIApplication, timeout: TimeInterval
     ) -> (png: Data, settled: Bool, excluded: Int) {
         let window = app.windows.firstMatch
+        // Query the spinners once: the conditions have already been met, and querying them
+        // on every pass slows each pass enough that the composer's blinking caret can differ
+        // between every pair of screenshots.
+        let excluded = (app.progressIndicators.allElementsBoundByIndex
+            + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
         let deadline = Date().addingTimeInterval(timeout)
         var previous: Data?
         while true {
             let screenshot = window.screenshot()
-            let excluded = (app.progressIndicators.allElementsBoundByIndex
-                + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
             let pixels = comparablePixels(of: screenshot, window: window.frame, excluding: excluded)
             if let pixels, pixels == previous { return (screenshot.pngRepresentation, true, excluded.count) }
             guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }

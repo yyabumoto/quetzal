@@ -1,7 +1,8 @@
 import Foundation
 @testable import Quetzal
 
-/// An AgentClient whose start and startTurn wait until the test resumes them with a result.
+/// An AgentClient whose start, resume, and startTurn wait until the test resumes them with a result.
+/// resume is answered with resumeStart, like start.
 actor ControlledAgentClient: AgentClient {
     nonisolated let events: AsyncThrowingStream<AgentEvent, Error>
     private let stream: AsyncThrowingStream<AgentEvent, Error>.Continuation
@@ -12,6 +13,8 @@ actor ControlledAgentClient: AgentClient {
     private var startWaiters: [CheckedContinuation<URL?, Never>] = []
     private var turnWaiters: [CheckedContinuation<String?, Never>] = []
     private(set) var isClosed = false
+    /// The thread resume was called with.
+    private(set) var resumedThread: String?
 
     init() {
         (events, stream) = AsyncThrowingStream.makeStream()
@@ -19,6 +22,15 @@ actor ControlledAgentClient: AgentClient {
 
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
         guard !isClosed else { throw CancellationError() }
+        startedWorktree = worktree
+        for waiter in startWaiters { waiter.resume(returning: worktree) }
+        startWaiters.removeAll()
+        return try await withCheckedThrowingContinuation { startCall = $0 }
+    }
+
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String {
+        guard !isClosed else { throw CancellationError() }
+        resumedThread = threadID
         startedWorktree = worktree
         for waiter in startWaiters { waiter.resume(returning: worktree) }
         startWaiters.removeAll()
@@ -37,7 +49,7 @@ actor ControlledAgentClient: AgentClient {
 
     func answer(_ request: ApprovalRequest, allow: Bool) async throws {}
 
-    /// Returns the worktree start was called with, waiting until it is called. nil if the client closed first.
+    /// Returns the worktree start or resume was called with, waiting until it is called. nil if the client closed first.
     func waitForStart() async -> URL? {
         if let startedWorktree { return startedWorktree }
         if isClosed { return nil }

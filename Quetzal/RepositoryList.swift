@@ -23,18 +23,22 @@ nonisolated struct SavedSelection: Codable, Equatable, Sendable {
     /// GitWorktree.directory.path of the selected worktree. nil selects New Worktree.
     /// Compared as a string with GitWorktree.directory.path, never turned back into a URL.
     let worktree: String?
+    /// The session row selected under the worktree. Missing in values saved before sessions were listed.
+    let session: SessionID?
 
     static let nothing = SavedSelection(repository: nil, worktree: nil)
 
-    init(repository: RepositoryID?, worktree: String?) {
+    init(repository: RepositoryID?, worktree: String?, session: SessionID? = nil) {
         self.repository = repository
         self.worktree = worktree
+        self.session = session
     }
 
-    init(_ target: WorkTarget?) {
+    init(_ target: WorkTarget?, session: SessionID? = nil) {
         switch target {
         case nil: self.init(repository: nil, worktree: nil)
-        case .existing(let selection, let id): self.init(repository: id, worktree: selection.worktree.directory.path)
+        case .existing(let selection, let id):
+            self.init(repository: id, worktree: selection.worktree.directory.path, session: session)
         case .newWorktree(_, let id): self.init(repository: id, worktree: nil)
         }
     }
@@ -60,7 +64,7 @@ extension SavedSelection {
     }
 }
 
-/// Where a window's session is starting or running.
+/// Where a window is starting a session.
 nonisolated struct SessionPlace: Equatable, Sendable {
     let repository: RepositoryID
     /// The worktree folder. nil while a new worktree isn't created yet.
@@ -256,17 +260,17 @@ final class RepositoryList {
         return lastSelection
     }
 
-    /// Window registry of where a session is. nil clears the window's registration.
+    /// Window registry of where a window is starting a session. nil clears the window's registration.
     func setSession(_ place: SessionPlace?, window: UUID) {
         sessions[window] = place
     }
 
-    /// Whether any window has a session in the repository.
+    /// Whether any window is starting a session in the repository.
     func hasSession(in repository: RepositoryID) -> Bool {
         sessions.values.contains { $0.repository == repository }
     }
 
-    /// Whether a window other than window has a session in the worktree folder. Paths are compared after resolving
+    /// Whether a window other than window is starting a session in the worktree folder. Paths are compared after resolving
     /// symbolic links and standardizing.
     func isUsing(_ worktree: URL, otherThan window: UUID) -> Bool {
         let folder = Self.comparable(worktree)

@@ -29,6 +29,71 @@ actor CodexClient {
     nonisolated static func isExecutable(_ url: URL) -> Bool { ChildProcess.isExecutable(url) }
 
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
+        try await open(worktree, method: "thread/start", params: threadParams(worktree, settings))
+    }
+
+    /// Opens a saved thread in worktree and returns its ID. Fails when Codex opens it in another folder.
+    func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String {
+        var params = threadParams(worktree, settings)
+        params["threadId"] = .string(threadID)
+        params["excludeTurns"] = .bool(true)
+        return try await open(worktree, method: "thread/resume", params: params)
+    }
+
+    /// Starts app-server only to read a saved thread's turns, then stops it.
+    func readHistory(threadID: String, worktree: URL) async throws -> [HistoryEntry] {
+        guard process == nil, !finished else { throw CodexFailure.disconnected }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(20))
+            finish(CodexFailure("Codex did not finish reading the history."))
+        }
+        defer { timeout.cancel() }
+        do {
+            try await handshake(at: worktree)
+            let result = try await request("thread/read", ["threadId": .string(threadID), "includeTurns": .bool(true)])
+            let history = try Self.history(result["thread"])
+            await close()
+            return history
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    private nonisolated static func history(_ thread: JSON) throws -> [HistoryEntry] {
+        guard let turns = thread["turns"].elements else { throw CodexFailure.malformed }
+        var entries: [HistoryEntry] = []
+        for turn in turns {
+            for item in turn["items"].elements ?? [] {
+                switch item["type"].text {
+                case "userMessage":
+                    let text = (item["content"].elements ?? []).filter { $0["type"].text == "text" }
+                        .compactMap { $0["text"].text }.joined(separator: "\n")
+                    if !text.isEmpty { entries.append(.user(text)) }
+                case "agentMessage":
+                    if let text = item["text"].text, !text.isEmpty { entries.append(.agent(text)) }
+                default: break
+                }
+            }
+            switch turn["status"].text {
+            case "failed": entries.append(.status(turn["error"]["message"].text ?? "Turn failed."))
+            case "interrupted": entries.append(.status("Turn interrupted."))
+            default: break
+            }
+        }
+        return entries
+    }
+
+    private func threadParams(_ worktree: URL, _ settings: ModelSettings) -> [String: JSON] {
+        var params = ["cwd": JSON.string(worktree.path)]
+        params["model"] = settings.model.map(JSON.string)
+        if let effort = settings.effort {
+            params["config"] = .object(["model_reasoning_effort": .string(effort)])
+        }
+        return params
+    }
+
+    private func open(_ worktree: URL, method: String, params: [String: JSON]) async throws -> String {
         guard process == nil, !finished else { throw CodexFailure.disconnected }
         let timeout = Task {
             try await Task.sleep(for: .seconds(20))
@@ -36,17 +101,8 @@ actor CodexClient {
         }
         defer { timeout.cancel() }
         do {
-            try launch(at: worktree)
-            _ = try await request("initialize", ["clientInfo": .object([
-                "name": .string("quetzal"), "version": .string("1.0")
-            ])])
-            try await write(.object(["method": .string("initialized")]))
-            var params = ["cwd": JSON.string(worktree.path)]
-            params["model"] = settings.model.map(JSON.string)
-            if let effort = settings.effort {
-                params["config"] = .object(["model_reasoning_effort": .string(effort)])
-            }
-            let result = try await request("thread/start", params)
+            try await handshake(at: worktree)
+            let result = try await request(method, params)
             guard let path = result["cwd"].text, let thread = result["thread"]["id"].text,
                   URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
                     == worktree.resolvingSymlinksInPath().standardizedFileURL.path else {
@@ -57,6 +113,14 @@ actor CodexClient {
             finish(error)
             throw error
         }
+    }
+
+    private func handshake(at worktree: URL) async throws {
+        try launch(at: worktree)
+        _ = try await request("initialize", ["clientInfo": .object([
+            "name": .string("quetzal"), "version": .string("1.0")
+        ])])
+        try await write(.object(["method": .string("initialized")]))
     }
 
     private func launch(at folder: URL) throws {

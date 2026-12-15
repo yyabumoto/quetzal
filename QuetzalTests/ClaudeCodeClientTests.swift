@@ -32,15 +32,17 @@ struct ClaudeMockServer {
             respond(control("get_settings"), {"applied": dict(extra, model=model, effort=effort)})
         def hook(hook_id, started=True):
             return {"type":"system","subtype":"hook_started" if started else "hook_response","hook_id":hook_id,"hook_event":"SessionStart"}
-        def start(model=None, effort=None, settings=None, instructions=None, hook_seconds=None, models=None, confirm=True):
+        def start(model=None, effort=None, settings=None, instructions=None, hook_seconds=None, models=None, confirm=True,
+                  resume=None):
             global sid
             args = sys.argv[1:]
-            sid = args[args.index("--session-id") + 1]
+            sid = args[args.index("--session-id") + 1] if resume is None else resume
             expected = ["--output-format","stream-json","--verbose","--input-format","stream-json"]
             if effort is not None: expected += ["--effort", effort]
             if model is not None: expected += ["--model", model]
-            expected += ["--permission-prompt-tool","stdio","--include-partial-messages","--session-id",sid,
-                         "--disallowedTools","AskUserQuestion","--setting-sources","user"]
+            expected += ["--permission-prompt-tool","stdio","--include-partial-messages"]
+            expected += ["--session-id",sid] if resume is None else ["--resume",resume]
+            expected += ["--disallowedTools","AskUserQuestion","--setting-sources","user"]
             if settings is None: assert args == expected, args
             else: assert args[:-1] == expected + ["--settings"] and json.loads(args[-1]) == settings, args
             assert os.path.samefile(os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))
@@ -743,5 +745,66 @@ final class ClaudeCodeClientTests: XCTestCase {
         expected.ignoredFiles = [".claude/settings.json", ".claude/settings.local.json"]
         expected.unreadableFiles = [".claude/settings.json"]
         XCTAssertEqual(ClaudeCodeProject.load(in: settings), expected)
+    }
+
+    func testResumeArgumentsReplaceTheSessionID() {
+        let settings = ModelSettings(model: "opus", effort: nil)
+        let new = ClaudeCodeArguments.make(settings: settings, session: .new("fresh"), project: ClaudeCodeProject())
+        let resumed = ClaudeCodeArguments.make(settings: settings, session: .resume("saved"), project: ClaudeCodeProject())
+        XCTAssertEqual(new, ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--model", "opus",
+                             "--permission-prompt-tool", "stdio", "--include-partial-messages", "--session-id", "fresh",
+                             "--disallowedTools", "AskUserQuestion", "--setting-sources", "user"])
+        XCTAssertEqual(resumed, new.map { $0 == "--session-id" ? "--resume" : $0 == "fresh" ? "saved" : $0 })
+        XCTAssertFalse(resumed.contains("--session-id"))
+    }
+
+    func testResumeChecksSettingsAndTheSessionReportedAfterTheFirstRequest() async throws {
+        let cases: [(session: String, cwd: String?, matches: Bool)] = [("saved", nil, true), ("other", nil, false), ("saved", "/", false)]
+        for (session, cwd, matches) in cases {
+            let server = try ClaudeMockServer("""
+            start(effort="high", resume="saved")
+            req = read()
+            assert req["type"] == "user" and req["message"]["content"][0]["text"] == "1", req
+            send({"type":"system","subtype":"init","cwd":\(cwd.map { "\"\($0)\"" } ?? "os.getcwd()"),"session_id":"\(session)","tools":[]})
+            send(assistant("m","again"))
+            send(result())
+            wait()
+            """)
+            defer { try? server.remove() }
+            let client = server.client()
+            var events = client.events.makeAsyncIterator()
+            let settings = ModelSettings(model: nil, effort: "high")
+            let id = try await client.resume(threadID: "saved", worktree: server.folder, settings: settings)
+            XCTAssertEqual(id, "saved")
+            let turn = try await client.startTurn(threadID: id, text: "1", settings: settings)
+            XCTAssertEqual(turn, "1")
+            if matches {
+                try await expect(&events, "message 1 m:final-1 again final")
+                try await expect(&events, "completed 1 completed")
+            } else {
+                let reason = await failure { _ = try await events.next() }
+                XCTAssertEqual(reason, "Claude Code did not open the selected worktree.", "\(session) \(cwd ?? "")")
+            }
+            await withinDeadline("Close session") { await client.close() }
+        }
+    }
+
+    func testResumingAMissingSessionFailsWithTheCLIReason() async throws {
+        let server = try ClaudeMockServer(#"""
+        args = sys.argv[1:]
+        assert args[args.index("--resume") + 1] == "missing" and "--session-id" not in args, args
+        read()
+        sys.stderr.write("No conversation found with session ID: missing\n")
+        sys.stderr.flush()
+        send({"type":"result","subtype":"error_during_execution","is_error":True,"session_id":"x"})
+        sys.exit(1)
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        let reason = await failure {
+            _ = try await client.resume(threadID: "missing", worktree: server.folder, settings: self.settings)
+        }
+        XCTAssertEqual(reason, "Claude Code exited: No conversation found with session ID: missing")
+        await withinDeadline("Close session") { await client.close() }
     }
 }
