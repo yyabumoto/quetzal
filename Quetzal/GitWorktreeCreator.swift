@@ -53,6 +53,8 @@ nonisolated enum NewWorktreeError: LocalizedError, Equatable {
     case noDefaultBranch
     case noStartPoint(branch: String, fetchError: String?)
     case namesTaken(branch: String)
+    /// The folder chosen for new worktrees is missing or isn't a folder.
+    case folderMissing(URL)
     case ignoreFile(String)
     case git(String)
 
@@ -72,6 +74,8 @@ nonisolated enum NewWorktreeError: LocalizedError, Equatable {
             return prefix + "origin/\(branch) doesn't exist."
         case .namesTaken(let branch):
             return prefix + "\(branch) and its numbered variants are all taken."
+        case .folderMissing(let folder):
+            return prefix + "the folder \(folder.path) no longer exists. Choose another folder in Settings, then send again."
         case .ignoreFile(let reason):
             return prefix + "couldn't update .gitignore: \(reason)"
         case .git(let line):

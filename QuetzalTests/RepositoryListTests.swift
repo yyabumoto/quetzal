@@ -66,7 +66,8 @@ final class RepositoryListTests: XCTestCase {
             + worktrees.map { GitWorktree(directory: URL(fileURLWithPath: $0, isDirectory: true), isPrunable: prunable.contains($0)) }
         return RepositoryWorktrees(openedFolder: folder,
                                    identity: GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1),
-                                   entries: entries, mainLocation: .confirmed, newWorktree: .available(defaultBranch: "main"))
+                                   entries: entries, mainLocation: .confirmed,
+                                   newWorktree: .available(defaultBranch: "main", repositoryPath: "example.invalid/owner/repo"))
     }
 
     private func saved() -> [SavedRepository]? {
@@ -545,7 +546,8 @@ final class RepositoryListTests: XCTestCase {
         catalog.resume(0, .success(RepositoryWorktrees(
             openedFolder: missing, identity: repository(missing).identity,
             entries: [GitWorktree(directory: missing, isPrunable: false), worktree, gone],
-            mainLocation: .confirmed, newWorktree: .available(defaultBranch: "main"))))
+            mainLocation: .confirmed,
+            newWorktree: .available(defaultBranch: "main", repositoryPath: "example.invalid/owner/repo"))))
         _ = await loading.value
 
         let saved = SavedSelection(.existing(WorktreeSelection(worktree: worktree, repository: repository(missing)), id))

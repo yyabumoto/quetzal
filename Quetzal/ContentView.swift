@@ -335,7 +335,7 @@ struct StartView: View {
     }
 
     private func newWorktreeDescription(_ support: NewWorktreeSupport) -> String {
-        guard case .available(let branch?) = support else {
+        guard case .available(let branch?, _) = support else {
             return "Sending the first message creates a branch and worktree from origin's default branch, named from the message."
         }
         return "Sending the first message creates a branch and worktree from origin/\(branch), named from the message."

@@ -74,8 +74,9 @@ struct UIFixture: Equatable {
         entries: [GitWorktree(directory: folder, isPrunable: false),
                   GitWorktree(directory: sidebarWorktree, isPrunable: false)],
         mainLocation: .confirmed,
-        newWorktree: .available(defaultBranch: "main")
+        newWorktree: .available(defaultBranch: "main", repositoryPath: repositoryPath)
     )
+    static let repositoryPath = "github.com/yyabumoto/quetzal"
 
     static let quetzalID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
     static let dotfiles = URL(fileURLWithPath: "/Users/example/Developer/dotfiles", isDirectory: true)
@@ -91,7 +92,7 @@ struct UIFixture: Equatable {
                                             device: 1, inode: 1),
             entries: [GitWorktree(directory: folder, isPrunable: false)],
             mainLocation: .confirmed,
-            newWorktree: .available(defaultBranch: "main")
+            newWorktree: .available(defaultBranch: "main", repositoryPath: "github.com/example/\(folder.lastPathComponent)")
         )
     }
 

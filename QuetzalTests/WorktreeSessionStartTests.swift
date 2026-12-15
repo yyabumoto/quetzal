@@ -141,7 +141,7 @@ final class WorktreeSessionStartTests: XCTestCase {
 
     private func setup(namer: WorkNamer = WorkNamer(model: { _ in nil }, propose: { _ in WorktreeSessionStartTests.proposal }),
                        sessionNamer: WorkNamer = .fallbackOnly,
-                       support: NewWorktreeSupport = .available(defaultBranch: "main"),
+                       support: NewWorktreeSupport = .available(defaultBranch: "main", repositoryPath: "local/main"),
                        connect: ChatSession.Connect? = nil) -> Setup {
         let repository = repository(["/temporary/main", "/temporary/feature"], support: support)
         let reloaded = self.repository(["/temporary/main", "/temporary/feature", createdFolder.path], support: support)
@@ -221,7 +221,7 @@ final class WorktreeSessionStartTests: XCTestCase {
             XCTAssertFalse(state.canSend)
         }
 
-        let repository = repository(["/temporary/main"], support: .available(defaultBranch: nil))
+        let repository = repository(["/temporary/main"], support: .available(defaultBranch: nil, repositoryPath: "local/main"))
         open(state, repository)
         XCTAssertNil(state.unavailableReason)
         XCTAssertTrue(state.canSend)
@@ -1306,7 +1306,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         state.repositoriesChanged(list, sessions: sessions)
         XCTAssertNil(state.unavailableReason)
         XCTAssertTrue(state.canSend)
-        XCTAssertEqual(state.target?.repository.newWorktree, .available(defaultBranch: "main"))
+        XCTAssertEqual(state.target?.repository.newWorktree, .available(defaultBranch: "main", repositoryPath: "local/main"))
     }
 
     func testReadingTheRepositoryAgainKeepsTheTargetWhileStarting() async throws {
@@ -1318,7 +1318,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         let task = start(setup)
         XCTAssertTrue(setup.state.isStarting)
         setup.state.repositoriesChanged(list, sessions: setup.sessions)
-        XCTAssertEqual(setup.state.target?.repository.newWorktree, .available(defaultBranch: "main"))
+        XCTAssertEqual(setup.state.target?.repository.newWorktree, .available(defaultBranch: "main", repositoryPath: "local/main"))
 
         setup.state.cancel()
         try await waitFor { setup.fakes.base.calls.count == 1 }
@@ -1441,7 +1441,7 @@ final class WorktreeSessionStartTests: XCTestCase {
     }
 
     private func repository(_ paths: [String], prunable: Set<String> = [],
-                            support: NewWorktreeSupport = .available(defaultBranch: "main")) -> RepositoryWorktrees {
+                            support: NewWorktreeSupport = .available(defaultBranch: "main", repositoryPath: "local/main")) -> RepositoryWorktrees {
         let folders = paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let identity = GitRepositoryIdentity(commonDirectory: folders[0].appendingPathComponent(".git"), device: 1, inode: 1)
         let entries = zip(paths, folders).map { GitWorktree(directory: $1, isPrunable: prunable.contains($0)) }
