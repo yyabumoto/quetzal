@@ -9,8 +9,8 @@ Write everything in English: code comments, commit messages, issues, PRs, review
 ## Build and test
 
 ```sh
-xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
-xcodebuild test -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS'
+xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO -skipPackagePluginValidation
+xcodebuild test -project Quetzal.xcodeproj -scheme Quetzal -destination 'platform=macOS' -skipPackagePluginValidation
 ```
 
 Run the `Quetzal` tests locally before opening a PR. See [CI build and test coverage](design/macos-build.md).
@@ -23,7 +23,7 @@ Run these commands one at a time from the repository root, each exactly as writt
 
 1. `automationmodetool` must report "DOES NOT REQUIRE user authentication".
 2. `pgrep -x Quetzal` must print nothing.
-3. `xcodebuild test -project Quetzal.xcodeproj -scheme QuetzalUITests -configuration Debug -destination 'platform=macOS' -resultBundlePath <output-dir>/UITests.xcresult`
+3. `xcodebuild test -project Quetzal.xcodeproj -scheme QuetzalUITests -configuration Debug -destination 'platform=macOS' -resultBundlePath <output-dir>/UITests.xcresult -skipPackagePluginValidation`
 4. `xcrun xcresulttool export attachments --path <output-dir>/UITests.xcresult --output-path <output-dir>/screenshots`
 
 The exported PNGs keep generated file names. Read `<output-dir>/screenshots/manifest.json` to find each screenshot: it is an array with one entry per test (`testIdentifier`, such as `ScreenshotTests/testPendingApprovalDark()`), and each entry's `attachments` list gives the file in `<output-dir>/screenshots/` as `exportedFileName` and the attachment name as `suggestedHumanReadableName`, which starts with `<scenario>-<appearance>`. Attachments with `isAssociatedWithFailure` set to `true` are ones XCTest adds for a failed test.
