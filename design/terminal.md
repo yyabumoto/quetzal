@@ -26,7 +26,7 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 | Selecting another worktree or repository | Keep running |
 | **Hide Terminal** | Keep running |
 | Closing the window | Keep running. Selecting the worktree in another window shows the terminal |
-| The worktree leaves the list or becomes **Unavailable** | Keep running without a panel, until the repository is removed or Quetzal quits. The terminal is shown again when the worktree returns |
+| The worktree leaves the list or becomes **Unavailable** | Keep running until the repository is removed or Quetzal quits. The worktree can't be selected, so its terminal can be reached again only when the worktree returns |
 | **Close Terminal** | End, after asking while a command is running |
 | [Remove from Sidebar](worktrees.md#repository-list) | Every terminal opened from the repository ends, after asking while a command is running in one |
 | [Quitting Quetzal](chat-sessions.md#quit) | Every terminal ends, after asking while a command is running in one. Quetzal quits once the shells have exited |
