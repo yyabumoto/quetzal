@@ -3,10 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    paths:
-      - '**/*.swift'
-      - 'Quetzal.xcodeproj/**'
-      - '.github/workflows/build.yml'
   pull_request:
     paths:
       - '**/*.swift'
