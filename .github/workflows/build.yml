@@ -37,6 +37,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
 
+      - name: Install the Metal Toolchain
+        run: |
+          xcodebuild -showComponent MetalToolchain || true
+          xcodebuild -downloadComponent MetalToolchain
+
       - name: Build
         run: |
           xcodebuild build \
@@ -44,6 +49,8 @@ jobs:
             -scheme Quetzal \
             -configuration Debug \
             -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build UI tests
@@ -53,6 +60,8 @@ jobs:
             -scheme QuetzalUITests \
             -configuration Debug \
             -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO
 
   build-macos-26:
@@ -71,6 +80,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
 
+      - name: Install the Metal Toolchain
+        run: |
+          xcodebuild -showComponent MetalToolchain || true
+          xcodebuild -downloadComponent MetalToolchain
+
       - name: Build
         run: |
           xcodebuild build \
@@ -78,6 +92,8 @@ jobs:
             -scheme Quetzal \
             -configuration Debug \
             -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build UI tests
@@ -87,4 +103,6 @@ jobs:
             -scheme QuetzalUITests \
             -configuration Debug \
             -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO
