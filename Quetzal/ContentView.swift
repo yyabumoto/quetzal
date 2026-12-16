@@ -1,9 +1,11 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
     @Environment(RepositoryList.self) private var repositories
     @Environment(SessionStore.self) private var sessions
     @Environment(TerminalStore.self) private var terminals
+    @Environment(\.commandKeyboard) private var commandKeyboard
     /// The session the setup screen starts. Replaced once its first request is accepted and the store takes it.
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
@@ -79,6 +81,12 @@ struct ContentView: View {
                 }
             }
         }
+        .background(alignment: .topLeading) {
+            if let commandKeyboard {
+                CommandWindowAnchor(keyboard: commandKeyboard, kind: .mainWindow, focus: commandFocus)
+                    .frame(width: 0, height: 0)
+            }
+        }
         .focusedSceneValue(\.terminalToggle, terminalToggle)
         .alert(Text(removeTitle), isPresented: removeAlert, presenting: removing) { id in
             Button("Remove", role: .destructive) { removeRepository(id) }
@@ -129,6 +137,30 @@ struct ContentView: View {
             terminals.display(nil, in: windowID)
             Task { await session.close() }
         }
+    }
+
+    private func commandFocus(_ responder: NSResponder?) -> KeyFocus? {
+        // The terminal owns its focused keys, including ordinary text and shell control characters.
+        var view = responder as? NSView
+        while let ancestor = view {
+            if ancestor is TerminalContainer { return nil }
+            view = ancestor.superview
+        }
+
+        let phase: KeyPhase
+        if let id = worktreeStart.selectedSession, let selected = sessions.session(id) {
+            switch selected.phase {
+            case .setup: phase = .setup
+            case .connecting, .resuming: phase = .launching
+            case .ready: phase = .activeIdle
+            case .sending, .running, .interrupting: phase = .activeTurn
+            case .disconnected, .closed: phase = .disconnected
+            }
+        } else {
+            phase = worktreeStart.isStarting ? .launching : .setup
+        }
+        // Feature adapters opt their actual responders into a named surface as their commands migrate.
+        return KeyFocus(context: KeyContext(scene: .mainWindow, surface: .other, phase: phase))
     }
 
     /// The store takes the session whose first request was accepted, and the setup screen gets a new one.

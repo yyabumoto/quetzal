@@ -1,0 +1,287 @@
+import Foundation
+
+nonisolated struct CommandID: Hashable, Sendable {
+    let rawValue: String
+
+    fileprivate var isValid: Bool {
+        let parts = rawValue.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count >= 2 && parts.allSatisfy { part in
+            guard let first = part.utf8.first, (97...122).contains(first) else { return false }
+            return part.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) }
+        }
+    }
+}
+
+nonisolated struct CommandOwner: Hashable, Sendable {
+    let namespace: String
+    static let builtIn = Self(namespace: "quetzal")
+
+    fileprivate var isValid: Bool {
+        namespace.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
+            guard let first = part.utf8.first, (97...122).contains(first) else { return false }
+            return part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) }
+        } && !namespace.isEmpty && !namespace.hasPrefix("quetzal.")
+    }
+}
+
+enum CommandSceneKind: CaseIterable, Hashable, Sendable {
+    case application, mainWindow, settingsWindow
+}
+
+@MainActor
+final class CommandScene {
+    let id = UUID()
+    let kind: CommandSceneKind
+    private(set) var isLive = true
+
+    init(_ kind: CommandSceneKind) {
+        self.kind = kind
+    }
+
+    func invalidate() { isLive = false }
+}
+
+enum CommandUnavailableReason: Equatable {
+    case staleRegistration, staleScene, wrongScene, staleTarget
+    case disabled(String)
+}
+
+enum CommandAvailability: Equatable {
+    case available
+    case unavailable(CommandUnavailableReason)
+    case invalidArguments, unknownCommand
+}
+
+enum CommandStart: Equatable {
+    case performed, scheduled, cancelled
+    case unavailable(CommandUnavailableReason)
+    case invalidArguments, unknownCommand
+}
+
+struct CommandInvocation<Arguments: Sendable> {
+    let id: CommandID
+    let arguments: Arguments
+}
+
+struct CommandContext {
+    let sceneID: UUID
+    let sceneKind: CommandSceneKind
+    let invoker: CommandInvoker
+}
+
+struct CommandDefinition<Arguments: Sendable> {
+    let id: CommandID
+    let title: String
+    let scene: CommandSceneKind
+    var acceptsExtensionBindings = false
+    var validate: @MainActor (Arguments) -> Bool = { _ in true }
+    var isTargetLive: @MainActor (Arguments, CommandContext) -> Bool = { _, _ in true }
+    var availability: @MainActor (Arguments, CommandContext) -> CommandAvailability = { _, _ in .available }
+    let perform: @MainActor (Arguments, CommandContext) -> CommandStart
+}
+
+@MainActor
+struct RegisteredCommand {
+    let id: CommandID
+    let title: String
+    let scene: CommandSceneKind
+    let argumentType: ObjectIdentifier
+    let acceptsExtensionBindings: Bool
+    fileprivate let prepare: (any Sendable, CommandContext) -> PreparedCommand
+
+    init<Arguments>(_ definition: CommandDefinition<Arguments>) {
+        id = definition.id
+        title = definition.title
+        scene = definition.scene
+        argumentType = ObjectIdentifier(Arguments.self)
+        acceptsExtensionBindings = definition.acceptsExtensionBindings
+        prepare = { value, context in
+            guard let arguments = value as? Arguments, definition.validate(arguments) else {
+                return PreparedCommand(availability: .invalidArguments)
+            }
+            guard definition.isTargetLive(arguments, context) else {
+                return PreparedCommand(availability: .unavailable(.staleTarget))
+            }
+            return PreparedCommand(availability: definition.availability(arguments, context)) {
+                definition.perform(arguments, context)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct PreparedCommand {
+    let availability: CommandAvailability
+    var perform: (() -> CommandStart)?
+
+    func start() -> CommandStart {
+        switch availability {
+        case .available: return perform?() ?? .unavailable(.staleTarget)
+        case .unavailable(let reason): return .unavailable(reason)
+        case .invalidArguments: return .invalidArguments
+        case .unknownCommand: return .unknownCommand
+        }
+    }
+}
+
+struct CommandContribution {
+    var commands: [RegisteredCommand] = []
+    var bindings: [KeyBinding] = []
+}
+
+nonisolated enum CommandRegistrationError: Error, Equatable {
+    case invalidOwner(CommandOwner), duplicateOwner(CommandOwner), invalidID(CommandID), emptyTitle(CommandID)
+    case duplicateCommand(CommandID), unknownBindingCommand(CommandID), foreignBindingCommand(CommandID)
+    case wrongBindingArguments(CommandID), invalidScope(CommandID), invalidStroke(KeyStroke)
+    case reservedStroke(KeyStroke), conflictingStroke(KeyStroke)
+}
+
+@MainActor
+final class CommandRegistry {
+    private struct Registration {
+        let instance = UUID()
+        let commandIDs: [CommandID]
+    }
+
+    struct InstalledBinding {
+        let owner: CommandOwner
+        let instance: UUID
+        let binding: KeyBinding
+    }
+
+    private var registrations: [CommandOwner: Registration] = [:]
+    private var commands: [CommandID: (owner: CommandOwner, definition: RegisteredCommand)] = [:]
+    private(set) var bindings: [InstalledBinding] = []
+
+    func register(_ contribution: CommandContribution, owner: CommandOwner) throws {
+        guard owner != .builtIn else { throw CommandRegistrationError.invalidOwner(owner) }
+        try registerValidated(contribution, owner: owner)
+    }
+
+    func registerBuiltIns(_ contribution: CommandContribution) throws {
+        try registerValidated(contribution, owner: .builtIn)
+    }
+
+    private func registerValidated(_ contribution: CommandContribution, owner: CommandOwner) throws {
+        guard owner.isValid else { throw CommandRegistrationError.invalidOwner(owner) }
+        guard registrations[owner] == nil else { throw CommandRegistrationError.duplicateOwner(owner) }
+        var proposed = commands
+        for command in contribution.commands {
+            guard command.id.isValid, command.id.rawValue.hasPrefix(owner.namespace + ".") else {
+                throw CommandRegistrationError.invalidID(command.id)
+            }
+            guard !command.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CommandRegistrationError.emptyTitle(command.id)
+            }
+            guard proposed[command.id] == nil else { throw CommandRegistrationError.duplicateCommand(command.id) }
+            proposed[command.id] = (owner, command)
+        }
+
+        let registration = Registration(commandIDs: contribution.commands.map(\.id))
+        var proposedBindings = bindings
+        for binding in contribution.bindings {
+            guard let command = proposed[binding.commandID] else {
+                throw CommandRegistrationError.unknownBindingCommand(binding.commandID)
+            }
+            guard command.owner == owner || (command.owner == .builtIn && command.definition.acceptsExtensionBindings) else {
+                throw CommandRegistrationError.foreignBindingCommand(binding.commandID)
+            }
+            guard command.definition.argumentType == binding.argumentType else {
+                throw CommandRegistrationError.wrongBindingArguments(binding.commandID)
+            }
+            let contexts = KeyContext.valid.filter(binding.scope.matches)
+            guard !contexts.isEmpty, contexts.allSatisfy({ $0.scene == command.definition.scene }) else {
+                throw CommandRegistrationError.invalidScope(binding.commandID)
+            }
+            guard binding.stroke.isValid else { throw CommandRegistrationError.invalidStroke(binding.stroke) }
+            guard !contexts.contains(where: { binding.isReserved(in: $0, owner: owner) }) else {
+                throw CommandRegistrationError.reservedStroke(binding.stroke)
+            }
+            guard !proposedBindings.contains(where: { installed in
+                let other = installed.binding
+                return other.stroke == binding.stroke && contexts.contains(where: other.scope.matches)
+            }) else { throw CommandRegistrationError.conflictingStroke(binding.stroke) }
+            proposedBindings.append(InstalledBinding(owner: owner, instance: registration.instance, binding: binding))
+        }
+
+        registrations[owner] = registration
+        commands = proposed
+        bindings = proposedBindings
+    }
+
+    func unregister(owner: CommandOwner) {
+        guard owner != .builtIn, let registration = registrations.removeValue(forKey: owner) else { return }
+        for id in registration.commandIDs {
+            commands.removeValue(forKey: id)
+        }
+        bindings.removeAll { $0.owner == owner }
+    }
+
+    func isInstalled(_ binding: InstalledBinding) -> Bool {
+        registrations[binding.owner]?.instance == binding.instance
+    }
+
+    func invoker(for owner: CommandOwner, in scene: CommandScene) -> CommandInvoker? {
+        guard let registration = registrations[owner], scene.isLive else { return nil }
+        return CommandInvoker(registry: self, scene: scene, owner: owner, instance: registration.instance)
+    }
+
+    func availability<Arguments>(of invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandAvailability {
+        prepare(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene).availability
+    }
+
+    func invoke<Arguments>(_ invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandStart {
+        invoke(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene)
+    }
+
+    func invoke(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene) -> CommandStart {
+        prepare(id, arguments: arguments, type: type, in: scene).start()
+    }
+
+    fileprivate func invoke<Arguments>(
+        _ invocation: CommandInvocation<Arguments>, in scene: CommandScene, owner: CommandOwner, instance: UUID
+    ) -> CommandStart {
+        guard registrations[owner]?.instance == instance else { return .unavailable(.staleRegistration) }
+        guard let command = commands[invocation.id], command.owner == owner || command.owner == .builtIn else {
+            return .unknownCommand
+        }
+        return invoke(invocation, in: scene)
+    }
+
+    private func prepare(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene) -> PreparedCommand {
+        guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
+        guard let entry = commands[id] else { return PreparedCommand(availability: .unknownCommand) }
+        guard entry.definition.argumentType == type else { return PreparedCommand(availability: .invalidArguments) }
+        guard entry.definition.scene == scene.kind else { return PreparedCommand(availability: .unavailable(.wrongScene)) }
+        guard let invoker = invoker(for: entry.owner, in: scene) else {
+            return PreparedCommand(availability: .unavailable(.staleRegistration))
+        }
+        let prepared = entry.definition.prepare(arguments, CommandContext(sceneID: scene.id, sceneKind: scene.kind, invoker: invoker))
+        guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
+        guard registrations[entry.owner]?.instance == invoker.instance else {
+            return PreparedCommand(availability: .unavailable(.staleRegistration))
+        }
+        return prepared
+    }
+}
+
+@MainActor
+final class CommandInvoker {
+    private weak var registry: CommandRegistry?
+    private weak var scene: CommandScene?
+    private let owner: CommandOwner
+    fileprivate let instance: UUID
+
+    fileprivate init(registry: CommandRegistry, scene: CommandScene, owner: CommandOwner, instance: UUID) {
+        self.registry = registry
+        self.scene = scene
+        self.owner = owner
+        self.instance = instance
+    }
+
+    func invoke<Arguments>(_ invocation: CommandInvocation<Arguments>) -> CommandStart {
+        guard let scene, scene.isLive else { return .unavailable(.staleScene) }
+        guard let registry else { return .unavailable(.staleRegistration) }
+        return registry.invoke(invocation, in: scene, owner: owner, instance: instance)
+    }
+}
