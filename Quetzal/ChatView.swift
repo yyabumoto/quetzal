@@ -6,6 +6,8 @@ struct ChatView: View {
     let onResume: () -> Void
     /// Open in Terminal.
     let onOpenCommand: (CommandRun) -> Void
+    /// Whether the conversation follows its end while it grows.
+    @State private var staysAtEnd = false
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
 
@@ -92,6 +94,19 @@ struct ChatView: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Keeps the output of a command in the last response in view. defaultScrollAnchor for size changes doesn't
+            // follow it.
+            .onScrollGeometryChange(for: ConversationGeometry.self, of: { ConversationGeometry($0) }) { old, new in
+                if new.isAtEnd {
+                    staysAtEnd = true
+                } else if new.offset < old.offset || new == old {
+                    // The user scrolled up, or a new scroll view starts at the top of a conversation read again.
+                    staysAtEnd = false
+                } else if staysAtEnd {
+                    // The output can grow again before this takes effect, so staysAtEnd outlasts isAtEnd.
+                    scroll.scrollTo("bottom", anchor: .bottom)
+                }
+            }
             .onChange(of: session.messages.last?.text) { scroll.scrollTo("bottom", anchor: .bottom) }
             .onChange(of: session.approvals.map(\.id)) { scroll.scrollTo("bottom", anchor: .bottom) }
         }
@@ -153,6 +168,21 @@ struct ChatView: View {
     }
 }
 
+private nonisolated struct ConversationGeometry: Equatable {
+    let offset: CGFloat
+    /// How far the end of the conversation is below the visible part.
+    private let hiddenHeight: CGFloat
+    private let isLaidOut: Bool
+
+    init(_ geometry: ScrollGeometry) {
+        offset = geometry.contentOffset.y
+        hiddenHeight = geometry.contentSize.height - geometry.containerSize.height - offset
+        isLaidOut = geometry.contentSize.height > 0 && geometry.containerSize.height > 0
+    }
+
+    /// Scrolling to the end leaves the padding below the last message hidden. False before the first layout.
+    var isAtEnd: Bool { isLaidOut && hiddenHeight < 20 }
+}
 
 struct MessageInput: View {
     enum Action {

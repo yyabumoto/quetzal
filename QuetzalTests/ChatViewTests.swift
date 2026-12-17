@@ -111,6 +111,157 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(isAtEnd())
     }
 
+    // MARK: Scrolling
+
+    /// Shows a closed session whose history has the given number of exchanges and then a response that ends with a command.
+    private func showConversation(exchanges: Int, on connection: FakeTerminalConnection) async throws
+        -> (session: ChatSession, block: CommandBlock, client: ControlledAgentClient) {
+        let client = ControlledAgentClient()
+        let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "thread", worktree: "/temporary/work", name: "Name")
+        let history = (0..<exchanges).flatMap { [HistoryEntry.user("Question \($0)"), .agent("Answer \($0)\nin two lines.")] }
+            + [.agent("Run this:\n\n```sh\nls\n```")]
+        let session = ChatSession(restoring: record, settings: ModelSettings(model: nil, effort: nil), namer: .fallbackOnly,
+                                  connect: { _, _ in client }, readHistory: { _, _, _ in history },
+                                  makeCommand: { _ in connection }, findExecutable: { _ in URL(fileURLWithPath: "/usr/bin/false") })
+        host(ChatView(session: session))
+        try await waitFor { session.history == .live && self.conversation != nil }
+        try await settle()
+        guard case .command(let block)? = session.messages.last?.content?.segments.last else { throw CodexFailure("No command") }
+        return (session, block, client)
+    }
+
+    /// The default padding below the conversation.
+    private static let padding: CGFloat = 16
+    /// The spacing above the status line and its height.
+    private static let statusHeight: CGFloat = 24
+
+    /// The scroll view of the conversation, which contains those of the outputs.
+    private var conversation: NSScrollView? { views(NSScrollView.self, in: window?.contentView).first }
+    private var offset: CGFloat { conversation?.contentView.bounds.minY ?? -1 }
+    /// How far the end of the conversation is below the visible part.
+    private var hiddenHeight: CGFloat {
+        guard let conversation, let document = conversation.documentView else { return .infinity }
+        return document.frame.height - conversation.contentView.bounds.maxY
+    }
+
+    /// How far the end of the last output is above the bottom of the visible part. Measured on the output itself, because
+    /// the conversation's height is an estimate until its rows are laid out.
+    private var roomBelowOutput: CGFloat {
+        guard let conversation else { return -.infinity }
+        let bottom = conversation.convert(conversation.bounds, to: nil).minY
+        let outputs = views(NSScrollView.self, in: conversation.documentView).map { $0.convert($0.bounds, to: nil).minY }
+        return (outputs.min() ?? -.infinity) - bottom
+    }
+
+    private func scroll(to offset: CGFloat) async throws {
+        let conversation = try XCTUnwrap(conversation)
+        conversation.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        conversation.reflectScrolledClipView(conversation.contentView)
+        try await settle()
+    }
+
+    private func scrollToEnd() async throws {
+        // Rows that weren't shown yet get their real heights on the way.
+        for _ in 0..<5 where hiddenHeight > 1 { try await scroll(to: offset + hiddenHeight) }
+        XCTAssertLessThan(hiddenHeight, 2)
+    }
+
+    private func settle() async throws {
+        try await Task.sleep(for: .milliseconds(250))
+    }
+
+    func testOutputStaysInViewAtTheEndOfTheConversation() async throws {
+        for arrives in [false, true] {
+            let connection = FakeTerminalConnection()
+            var (session, block, client) = try await showConversation(exchanges: 30, on: connection)
+            if arrives {
+                // The response that suggests the command scrolls to the end.
+                let sending = Task { await session.send("more", executable: { _ in .found(URL(fileURLWithPath: "/usr/bin/false")) }) }
+                _ = await client.waitForStart()
+                await client.resumeStart(.success("thread"))
+                _ = await client.waitForTurn()
+                await client.resumeTurn(.success("turn"))
+                _ = await sending.value
+                client.emit(.message(ItemKey(thread: "thread", turn: "turn", item: "i"), text: "Run this:\n\n```sh\npwd\n```", final: true))
+                client.emit(.completed(thread: "thread", turn: "turn", status: "completed", error: nil))
+                try await waitFor { session.phase == .ready }
+                try await settle()
+                guard case .command(let new)? = session.messages.last?.content?.segments.last else { return XCTFail("No command") }
+                block = new
+            } else {
+                try await scrollToEnd()
+            }
+            session.run(block)
+            for lines in [1...3, 4...20] {
+                connection.write(lines.map { "\($0)\r\n" }.joined())
+                try await waitFor { session.commands[block.id]?.output.text.hasSuffix("\(lines.upperBound)") == true }
+                try await settle()
+                XCTAssertGreaterThan(roomBelowOutput, 0)
+            }
+            // Stopped, so nothing is sent and no new message moves the conversation.
+            connection.end(.signal(SIGINT))
+            try await settle()
+            XCTAssertGreaterThan(roomBelowOutput, Self.statusHeight, "The status below the output must be in view too.")
+            await session.closeKeepingRecord()
+        }
+    }
+
+    func testOutputDoesntMoveAConversationScrolledUp() async throws {
+        let connection = FakeTerminalConnection()
+        let (session, block, client) = try await showConversation(exchanges: 30, on: connection)
+        try await scrollToEnd()
+        try await scroll(to: offset - 60)
+        let before = offset
+        session.run(block)
+        for lines in [1...3, 4...20] {
+            connection.write(lines.map { "\($0)\r\n" }.joined())
+            try await waitFor { session.commands[block.id]?.output.text.hasSuffix("\(lines.upperBound)") == true }
+            try await settle()
+            XCTAssertEqual(offset, before, accuracy: 1)
+        }
+        // The message for the result still moves to the end.
+        connection.end(.status(1))
+        _ = await client.waitForStart()
+        try await settle()
+        XCTAssertLessThan(hiddenHeight, Self.padding + 1)
+        await session.close()
+    }
+
+    func testConversationStartsAtItsTop() async throws {
+        for exchanges in [0, 30] {
+            let connection = FakeTerminalConnection()
+            let (session, block, _) = try await showConversation(exchanges: exchanges, on: connection)
+            XCTAssertEqual(offset, 0, accuracy: 1)
+            if exchanges == 0 {
+                session.run(block)
+                connection.write("1\r\n2")
+                try await waitFor { session.commands[block.id]?.output.text == "1\n2" }
+                try await settle()
+                XCTAssertEqual(offset, 0, accuracy: 1)
+            }
+            // Reading the history again after Close Session starts at the top too, wherever the conversation was.
+            session.run(block)
+            try await scrollToEnd()
+            await session.closeKeepingRecord()
+            try await waitFor { session.history == .live && session.messages.count == exchanges * 2 + 1 }
+            try await settle()
+            XCTAssertEqual(offset, 0, accuracy: 1)
+        }
+    }
+
+    func testOutputThatOutgrowsAShortConversationStaysInView() async throws {
+        let connection = FakeTerminalConnection()
+        let (session, block, _) = try await showConversation(exchanges: 2, on: connection)
+        XCTAssertLessThan(hiddenHeight, 0, "The conversation must fit before the command runs.")
+        session.run(block)
+        connection.write((1...20).map { "\($0)\r\n" }.joined())
+        try await waitFor { session.commands[block.id]?.output.text.hasSuffix("20") == true }
+        try await settle()
+        XCTAssertGreaterThan(offset, 1)
+        XCTAssertGreaterThan(roomBelowOutput, 0)
+        await session.closeKeepingRecord()
+    }
+
     func testCloseMessages() {
         let request = "This session is running a request or waiting for approval. Closing it stops Codex and ends that request. "
             + "The session stays in the sidebar, and sending a message resumes it."
