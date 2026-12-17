@@ -15,7 +15,7 @@ final class CommandRun: Identifiable {
     enum State: Equatable {
         case running
         case finished(ShellExit)
-        /// Ended with Stop or ⌃C.
+        /// Ended by Quetzal: with Stop, or because its session closed.
         case stopped
         case failed(reason: String)
     }
@@ -100,7 +100,7 @@ final class CommandRun: Identifiable {
         guard state == .running, stopping == nil else { return }
         readLastOutput()
         terminal = nil
-        state = exit.isInterrupt ? .stopped : .finished(exit)
+        state = .finished(exit)
         onEnd(self)
     }
 

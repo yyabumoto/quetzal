@@ -45,16 +45,13 @@ final class CommandRunTests: XCTestCase {
         XCTAssertFalse(connection.isClosed)
     }
 
-    func testOnlySIGINTAnd130CountAsStopped() {
-        let expected: [(ShellExit, CommandRun.State)] = [
-            (.signal(2), .stopped), (.status(130), .stopped), (.status(129), .finished(.status(129))),
-            (.status(0), .finished(.status(0))), (.signal(9), .finished(.signal(9)))
-        ]
-        for (exit, state) in expected {
+    func testEveryExitFinishesTheCommand() {
+        for exit in [ShellExit.status(0), .status(1), .status(130), .signal(SIGINT), .signal(SIGKILL)] {
             let run = start()
             connection.end(exit)
-            XCTAssertEqual(run.state, state)
-            XCTAssertEqual(run.result == nil, state == .stopped)
+            XCTAssertEqual(run.state, .finished(exit))
+            XCTAssertEqual(run.result?.exit, exit)
+            XCTAssertEqual(ended.count, 1)
         }
     }
 
@@ -67,9 +64,6 @@ final class CommandRunTests: XCTestCase {
             run.delivery = delivery
             XCTAssertEqual(run.statusText, text)
         }
-        let interrupted = start()
-        connection.end(.signal(2))
-        XCTAssertEqual(interrupted.statusText, "Stopped. The result wasn't sent.")
     }
 
     func testStopShowsRunningUntilTheProcessesEnded() async throws {

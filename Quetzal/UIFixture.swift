@@ -741,8 +741,8 @@ final class FixtureTerminalConnection: TerminalConnection {
 
 /// A command without a process: shows fixed output and runs until it gets endInput or is closed.
 final class FixtureCommandConnection: TerminalConnection {
-    /// ⌃D. Ends the command with exit status 1.
-    static let endInput = "\u{4}"
+    /// Ends the command with exit status 1.
+    static let endInput = "end"
 
     private let output: [String]
     private let startError: TerminalStartError?

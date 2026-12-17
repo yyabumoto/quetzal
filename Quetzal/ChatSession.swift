@@ -296,7 +296,7 @@ final class ChatSession {
     }
 
     private func ended(_ run: CommandRun) {
-        guard commands[run.block.id] === run, case .finished = run.state else { return }
+        guard commands[run.block.id] === run else { return }
         endedCommands += 1
         run.endOrder = endedCommands
         run.delivery = .afterRequest

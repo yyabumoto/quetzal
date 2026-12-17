@@ -41,11 +41,6 @@ nonisolated enum ShellExit: Equatable, Sendable {
         case .signal(let signal): "Ended by signal \(signal)"
         }
     }
-
-    /// Whether ⌃C ended it. A shell exits with 130 when SIGINT ended its command.
-    var isInterrupt: Bool {
-        self == .signal(SIGINT) || self == .status(128 + SIGINT)
-    }
 }
 
 nonisolated enum TerminalStartError: Error, Equatable, Sendable {
@@ -115,22 +110,9 @@ nonisolated extension ShellCommand {
 
     /// Runs after the user's startup files, which can set PAGER. Has no line break, so the line numbers in the shell's
     /// error messages are the script's.
-    ///
-    /// The rest makes ⌃C end the script with status 130 instead of going on to the next line. Except in zsh, whose job
-    /// control does this for most commands, set +m leaves commands in the shell's process group, so the shell gets the
-    /// SIGINT too and its trap ends the script. zsh and bash 3 miss ⌃C when the first command of a pipeline ended before
-    /// it, which the ERR traps cover. fish stops by itself, and csh and tcsh have no way to do this.
     private var scriptPrefix: String {
-        let pager = "export PAGER=cat GIT_PAGER=cat; "
-        let interrupt = "trap 'exit 130' INT; "
-        return switch executable.lastPathComponent {
-        // A function rather than a trap command, which would change $pipestatus for the script.
-        case "zsh": interrupt + "TRAPZERR() { [[ $? == 130 ]] 2>/dev/null && exit 130 }; " + pager
-        case "fish": pager
-        case "bash", "sh":
-            "set +m; " + interrupt
-                + "case $BASH_VERSION in 3.*) trap '{ [ $? = 130 ] && exit 130; } 2>/dev/null' ERR;; esac; " + pager
-        case "ksh", "dash": "set +m; " + interrupt + pager
+        switch executable.lastPathComponent {
+        case "zsh", "bash", "sh", "fish", "ksh", "dash": "export PAGER=cat GIT_PAGER=cat; "
         case "csh", "tcsh": "setenv PAGER cat; setenv GIT_PAGER cat; "
         default: ""
         }

@@ -199,7 +199,7 @@ final class ChatViewTests: XCTestCase {
                 XCTAssertGreaterThan(roomBelowOutput, 0)
             }
             // Stopped, so nothing is sent and no new message moves the conversation.
-            connection.end(.signal(SIGINT))
+            await session.commands[block.id]?.stop().value
             try await settle()
             XCTAssertGreaterThan(roomBelowOutput, Self.statusHeight, "The status below the output must be in view too.")
             await session.closeKeepingRecord()

@@ -101,16 +101,6 @@ final class CommandConnectionTests: XCTestCase {
         }
     }
 
-    func testTrapsDontShowInTheScript() async throws {
-        for (shell, statuses) in ["/bin/zsh": "$pipestatus", "/bin/bash": "${PIPESTATUS[*]}"] {
-            let command = try started("false | true | (exit 3)\necho \"\(statuses)\"\n(exit 4)\necho $?\nset -x\nfalse\n: end", shell: shell)
-            let exit = try await finished(command)
-            XCTAssertEqual(exit, .status(0), shell)
-            XCTAssertEqual(command.lines.prefix(2), ["1 0 3", "4"], shell)
-            XCTAssertFalse(command.text.contains("130"), "\(shell): \(command.text)")
-        }
-    }
-
     func testRunsAfterTheStartupFiles() async throws {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("tools"), withIntermediateDirectories: true)
         try write("#!/bin/sh\necho found\n", to: "tools/only-in-rc", executable: true)
@@ -177,86 +167,43 @@ final class CommandConnectionTests: XCTestCase {
         command.lines.lazy.compactMap { $0.hasPrefix(name + "=") ? pid_t($0.dropFirst(name.count + 1)) : nil }.first
     }
 
-    // MARK: Interrupting
+    // MARK: Control characters
 
-    /// Runs script, types ⌃C once it printed READY and had time to start what follows, and returns how it ended.
-    private func interrupt(_ script: String, shell: String) async throws -> (exit: ShellExit, text: String) {
-        let command = try started(script, shell: shell)
-        try await waitFor("READY in \(shell): \(script)") { command.text.contains("READY") }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(command.exits, [], "\(shell): \(script)")
-        command.connection.send([3])
-        let exit = try await finished(command, "\(shell): \(script)")
-        return (exit, command.text)
-    }
-
-    private func assertInterrupted(_ scripts: [String], line: UInt = #line) async throws {
+    func testControlCEndsTheRunningProgram() async throws {
         for shell in Self.shells {
-            for script in scripts {
-                let (exit, text) = try await interrupt(script, shell: shell)
-                XCTAssertTrue(exit.isInterrupt, "\(shell): \(exit) \(script)", line: line)
-                XCTAssertFalse(text.contains("AFTER"), "\(shell): \(script)", line: line)
-            }
+            let command = try started("/bin/sh -c 'echo child=$$; exec /bin/sleep 60'", shell: shell)
+            try await waitFor("the program") { self.number("child", in: command) != nil }
+            let child = try XCTUnwrap(number("child", in: command))
+            command.connection.send([3])
+            // How the shell reports this is its own choice.
+            _ = try await finished(command)
+            XCTAssertTrue(isGone(child), shell)
+            XCTAssertTrue(command.text.contains("^C"), "\(shell): \(command.text)")
         }
     }
 
-    func testInterruptingACommandEndsTheScript() async throws {
-        try await assertInterrupted([
-            "echo READY\n/bin/sleep 5\necho AFTER",
-            "echo READY\n/bin/sleep 5",
-            "for i in 1 2; do echo READY; /bin/sleep 5; echo AFTER; done\necho AFTER",
-            "while :; do echo READY; /bin/sleep 5; echo AFTER; done\necho AFTER"
-        ])
-    }
-
-    func testInterruptingTheShellItselfEndsTheScript() async throws {
-        try await assertInterrupted([
-            "echo READY\nwhile :; do :; done\necho AFTER",
-            "echo READY\nread answer\necho AFTER",
-            "/bin/sleep 5 &\necho READY\nwait\necho AFTER"
-        ])
-    }
-
-    func testInterruptingACommandSubstitutionEndsTheScript() async throws {
-        try await assertInterrupted([
-            "echo READY\nanswer=$(/bin/sleep 5)\necho AFTER",
-            "echo READY\n[[ -n $(/bin/sleep 5) ]]\necho AFTER"
-        ])
-    }
-
-    func testInterruptingAPipelineEndsTheScript() async throws {
-        for script in ["echo READY\necho x | /bin/sleep 5\necho AFTER",
-                       "for i in 1 2; do echo READY; echo x | /bin/sleep 5; echo AFTER; done\necho AFTER"] {
-            for shell in Self.shells {
-                let (exit, text) = try await interrupt(script, shell: shell)
-                XCTAssertEqual(exit, .status(130), "\(shell): \(script)")
-                XCTAssertFalse(text.contains("AFTER"), "\(shell): \(script)")
-            }
+    func testAProgramCanHandleControlC() async throws {
+        try write("trap 'echo CAUGHT; exit 7' INT\necho READY\nwhile :; do /bin/sleep 0.1; done\n", to: "handle.sh")
+        for shell in Self.shells {
+            let command = try started("/bin/sh ./handle.sh", shell: shell)
+            try await waitFor("READY") { command.text.contains("READY") }
+            command.connection.send([3])
+            let exit = try await finished(command)
+            XCTAssertEqual(exit, .status(7), shell)
+            XCTAssertTrue(command.text.contains("CAUGHT\r\n"), "\(shell): \(command.text)")
         }
     }
 
-    func testAProgramCanHandleTheInterrupt() async throws {
-        try write("""
-            trap 'echo CAUGHT; /bin/sleep 0.5; echo DONE; exit '$1 INT
-            echo READY
-            while :; do /bin/sleep 0.1; done
-            """, to: "handle.sh")
+    func testControlDEndsTheInput() async throws {
         for shell in Self.shells {
-            let next = try await interrupt("/bin/sh ./handle.sh 0\necho NEXT\n/bin/sh -c 'exit 5'", shell: shell)
-            XCTAssertEqual(next.exit, .status(5), shell)
-            XCTAssertTrue(next.text.hasSuffix("CAUGHT\r\nDONE\r\nNEXT\r\n"), "\(shell): \(next.text)")
-            let last = try await interrupt("/bin/sh ./handle.sh 7", shell: shell)
-            XCTAssertEqual(last.exit, .status(7), shell)
-            XCTAssertTrue(last.text.hasSuffix("CAUGHT\r\nDONE\r\n"), "\(shell): \(last.text)")
-        }
-    }
-
-    func testTheScriptsExitTrapRunsAfterAnInterrupt() async throws {
-        for shell in Self.shells {
-            let (exit, text) = try await interrupt("trap 'echo CLEANUP' EXIT\necho READY\n/bin/sleep 5\necho AFTER", shell: shell)
-            XCTAssertEqual(exit, .status(130), shell)
-            XCTAssertTrue(text.contains("CLEANUP\r\n"), "\(shell): \(text)")
-            XCTAssertFalse(text.contains("AFTER"), "\(shell): \(text)")
+            let command = try started("/bin/cat\necho DONE", shell: shell)
+            command.connection.send(ArraySlice(Data("hello\n".utf8)))
+            // The terminal echoes the line, and cat prints it.
+            try await waitFor("cat") { command.lines.filter { $0 == "hello" }.count == 2 }
+            command.connection.send([4])
+            let exit = try await finished(command)
+            XCTAssertEqual(exit, .status(0), shell)
+            XCTAssertTrue(command.text.hasSuffix("DONE\r\n"), "\(shell): \(command.text)")
         }
     }
 
@@ -277,7 +224,9 @@ final class CommandConnectionTests: XCTestCase {
                 try XCTUnwrap(number($0, in: command), "\(shell): \(command.text)")
             }
             XCTAssertEqual(getsid(pids[0]), pids[0], "The process must have a session of its own.")
-            let shellPid = try XCTUnwrap(command.connection.shellPid), start = ContinuousClock.now
+            let shellPid = try XCTUnwrap(command.connection.shellPid)
+            XCTAssertNotEqual(getpgid(pids[3]), shellPid, "Job control must give the command a process group of its own.")
+            let start = ContinuousClock.now
             await command.connection.close()
             let elapsed = ContinuousClock.now - start
             XCTAssertGreaterThan(elapsed, .milliseconds(1900), shell)

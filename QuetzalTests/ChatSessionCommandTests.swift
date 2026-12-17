@@ -540,23 +540,34 @@ final class ChatSessionCommandTests: XCTestCase {
 
     func testStoppedAndFailedCommandsSendNothing() async throws {
         let session = try await ready()
-        for script in ["a", "b", "c"] { try run(script, in: session) }
+        try run("a", in: session)
         await session.commands[try block("a", in: session).id]?.stop().value
-        end("b", .signal(2))
-        end("c", .status(130))
         startError = .noShell
         try run("o", in: session)
         try await settle()
         XCTAssertEqual(session.phase, .ready)
-        for script in ["a", "b", "c"] {
-            XCTAssertEqual(try command(script, in: session).state, .stopped)
-            XCTAssertEqual(try delivery(script, in: session), .none)
-        }
+        XCTAssertEqual(try command("a", in: session).state, .stopped)
+        XCTAssertEqual(try delivery("a", in: session), .none)
         XCTAssertEqual(try command("o", in: session).state,
                        .failed(reason: "Quetzal couldn't find an executable login shell, SHELL, or /bin/zsh."))
         let count = await client.sentTexts.count
         XCTAssertEqual(count, 1)
         XCTAssertFalse(session.hasRunningCommand)
+        await session.close()
+    }
+
+    func testTheResultOfAnInterruptedCommandIsSent() async throws {
+        let session = try await ready()
+        for (index, (script, exit, text)) in [("a", ShellExit.signal(SIGINT), "Ended by signal 2. "),
+                                              ("b", .status(130), "Exit code 130. ")].enumerated() {
+            try run(script, in: session)
+            end(script, exit)
+            let sent = try await request([script], in: session)
+            XCTAssertTrue(sent.contains(text), sent)
+            try await accept("t\(index + 1)", in: session)
+            complete("t\(index + 1)")
+            try await waitFor { session.phase == .ready }
+        }
         await session.close()
     }
 

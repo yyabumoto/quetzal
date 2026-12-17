@@ -33,13 +33,10 @@ final class ShellCommandTests: XCTestCase {
 
     func testArgumentsThatRunAScript() {
         let pager = "export PAGER=cat GIT_PAGER=cat; "
-        let interrupt = "set +m; trap 'exit 130' INT; "
-        let bash = interrupt + "case $BASH_VERSION in 3.*) trap '{ [ $? = 130 ] && exit 130; } 2>/dev/null' ERR;; esac; " + pager
         let csh = "setenv PAGER cat; setenv GIT_PAGER cat; "
-        let zsh = "trap 'exit 130' INT; TRAPZERR() { [[ $? == 130 ]] 2>/dev/null && exit 130 }; " + pager
-        for (shell, prefix) in ["/bin/zsh": zsh,"/opt/homebrew/bin/fish": pager, "/bin/bash": bash, "/bin/sh": bash,
-                                "/bin/ksh": interrupt + pager, "/bin/dash": interrupt + pager, "/bin/csh": csh,
-                                "/bin/tcsh": csh, "/opt/homebrew/bin/nu": ""] {
+        for (shell, prefix) in ["/bin/zsh": pager, "/bin/bash": pager, "/bin/sh": pager, "/opt/homebrew/bin/fish": pager,
+                                "/bin/ksh": pager, "/bin/dash": pager, "/bin/csh": csh, "/bin/tcsh": csh,
+                                "/opt/homebrew/bin/nu": ""] {
             let command = ShellCommand(executable: URL(fileURLWithPath: shell), argv0: "-shell")
             XCTAssertEqual(command.arguments(running: "ls\npwd"), ["-i", "-c", prefix + "ls\npwd"], shell)
         }
