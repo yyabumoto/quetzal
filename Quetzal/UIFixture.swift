@@ -25,6 +25,7 @@ struct UIFixture: Equatable {
         case newSession = "new-session"
         case sessionDisconnected = "session-disconnected"
         case sessionRestored = "session-restored"
+        case reusedWorktreePath = "reused-worktree-path"
         case historyUnavailable = "history-unavailable"
         case historyLoading = "history-loading"
         case sessionResuming = "session-resuming"
@@ -146,7 +147,7 @@ struct UIFixture: Equatable {
         switch scenario {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
-             .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+             .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal:
             return []
@@ -249,6 +250,7 @@ struct UIFixture: Equatable {
         case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
+        case .reusedWorktreePath: return [quetzal]
         case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
@@ -312,7 +314,7 @@ struct UIFixture: Equatable {
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
                                 isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) },
-                                onStarted: { sessions.adopt($0, in: $1) })
+                                onStarted: { sessions.adoptStarted($0, at: $1, in: repositories) })
             _ = await wait(until: deadline) {
                 switch scenario {
                 case .starting: worktreeStart.step == .creating(branch: "feat/copy-agent-message")
@@ -357,6 +359,18 @@ struct UIFixture: Equatable {
             }
         }
         worktreeStart.repositoriesChanged(repositories, sessions: sessions)
+        if scenario == .reusedWorktreePath {
+            guard let target = repositories.target(for: .worktree(Self.quetzalID, Self.sidebarWorktree)),
+                  await listedSession(Self.foreignSessionName, in: Self.sidebarWorktree, repository: Self.dotfilesID,
+                                      identity: Self.repository(at: Self.dotfiles).identity, prompts: [], turns: [],
+                                      sessions: sessions, deadline: deadline) != nil,
+                  await listedSession(Self.currentSessionName, in: Self.sidebarWorktree, repository: Self.quetzalID,
+                                      identity: target.repository.identity, prompts: [], turns: [],
+                                      sessions: sessions, deadline: deadline) != nil
+            else { return nil }
+            worktreeStart.request(target)
+            return nil
+        }
         if listsSessions {
             return await prepareSessions(worktreeStart: worktreeStart, repositories: repositories, sessions: sessions,
                                          terminals: terminals, deadline: deadline)
@@ -412,9 +426,12 @@ struct UIFixture: Equatable {
     static let disconnectedName = "Investigate flaky UI test"
     static let closedName = "Review PR #46"
     static let dotfilesName = "Update the shell prompt"
+    static let foreignSessionName = "Update the old project"
+    static let currentSessionName = "Review the current worktree"
 
     /// Starts a session named name in worktree, sends prompts, and hands it to the store as an accepted first request does.
-    private func listedSession(_ name: String, in worktree: URL, repository: RepositoryID, prompts: [String],
+    private func listedSession(_ name: String, in worktree: URL, repository: RepositoryID,
+                               identity: GitRepositoryIdentity, prompts: [String],
                                turns: [FixtureTurn], disconnect: String? = nil, sessions: SessionStore,
                                deadline: ContinuousClock.Instant) async -> SessionID? {
         let scenario = scenario
@@ -436,7 +453,7 @@ struct UIFixture: Equatable {
             guard await wait(until: deadline, for: { session.phase == .ready }) else { return nil }
             await session.send(prompt)
         }
-        return sessions.adopt(session, in: repository)
+        return sessions.adopt(session, in: repository, repositoryIdentity: identity)
     }
 
     /// Shows the terminal of target's worktree. In terminal-elsewhere another window hosts it; otherwise no window does
@@ -454,20 +471,25 @@ struct UIFixture: Equatable {
               let main = repositories.target(for: .worktree(Self.quetzalID, Self.folder)),
               case .existing(let dotfiles, _)? = repositories.target(for: .worktree(Self.dotfilesID, Self.dotfiles)),
               let closed = await listedSession(Self.closedName, in: Self.folder, repository: Self.quetzalID,
+                                               identity: main.repository.identity,
                                                prompts: [Self.firstPrompt], turns: [FixtureTurn(reply: Self.firstReply)],
                                                sessions: sessions, deadline: deadline),
               let running = await listedSession(Self.runningName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                identity: copy.repository.identity,
                                                 prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply, holds: true)],
                                                 sessions: sessions, deadline: deadline),
               let approval = await listedSession(Self.approvalName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                 identity: copy.repository.identity,
                                                  prompts: [Self.reviewPrompt],
                                                  turns: [FixtureTurn(reply: Self.reviewReply, approval: Self.approvalParams)],
                                                  sessions: sessions, deadline: deadline),
               let disconnected = await listedSession(Self.disconnectedName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                     identity: copy.repository.identity,
                                                      prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply)],
                                                      disconnect: CodexFailure.disconnected.message,
                                                      sessions: sessions, deadline: deadline),
               let hidden = await listedSession(Self.dotfilesName, in: Self.dotfiles, repository: Self.dotfilesID,
+                                               identity: dotfiles.repository.identity,
                                                prompts: [], turns: [], sessions: sessions, deadline: deadline)
         else { return nil }
         await sessions.close(hidden)
@@ -517,7 +539,9 @@ struct UIFixture: Equatable {
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
         await session.start(worktree: Self.folder, settings: Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
-        if let id = sessions.adopt(session, in: target.repositoryID) { worktreeStart.selectSession(id, in: target) }
+        if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
+            worktreeStart.selectSession(id, in: target)
+        }
         for exchange in exchanges {
             guard await wait(until: deadline, for: { session.phase == .ready }) else { return }
             await session.send(exchange.prompt)
@@ -526,7 +550,8 @@ struct UIFixture: Equatable {
             switch scenario {
             case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
                  .removing, .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded,
-                 .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+                 .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected,
+                 .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
