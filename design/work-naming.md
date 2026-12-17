@@ -5,7 +5,7 @@ Quetzal derives a session name, a worktree name, and a branch name from the firs
 ## When names are generated
 
 - On **New Worktree**, Quetzal waits for the names before creating the worktree and starting the CLI, and the generated session name becomes the session's name.
-- In an existing worktree, sending the first message starts naming in parallel with the request. Naming runs only while the session has no name, so later messages do not rename it.
+- In an existing worktree, sending the first message starts naming in parallel with the request. Naming runs only while the session has no name, so later messages do not rename it. Names come only from what the user typed: a message with just the [results of commands](chat-sessions.md#results) doesn't start naming, and results sent along with a message aren't used.
 - If the first message returns to the composer because the request did not start, Quetzal cancels naming and discards any name it already set. The next message that is sent starts naming again.
 - Ending the session cancels naming. A naming result from an ended session or a canceled attempt never changes the header.
 
