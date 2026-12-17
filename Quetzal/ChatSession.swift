@@ -5,6 +5,7 @@ import Observation
 final class ChatSession {
     typealias Connect = (_ executable: URL, _ project: ClaudeCodeProject?) -> any AgentClient
     typealias ReadHistory = (_ provider: Provider, _ cliSessionID: String, _ worktree: URL) async throws -> [HistoryEntry]
+    typealias MakeCommandConnection = @MainActor (_ script: String) -> any TerminalConnection
 
     enum Phase: Equatable {
         case setup, connecting, ready, sending, running, interrupting, disconnected
@@ -26,7 +27,44 @@ final class ChatSession {
         enum Author: String { case user = "You", codex = "Codex", claude = "Claude", status = "Session" }
         let id = UUID()
         let author: Author
-        var text: String
+        private(set) var text: String
+        /// text split into text and command blocks. nil unless the agent wrote it.
+        private(set) var content: AgentText?
+
+        init(author: Author, text: String) {
+            self.author = author
+            self.text = text
+        }
+
+        /// A response of the agent. More text can follow unless it is complete.
+        init(agent author: Author, text: String, isComplete: Bool) {
+            self.init(author: author, text: text)
+            content = AgentText(message: id, text: text, isComplete: isComplete)
+        }
+
+        mutating func append(_ delta: String) {
+            text += delta
+            content?.append(delta)
+        }
+
+        mutating func finish(with text: String) {
+            self.text = text
+            content?.finish(with: text)
+        }
+
+        mutating func finish() {
+            content?.finish()
+        }
+    }
+
+    /// What a request sends.
+    private struct Outgoing {
+        /// What the user typed. nil when only results are sent.
+        let text: String?
+        let results: [CommandRun]
+
+        @MainActor var message: String { CommandResultMessage.message(results.compactMap(\.result), text: text) }
+        @MainActor var summary: String { CommandResultMessage.summary(results.compactMap(\.result), text: text) }
     }
 
     private(set) var phase: Phase = .setup
@@ -44,6 +82,10 @@ final class ChatSession {
     private(set) var settings = ModelSettings(model: nil, effort: nil)
     /// The Codex thread ID or Claude Code session ID. nil before the session starts.
     private(set) var cliSessionID: String?
+    /// The last run of each command block.
+    private(set) var commands: [CommandBlock.ID: CommandRun] = [:]
+    /// The request in progress, or the resume before it, sends only results.
+    private var sendsOnlyResults = false
     var draft = ""
     @ObservationIgnored var onTitleChange: ((String?) -> Void)?
 
@@ -55,6 +97,12 @@ final class ChatSession {
     @ObservationIgnored private var subscription: Task<Void, Never>?
     @ObservationIgnored private var turnID: String?
     @ObservationIgnored private var submission: UUID?
+    /// The submission whose startTurn hasn't returned. Results wait for it even after a disconnect, because resuming
+    /// before it fails would lose what it sent.
+    @ObservationIgnored private var pendingSubmission: UUID?
+    /// Finished commands whose results aren't sent, in the order they ended.
+    @ObservationIgnored private var waiting: [CommandRun] = []
+    @ObservationIgnored private var endedCommands = 0
     /// The message being resumed with, returned to the draft if the session closes first.
     @ObservationIgnored private var resumingText: String?
     @ObservationIgnored private var completed: Set<String> = []
@@ -65,18 +113,29 @@ final class ChatSession {
     @ObservationIgnored private var naming: Task<Void, Never>?
     @ObservationIgnored private var namingID: UUID?
 
+    @ObservationIgnored private let makeCommand: MakeCommandConnection
+    @ObservationIgnored private let findExecutable: @MainActor (Provider) -> URL?
+
+    /// findExecutable looks for the CLI without asking the user, for results that resume the session.
     init(namer: WorkNamer, connect: @escaping Connect = ChatSession.connectCLI,
-         readHistory: @escaping ReadHistory = ChatSession.readCLIHistory) {
+         readHistory: @escaping ReadHistory = ChatSession.readCLIHistory,
+         makeCommand: @escaping MakeCommandConnection = { ShellConnection(script: $0) },
+         findExecutable: @escaping @MainActor (Provider) -> URL? = ExecutableChooser.find) {
         self.namer = namer
         self.connect = connect
         self.readHistory = readHistory
+        self.makeCommand = makeCommand
+        self.findExecutable = findExecutable
     }
 
     /// A session from the index. Its CLI isn't running and its history isn't read yet.
     convenience init(restoring record: SessionRecord, settings: ModelSettings, namer: WorkNamer,
                      connect: @escaping Connect = ChatSession.connectCLI,
-                     readHistory: @escaping ReadHistory = ChatSession.readCLIHistory) {
-        self.init(namer: namer, connect: connect, readHistory: readHistory)
+                     readHistory: @escaping ReadHistory = ChatSession.readCLIHistory,
+                     makeCommand: @escaping MakeCommandConnection = { ShellConnection(script: $0) },
+                     findExecutable: @escaping @MainActor (Provider) -> URL? = ExecutableChooser.find) {
+        self.init(namer: namer, connect: connect, readHistory: readHistory, makeCommand: makeCommand,
+                  findExecutable: findExecutable)
         phase = .closed
         history = .notLoaded
         provider = record.provider
@@ -103,12 +162,26 @@ final class ChatSession {
 
     private var acceptsMessages: Bool { phase == .ready || phase == .closed || phase == .disconnected }
 
-    var canSend: Bool { canEditDraft && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var canEditDraft: Bool { acceptsMessages && history != .loading }
+    var canSend: Bool {
+        acceptsMessages && history != .loading && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    /// Stays true while only results are sent: that starts by itself, and disabling the composer would end what the user
+    /// is typing.
+    var canEditDraft: Bool {
+        guard history != .loading else { return false }
+        switch phase {
+        case .ready, .closed, .disconnected: return true
+        case .resuming, .sending, .running, .interrupting: return sendsOnlyResults
+        case .setup, .connecting: return false
+        }
+    }
     var canInterrupt: Bool { phase == .running && turnID != nil }
     var canEditSettings: Bool {
         [.ready, .sending, .running, .interrupting, .closed, .disconnected].contains(phase)
     }
+    var hasRunningCommand: Bool { commands.values.contains { $0.state == .running } }
+    /// Whether the CLI or a command runs, so closing has something to stop.
+    var isActive: Bool { phase != .closed || hasRunningCommand }
 
     func updateSettings(_ settings: ModelSettings) {
         guard canEditSettings else { return }
@@ -176,63 +249,139 @@ final class ChatSession {
         switch phase {
         case .ready:
             guard let client, let cliSessionID else { return false }
-            return await submit(text, message: nil, to: client, thread: cliSessionID)
+            return await submit(takeResults(with: text), message: nil, to: client, thread: cliSessionID)
         case .closed, .disconnected:
-            guard history != .loading else { return false }
-            return await resume(with: text, executable: executable)
+            guard history != .loading, let cliSessionID, let worktree else { return false }
+            let url: URL
+            if let known = self.executable {
+                url = known
+            } else {
+                switch executable(provider) {
+                case .found(let found): url = found
+                case .canceled: return false
+                case .notExecutable:
+                    notice = "Choose a file with execute permission."
+                    return false
+                }
+            }
+            return await resume(with: takeResults(with: text), thread: cliSessionID, worktree: worktree, executable: url)
         default:
             return false
         }
     }
 
-    private func submit(_ text: String, message existing: Message?, to client: any AgentClient, thread: String) async -> Bool {
+    /// Runs block in the worktree unless it is running. The result is sent to this session when the command ends by
+    /// itself.
+    func run(_ block: CommandBlock) {
+        guard let worktree, phase != .setup, phase != .connecting, commands[block.id]?.state != .running else { return }
+        // While Close Session still waits for the CLI to exit, keeps it from dropping the conversation.
+        if phase == .closed { generation = UUID() }
+        commands[block.id] = CommandRun(block: block, worktree: worktree, connection: makeCommand(block.script),
+                                        onEnd: { [weak self] in self?.ended($0) })
+    }
+
+    /// Runs of message whose block is no longer in its text, which the final text of a response can cause.
+    func detachedRuns(of message: Message) -> [CommandRun] {
+        let runs = commands.values.filter { $0.block.id.message == message.id }
+        guard !runs.isEmpty else { return [] }
+        let listed = Set((message.content?.segments ?? []).compactMap { segment in
+            if case .command(let block) = segment { block.id } else { nil }
+        })
+        return runs.filter { !listed.contains($0.block.id) }
+            .sorted { ($0.block.script, $0.block.id.occurrence) < ($1.block.script, $1.block.id.occurrence) }
+    }
+
+    private func ended(_ run: CommandRun) {
+        guard commands[run.block.id] === run, case .finished = run.state else { return }
+        endedCommands += 1
+        run.endOrder = endedCommands
+        run.delivery = .afterRequest
+        waiting.append(run)
+        sendWaitingResults()
+    }
+
+    /// The results that go with text: all of them, or with nil those that don't wait for the user's next message. Call it
+    /// only when nothing can keep the request from starting, without waiting in between.
+    private func takeResults(with text: String?) -> Outgoing {
+        let taken = waiting.filter { text != nil || $0.delivery == .afterRequest }
+        waiting.removeAll { text != nil || $0.delivery == .afterRequest }
+        for run in taken { run.delivery = .sent }
+        return Outgoing(text: text, results: taken)
+    }
+
+    /// Keeps every result for the user's next message, including returned, which a failed request didn't deliver.
+    private func holdResults(_ returned: [CommandRun] = []) {
+        waiting = (waiting + returned).sorted { $0.endOrder < $1.endOrder }
+        for run in waiting { run.delivery = .withNextMessage }
+    }
+
+    private var canSendResults: Bool {
+        acceptsMessages && history != .loading && pendingSubmission == nil && waiting.contains { $0.delivery == .afterRequest }
+    }
+
+    private func sendWaitingResults() {
+        guard canSendResults else { return }
+        Task { await sendResults() }
+    }
+
+    /// Never shows a file panel, because the user didn't ask for anything now.
+    private func sendResults() async {
+        // The user can have sent a message since the task was created.
+        guard canSendResults, let cliSessionID, let worktree else { return }
+        if phase == .ready {
+            guard let client else { return }
+            _ = await submit(takeResults(with: nil), message: nil, to: client, thread: cliSessionID)
+        } else if let url = executable ?? findExecutable(provider) {
+            _ = await resume(with: takeResults(with: nil), thread: cliSessionID, worktree: worktree, executable: url)
+        } else {
+            notice = "Quetzal couldn't find the \(provider.rawValue) CLI."
+            holdResults()
+        }
+    }
+
+    private func submit(_ outgoing: Outgoing, message existing: Message?, to client: any AgentClient, thread: String) async -> Bool {
         let token = generation
         let request = UUID()
         let turnSettings = settings
         submission = request
+        pendingSubmission = request
+        sendsOnlyResults = outgoing.text == nil
         notice = nil
-        draft = ""
-        let message = existing ?? Message(author: .user, text: text)
+        if outgoing.text != nil { draft = "" }
+        let message = existing ?? Message(author: .user, text: outgoing.summary)
         if existing == nil { messages.append(message) }
-        let namingRound = beginNaming(text)
+        let namingRound = outgoing.text.flatMap(beginNaming)
         phase = .sending
         do {
-            let id = try await client.startTurn(threadID: thread, text: text, settings: turnSettings)
+            let id = try await client.startTurn(threadID: thread, text: outgoing.message, settings: turnSettings)
             guard generation == token else { return false }
+            if pendingSubmission == request { pendingSubmission = nil }
             if submission == request, phase != .disconnected { began(id) }
+            sendWaitingResults()
             return true
         } catch {
-            guard generation == token, submission == request else { return false }
+            guard generation == token else { return false }
+            if pendingSubmission == request { pendingSubmission = nil }
+            defer { sendWaitingResults() }
+            guard submission == request else { return false }
             if turnID == nil {
                 if let namingRound {
                     if namingID == namingRound { cancelNaming() }
                     title = nil
                 }
                 messages.removeAll { $0.id == message.id }
-                draft = text
+                if let text = outgoing.text { draft = text }
                 if phase != .disconnected { phase = .ready }
+                holdResults(outgoing.results)
             }
             notice = error.localizedDescription
             return false
         }
     }
 
-    /// Starts the CLI on the saved conversation, then submits text. On failure the message returns to the draft and
-    /// the session goes back to its previous phase.
-    private func resume(with text: String, executable choose: @MainActor (Provider) -> ExecutableChoice) async -> Bool {
-        guard let cliSessionID, let worktree else { return false }
-        let url: URL
-        if let executable {
-            url = executable
-        } else {
-            switch choose(provider) {
-            case .found(let found): url = found
-            case .canceled: return false
-            case .notExecutable:
-                notice = "Choose a file with execute permission."
-                return false
-            }
-        }
+    /// Starts the CLI on the saved conversation, then submits outgoing. On failure the text returns to the draft, the
+    /// results wait for the next message, and the session goes back to its previous phase.
+    private func resume(with outgoing: Outgoing, thread savedThread: String, worktree: URL, executable url: URL) async -> Bool {
         let previous = phase
         let previousClient = client
         let token = UUID()
@@ -242,10 +391,11 @@ final class ChatSession {
         subscription = nil
         resetTurns()
         notice = nil
-        draft = ""
-        let message = Message(author: .user, text: text)
+        sendsOnlyResults = outgoing.text == nil
+        if outgoing.text != nil { draft = "" }
+        let message = Message(author: .user, text: outgoing.summary)
         messages.append(message)
-        resumingText = text
+        resumingText = outgoing.text
         phase = .resuming
         executable = url
         let project = provider == .claudeCode ? ClaudeCodeProject.load(in: worktree) : nil
@@ -254,14 +404,14 @@ final class ChatSession {
         client = connection
         if let previousClient { Task { await previousClient.close() } }
         do {
-            let thread = try await connection.resume(threadID: cliSessionID, worktree: worktree, settings: settings)
+            let thread = try await connection.resume(threadID: savedThread, worktree: worktree, settings: settings)
             guard generation == token, phase == .resuming else { return false }
             resumingText = nil
-            self.cliSessionID = thread
+            cliSessionID = thread
             history = .live
             // Subscribing only now leaves a failed resume to the catch below. The stream buffers events meanwhile.
             subscribe(to: connection, token: token)
-            return await submit(text, message: message, to: connection, thread: thread)
+            return await submit(outgoing, message: message, to: connection, thread: thread)
         } catch {
             guard generation == token, phase == .resuming else { return false }
             resumingText = nil
@@ -269,8 +419,9 @@ final class ChatSession {
             client = nil
             Task { await connection.close() }
             messages.removeAll { $0.id == message.id }
-            draft = text
+            if let text = outgoing.text { draft = text }
             phase = previous
+            holdResults(outgoing.results)
             notice = error.localizedDescription
             return false
         }
@@ -299,10 +450,12 @@ final class ChatSession {
         }
     }
 
+    private var agent: Message.Author { provider == .codex ? .codex : .claude }
+
     private func message(_ entry: HistoryEntry) -> Message {
         switch entry {
         case .user(let text): Message(author: .user, text: text)
-        case .agent(let text): Message(author: provider == .codex ? .codex : .claude, text: text)
+        case .agent(let text): Message(agent: agent, text: text, isComplete: true)
         case .status(let text): Message(author: .status, text: text)
         }
     }
@@ -340,16 +493,17 @@ final class ChatSession {
         }
     }
 
-    /// Close Session: stops the CLI and keeps what identifies the session, so a later message resumes it.
-    /// The conversation is dropped once the CLI has exited, so the history is read again from what it wrote.
+    /// Close Session: stops the CLI and the commands, and keeps what identifies the session, so a later message resumes it.
+    /// The conversation is dropped once all have exited, so the history is read again from what the CLI wrote.
     func closeKeepingRecord() async {
         await closeKeepingRecordImmediately().value
     }
 
-    /// Makes the session .closed right away and returns the task that stops the CLI and then drops the conversation.
+    /// Makes the session .closed right away and returns the task that waits for the CLI and the commands to end and then
+    /// drops the conversation.
     @discardableResult
     func closeKeepingRecordImmediately() -> Task<Void, Never> {
-        guard phase != .setup, phase != .connecting, phase != .closed else { return Task {} }
+        guard phase != .setup, phase != .connecting, isActive else { return Task {} }
         let token = UUID()
         generation = token
         historyToken = UUID()
@@ -365,12 +519,22 @@ final class ChatSession {
         phase = .closed
         resetTurns()
         notice = nil
+        let stopping = stopCommands()
         return Task { [weak self] in
             await connection?.close()
+            for command in stopping { await command.value }
             guard let self, generation == token else { return }
             messages.removeAll()
+            commands.removeAll()
             history = .notLoaded
         }
+    }
+
+    /// Stops every command, drops the results that wait, and returns the tasks that end the commands.
+    private func stopCommands() -> [Task<Void, Never>] {
+        for run in waiting { run.delivery = .none }
+        waiting.removeAll()
+        return commands.values.map { $0.stop() }
     }
 
     func close() async {
@@ -395,17 +559,23 @@ final class ChatSession {
         cliSessionID = nil
         resumingText = nil
         resetTurns()
+        let stopping = stopCommands()
         messages.removeAll()
+        commands.removeAll()
         notice = nil
         draft = ""
-        return Task { await connection?.close() }
+        return Task {
+            await connection?.close()
+            for command in stopping { await command.value }
+        }
     }
 
     private func resetTurns() {
         turnID = nil
         submission = nil
+        pendingSubmission = nil
         completed.removeAll()
-        messageIndices.removeAll()
+        finishResponses()
         lastErrors.removeAll()
         approvals.removeAll()
         answering.removeAll()
@@ -434,6 +604,14 @@ final class ChatSession {
         namingID = nil
     }
 
+    /// Ends the responses of turn, or of every turn, which can't get more text.
+    private func finishResponses(of turn: String? = nil) {
+        for (key, index) in messageIndices where turn == nil || key.turn == turn {
+            messages[index].finish()
+            messageIndices[key] = nil
+        }
+    }
+
     private func began(_ turn: String) {
         guard !completed.contains(turn), phase == .sending || (phase == .running && turnID == turn) else { return }
         turnID = turn
@@ -449,10 +627,10 @@ final class ChatSession {
         case let .message(key, text, final) where key.thread == threadID && !completed.contains(key.turn):
             began(key.turn)
             if let index = messageIndices[key] {
-                if final { messages[index].text = text } else { messages[index].text += text }
+                if final { messages[index].finish(with: text) } else { messages[index].append(text) }
             } else {
                 messageIndices[key] = messages.count
-                messages.append(Message(author: provider == .codex ? .codex : .claude, text: text))
+                messages.append(Message(agent: agent, text: text, isComplete: final))
             }
         case let .approval(request) where request.key.thread == threadID && !completed.contains(request.key.turn):
             if !request.key.turn.isEmpty { began(request.key.turn) }
@@ -467,7 +645,7 @@ final class ChatSession {
             if retrying { notice = message }
         case let .completed(thread, turn, status, error) where thread == threadID:
             guard completed.insert(turn).inserted else { return }
-            messageIndices = messageIndices.filter { $0.key.turn != turn }
+            finishResponses(of: turn)
             let resolved = approvals.filter { $0.key.turn == turn || $0.key.turn.isEmpty }.map(\.id)
             approvals.removeAll { resolved.contains($0.id) }
             answering.subtract(resolved)
@@ -479,6 +657,7 @@ final class ChatSession {
                 submission = nil
                 phase = .ready
                 notice = nil
+                if status == "failed" || status == "interrupted" { holdResults() } else { sendWaitingResults() }
             }
         default: break
         }
@@ -491,8 +670,10 @@ final class ChatSession {
         if phase == .connecting {
             notice = error.localizedDescription
         } else {
+            finishResponses()
             messages.append(Message(author: .status, text: error.localizedDescription))
         }
+        if [.sending, .running, .interrupting].contains(phase) { holdResults() }
         phase = .disconnected
         approvals.removeAll()
         answering.removeAll()

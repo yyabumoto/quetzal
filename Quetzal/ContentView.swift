@@ -407,10 +407,13 @@ struct StartView: View {
 
 /// Finds the CLI, or asks for it with a file panel when it isn't installed in a known place.
 enum ExecutableChooser {
+    /// The CLI in a known place. nil when it isn't installed in one.
+    static func find(_ provider: Provider) -> URL? {
+        provider == .codex ? CodexClient.findExecutable() : ClaudeCodeClient.findExecutable()
+    }
+
     static func choose(_ provider: Provider) -> ExecutableChoice {
-        if let found = provider == .codex ? CodexClient.findExecutable() : ClaudeCodeClient.findExecutable() {
-            return .found(found)
-        }
+        if let found = find(provider) { return .found(found) }
         let panel = NSOpenPanel()
         panel.message = "Choose the \(provider.rawValue) CLI executable to start this session."
         panel.prompt = "Use \(provider.rawValue)"

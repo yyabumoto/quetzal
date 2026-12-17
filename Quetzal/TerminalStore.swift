@@ -8,13 +8,13 @@ nonisolated enum TerminalState: Equatable, Sendable {
     case failed(TerminalStartError)
 }
 
-/// A worktree's shell and the view that shows it.
+/// A worktree's shell, or a command from the chat, and the view that shows it.
 @MainActor @Observable
 final class WorktreeTerminal: TerminalViewDelegate {
     /// GitWorktree.directory.
     let worktree: URL
-    /// The repository it was opened from.
-    let repository: RepositoryID
+    /// The repository it was opened from. nil for a command, which belongs to its session.
+    let repository: RepositoryID?
     private(set) var state = TerminalState.running
     /// The window showing view. nil when none. Set only by TerminalStore.
     fileprivate(set) var host: UUID?
@@ -25,15 +25,23 @@ final class WorktreeTerminal: TerminalViewDelegate {
     @ObservationIgnored let view = QuetzalTerminalView()
     @ObservationIgnored private let connection: any TerminalConnection
 
-    fileprivate init(worktree: URL, repository: RepositoryID, connection: any TerminalConnection) {
+    /// onOutput is called after view took the output, and onExit after state changed.
+    init(worktree: URL, repository: RepositoryID?, connection: any TerminalConnection,
+         onOutput: @escaping () -> Void = {}, onExit: @escaping (ShellExit) -> Void = { _ in }) {
         self.worktree = worktree
         self.repository = repository
         self.connection = connection
         view.terminalDelegate = self
         do {
             try connection.start(in: worktree, size: view.size,
-                                 output: { [weak self] in self?.view.feed(byteArray: $0) },
-                                 exit: { [weak self] in self?.state = .exited($0) })
+                                 output: { [weak self] in
+                                     self?.view.feed(byteArray: $0)
+                                     onOutput()
+                                 },
+                                 exit: { [weak self] in
+                                     self?.state = .exited($0)
+                                     onExit($0)
+                                 })
         } catch {
             state = .failed(error)
         }
@@ -41,7 +49,7 @@ final class WorktreeTerminal: TerminalViewDelegate {
 
     var hasRunningCommand: Bool { connection.hasRunningCommand }
 
-    fileprivate func close() async {
+    func close() async {
         await connection.close()
     }
 
