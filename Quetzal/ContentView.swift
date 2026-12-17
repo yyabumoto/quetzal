@@ -51,7 +51,7 @@ struct ContentView: View {
                 // divider.
                 VStack(spacing: 0) {
                     if let id = worktreeStart.selectedSession, let selected = sessions.session(id) {
-                        ChatView(session: selected, onResume: { resume(id) })
+                        ChatView(session: selected, onResume: { resume(id) }, onOpenCommand: openCommand)
                             .id(id)
                     } else {
                         StartView(state: worktreeStart, session: session,
@@ -98,9 +98,10 @@ struct ContentView: View {
             Button("Close Session", role: .destructive) { Task { await sessions.close(id) } }
             Button("Cancel", role: .cancel) {}
         } message: { id in
-            Text("This session is running a request or waiting for approval. Closing it stops "
-                 + "\(sessions.record(id)?.provider.rawValue ?? "the CLI") and ends that request. The session stays in "
-                 + "the sidebar, and sending a message resumes it.")
+            let session = sessions.session(id)
+            Text(Self.closeMessage(provider: session?.provider.rawValue ?? "the CLI",
+                                   runsRequest: session?.hasRequest != false,
+                                   runsCommand: session?.hasRunningCommand == true))
         }
         .alert(Text(closeTerminalTitle), isPresented: closeTerminalAlert, presenting: closingTerminal) { worktree in
             Button("Close Terminal", role: .destructive) { Task { await terminals.close(worktree) } }
@@ -170,7 +171,13 @@ struct ContentView: View {
         return id
     }
 
-    /// Records the repository of the selected row before a closed or disconnected session resumes.
+    /// Shows a running command of the selected session in the terminal panel.
+    private func openCommand(_ run: CommandRun) {
+        guard let (worktree, repository) = terminalWorktree else { return }
+        terminals.showCommand(run, in: worktree, from: repository, window: windowID)
+    }
+
+    /// Records the repository of the selected row before a closed or disconnected session resumes or runs a command.
     private func resume(_ id: SessionID) {
         guard let repository = worktreeStart.target?.repositoryID else { return }
         sessions.beginResume(id, in: repository)
@@ -187,8 +194,8 @@ struct ContentView: View {
         }
     }
 
-    /// Removes the repository from the list, asking first when a window is starting a session in it, a session's CLI
-    /// started from it is running, or a command is running in a terminal opened from it.
+    /// Removes the repository from the list, asking first when a window is starting a session in it, a session's CLI or
+    /// command started from it is running, or a command is running in a terminal opened from it.
     private func remove(_ id: RepositoryID) {
         if hasSession(in: id) || terminals.hasRunningCommand(in: id) {
             removing = id
@@ -203,27 +210,48 @@ struct ContentView: View {
         repositories.remove(id)
     }
 
-    /// Whether a window is starting a session in the repository or a session's CLI started from it is running.
+    /// Whether a window is starting a session in the repository or a session's CLI or command started from it is running.
     private func hasSession(in id: RepositoryID) -> Bool {
         repositories.hasSession(in: id) || sessions.hasLiveSession(in: id)
     }
 
     private func removeMessage(_ id: RepositoryID) -> String {
-        let runsCommand = terminals.hasRunningCommand(in: id)
-        if runsCommand, !hasSession(in: id) {
+        Self.removeMessage(hasSession: hasSession(in: id), sessionRunsCommand: sessions.hasRunningCommand(in: id),
+                           hasTerminals: terminals.hasTerminals(in: id),
+                           terminalRunsCommand: terminals.hasRunningCommand(in: id))
+    }
+
+    /// What removing a repository stops, for its confirmation.
+    nonisolated static func removeMessage(hasSession: Bool, sessionRunsCommand: Bool, hasTerminals: Bool,
+                                          terminalRunsCommand: Bool) -> String {
+        if terminalRunsCommand, !hasSession {
             return "A command is running in a terminal of this repository. Removing it closes its terminals and ends "
                 + "those commands. The folder isn't changed."
         }
-        let message = "A session is running or starting in this repository. Removing it stops those sessions. They return "
+        var message = "A session is running or starting in this repository. Removing it stops those sessions. They return "
             + "with their history when you open the repository again. The folder isn't changed, except that a startup "
             + "that is stopped removes the branch and worktree it created."
-        if runsCommand {
-            return message + " Removing it also closes its terminals and ends the commands running in them."
+        if sessionRunsCommand { message += " Commands running in those sessions are stopped too." }
+        if terminalRunsCommand {
+            message += " Removing it also closes its terminals and ends the commands running in them."
+        } else if hasTerminals {
+            message += " Removing it also closes its terminals."
         }
-        return terminals.hasTerminals(in: id) ? message + " Removing it also closes its terminals." : message
+        return message
     }
 
-    /// Asks first only while the session runs a request or waits for approval.
+    /// What Close Session stops, for its confirmation.
+    nonisolated static func closeMessage(provider: String, runsRequest: Bool, runsCommand: Bool) -> String {
+        if runsCommand, !runsRequest {
+            return "A command is running in this session. Closing it stops the command, and its result isn't sent. The "
+                + "session stays in the sidebar, and sending a message resumes it."
+        }
+        let message = "This session is running a request or waiting for approval. Closing it stops \(provider) and ends "
+            + "that request. The session stays in the sidebar, and sending a message resumes it."
+        return runsCommand ? message + " Closing it also stops the command running in this session." : message
+    }
+
+    /// Asks first only while the session runs a request or a command or waits for approval.
     private func closeSession(_ id: SessionID) {
         if sessions.needsConfirmationToClose(id) {
             closing = id

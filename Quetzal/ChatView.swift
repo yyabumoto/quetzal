@@ -2,14 +2,17 @@ import SwiftUI
 
 struct ChatView: View {
     @Bindable var session: ChatSession
-    /// Called right before a message resumes a closed or disconnected session.
+    /// Called right before a message resumes a closed or disconnected session, or a command runs in one.
     let onResume: () -> Void
+    /// Open in Terminal.
+    let onOpenCommand: (CommandRun) -> Void
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
 
-    init(session: ChatSession, onResume: @escaping () -> Void = {}) {
+    init(session: ChatSession, onResume: @escaping () -> Void = {}, onOpenCommand: @escaping (CommandRun) -> Void = { _ in }) {
         self.session = session
         self.onResume = onResume
+        self.onOpenCommand = onOpenCommand
         _savedModel = AppStorage(wrappedValue: "", session.provider.key("model"))
         _savedEffort = AppStorage(wrappedValue: "", session.provider.key("effort"))
     }
@@ -76,9 +79,7 @@ struct ChatView: View {
                         let isUser = message.author == .user
                         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                             Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(verbatim: message.text)
-                                .multilineTextAlignment(isUser ? .trailing : .leading)
-                                .textSelection(.enabled)
+                            content(of: message)
                         }
                         .padding(.leading, isUser ? 32 : 0)
                         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
@@ -94,6 +95,32 @@ struct ChatView: View {
             .onChange(of: session.messages.last?.text) { scroll.scrollTo("bottom", anchor: .bottom) }
             .onChange(of: session.approvals.map(\.id)) { scroll.scrollTo("bottom", anchor: .bottom) }
         }
+    }
+
+    private func content(of message: ChatSession.Message) -> some View {
+        let isUser = message.author == .user
+        let segments = message.content?.segments ?? [.text(message.text)]
+        return VStack(alignment: isUser ? .trailing : .leading, spacing: 12) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .text(let text):
+                    Text(verbatim: text)
+                        .multilineTextAlignment(isUser ? .trailing : .leading)
+                        .textSelection(.enabled)
+                case .command(let block):
+                    commandBlock(block, run: session.commands[block.id])
+                }
+            }
+            // Keeps Stop reachable when the final text of a response changed a command that runs.
+            ForEach(session.detachedRuns(of: message)) { commandBlock($0.block, run: $0) }
+        }
+    }
+
+    private func commandBlock(_ block: CommandBlock, run: CommandRun?) -> some View {
+        CommandBlockView(block: block, run: run, onRun: {
+            if session.phase == .closed || session.phase == .disconnected { onResume() }
+            session.run(block)
+        }, onOpen: onOpenCommand)
     }
 
     private var messageAction: MessageInput.Action {

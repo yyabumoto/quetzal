@@ -179,6 +179,10 @@ final class ChatSession {
     var canEditSettings: Bool {
         [.ready, .sending, .running, .interrupting, .closed, .disconnected].contains(phase)
     }
+    /// Whether a request is in progress or waits for approval.
+    var hasRequest: Bool {
+        !approvals.isEmpty || [.sending, .running, .interrupting, .resuming].contains(phase)
+    }
     var hasRunningCommand: Bool { commands.values.contains { $0.state == .running } }
     /// Whether the CLI or a command runs, so closing has something to stop.
     var isActive: Bool { phase != .closed || hasRunningCommand }

@@ -1,0 +1,87 @@
+import SwiftUI
+
+/// A command an agent suggested, with its controls and the output of its last run.
+struct CommandBlockView: View {
+    let block: CommandBlock
+    /// The last run of block. nil before the first.
+    let run: CommandRun?
+    let onRun: () -> Void
+    /// Open in Terminal.
+    let onOpen: (CommandRun) -> Void
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: block.script).font(.body.monospaced()).textSelection(.enabled)
+                controls
+                if let run { result(of: run) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var isRunning: Bool { run?.state == .running }
+
+    private var controls: some View {
+        HStack {
+            if let run, isRunning {
+                Button("Stop") { run.stop() }
+                    .disabled(run.isStopping)
+                    .help(run.isStopping ? "The command is stopping." : "")
+            } else {
+                Button("Run", action: onRun)
+            }
+            Button("Open in Terminal") { if let run { onOpen(run) } }
+                .disabled(!isRunning)
+                .help(isRunning ? "" : "Run the command first to open it in the terminal.")
+            if isRunning {
+                ProgressView().controlSize(.small)
+                Text("Running…").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func result(of run: CommandRun) -> some View {
+        if case .failed(let reason) = run.state {
+            Text(verbatim: "Couldn't run the command: \(reason)").foregroundStyle(.red).textSelection(.enabled)
+        }
+        if !run.output.text.isEmpty {
+            Divider()
+            if run.output.isShortened { Text("Earlier output isn't shown.").foregroundStyle(.secondary) }
+            // Another run starts at the end of its own output.
+            CommandOutputView(text: run.output.text).id(run.id)
+        }
+        if let status = run.statusText { Text(status).foregroundStyle(.secondary) }
+    }
+}
+
+/// A command's output, at most 12 lines high. Stays at the end while text grows, unless the user scrolled up.
+private struct CommandOutputView: View {
+    let text: String
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var follows = true
+    @State private var contentHeight: CGFloat = 0
+    @State private var maxHeight: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 1
+        } action: { _, isAtEnd in
+            if isAtEnd { follows = true } else if position.isPositionedByUser { follows = false }
+        }
+        .onChange(of: text) { if follows { position.scrollTo(edge: .bottom) } }
+        .frame(height: min(contentHeight, maxHeight))
+        .background {
+            // Measures 12 lines in the current text size.
+            Text(verbatim: String(repeating: "\n", count: 11)).font(.body.monospaced()).fixedSize().hidden()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { maxHeight = $0 }
+        }
+    }
+}
