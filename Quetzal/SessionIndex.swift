@@ -16,8 +16,19 @@ nonisolated struct SessionRecord: Equatable, Sendable {
     let cliSessionID: String
     /// The folder the CLI was started in: an absolute path with symbolic links resolved, standardized.
     let worktree: String
+    let repositoryIdentity: GitRepositoryIdentity?
     /// The session name. nil until it is decided.
     var name: String?
+
+    init(id: SessionID, provider: Provider, cliSessionID: String, worktree: String,
+         repositoryIdentity: GitRepositoryIdentity? = nil, name: String?) {
+        self.id = id
+        self.provider = provider
+        self.cliSessionID = cliSessionID
+        self.worktree = worktree
+        self.repositoryIdentity = repositoryIdentity
+        self.name = name
+    }
 }
 
 nonisolated enum SessionIndexLoad: Equatable, Sendable {
@@ -118,7 +129,8 @@ nonisolated private extension SessionRecord {
               let worktree = entry["worktree"].text, worktree.hasPrefix("/") else { return nil }
         let name = entry["name"]
         guard name == .null || name.text != nil else { return nil }
-        self.init(id: SessionID(id), provider: provider, cliSessionID: cliSessionID, worktree: worktree, name: name.text)
+        self.init(id: SessionID(id), provider: provider, cliSessionID: cliSessionID, worktree: worktree,
+                  repositoryIdentity: GitRepositoryIdentity(entry["repositoryIdentity"]), name: name.text)
     }
 
     var json: JSON {
@@ -129,6 +141,24 @@ nonisolated private extension SessionRecord {
             "worktree": .string(worktree)
         ]
         fields["name"] = name.map(JSON.string)
+        fields["repositoryIdentity"] = repositoryIdentity?.json
         return .object(fields)
+    }
+}
+
+nonisolated private extension GitRepositoryIdentity {
+    init?(_ entry: JSON) {
+        guard let directory = entry["commonDirectory"].text, directory.hasPrefix("/"),
+              let device = entry["device"].text.flatMap(UInt64.init),
+              let inode = entry["inode"].text.flatMap(UInt64.init) else { return nil }
+        self.init(commonDirectory: URL(fileURLWithPath: directory, isDirectory: true), device: device, inode: inode)
+    }
+
+    var json: JSON {
+        .object([
+            "commonDirectory": .string(commonDirectory.path),
+            "device": .string(String(device)),
+            "inode": .string(String(inode))
+        ])
     }
 }

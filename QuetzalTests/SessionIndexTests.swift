@@ -30,6 +30,48 @@ final class SessionIndexTests: XCTestCase {
         XCTAssertEqual(index.load(), .loaded(records))
     }
 
+    func testOlderWriterKeepsSessionMetadataAndLeavesSessionsUnassigned() throws {
+        struct OldIndex: Codable {
+            struct Entry: Codable {
+                let id: UUID
+                let provider: String
+                let cliSessionID: String
+                let worktree: String
+                let name: String?
+            }
+            let version: Int
+            let sessions: [Entry]
+        }
+
+        let identity = GitRepositoryIdentity(
+            commonDirectory: folder.appendingPathComponent("missing/.git", isDirectory: true), device: UInt64.max,
+            inode: UInt64.max - 1
+        )
+        let assigned = records.map {
+            SessionRecord(id: $0.id, provider: $0.provider, cliSessionID: $0.cliSessionID, worktree: $0.worktree,
+                          repositoryIdentity: identity, name: $0.name)
+        }
+        try index.save(assigned)
+        XCTAssertEqual(index.load(), .loaded(assigned))
+
+        let older = try JSONDecoder().decode(OldIndex.self, from: Data(contentsOf: index.url))
+        XCTAssertEqual(older.version, 1)
+        XCTAssertEqual(older.sessions.map(\.provider), ["codex", "claude-code", "codex"])
+        try JSONEncoder().encode(older).write(to: index.url)
+        XCTAssertEqual(index.load(), .loaded(records))
+    }
+
+    func testMalformedRepositoryIdentityKeepsSessionUnassigned() throws {
+        let entry = records[0]
+        try write("""
+        {"version":1,"sessions":[
+          {"id":"\(entry.id.rawValue)","provider":"codex","cliSessionID":"thread-1","worktree":"/work/a","name":"First",
+           "repositoryIdentity":{"commonDirectory":"/work/a/.git","device":"1","inode":"invalid"}}
+        ]}
+        """)
+        XCTAssertEqual(index.load(), .loaded([entry]))
+    }
+
     func testMissingFileIsAnEmptyIndex() {
         XCTAssertEqual(index.load(), .loaded([]))
     }

@@ -59,6 +59,8 @@ final class ScreenshotTests: XCTestCase {
     func testSessionDisconnectedDark() { captureSessionDisconnected("dark") }
     func testSessionRestoredLight() { captureSessionRestored("light") }
     func testSessionRestoredDark() { captureSessionRestored("dark") }
+    func testReusedWorktreePathLight() { captureReusedWorktreePath("light") }
+    func testReusedWorktreePathDark() { captureReusedWorktreePath("dark") }
     func testHistoryUnavailableLight() { captureHistoryUnavailable("light") }
     func testHistoryUnavailableDark() { captureHistoryUnavailable("dark") }
     func testHistoryLoadingLight() { captureHistoryLoading("light") }
@@ -282,6 +284,12 @@ final class ScreenshotTests: XCTestCase {
     private func captureSessionRestored(_ appearance: String) {
         capture("session-restored", appearance) { app in
             [.exists(app.staticTexts[Self.firstReply]), .enabled(composer(app)), .exists(app.buttons["Send"])]
+        }
+    }
+
+    private func captureReusedWorktreePath(_ appearance: String) {
+        capture("reused-worktree-path", appearance) { app in
+            [.exists(app.staticTexts["Review the current worktree"]), .absent(app.staticTexts["Update the old project"])]
         }
     }
 

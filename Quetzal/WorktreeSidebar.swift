@@ -62,7 +62,14 @@ struct WorktreeSidebar: View {
             get: { selectedItem },
             set: { item in
                 guard let item, let target = repositories.target(for: item) else { return }
-                if case .session(_, _, let id) = item { onSelectSession(id, target) } else { onSelect(target) }
+                if case .session(_, _, let id) = item {
+                    guard case .existing(let selection, _) = target,
+                          sessions.records(in: selection.worktree, repositoryIdentity: selection.repository.identity)
+                              .contains(where: { $0.id == id }) else { return }
+                    onSelectSession(id, target)
+                } else {
+                    onSelect(target)
+                }
             }
         )
     }
@@ -109,13 +116,13 @@ struct WorktreeSidebar: View {
         Label("New Worktree", systemImage: "plus")
             .tag(WorktreeListItem.newWorktree(id))
         ForEach(repository.entries) { worktree in
-            let records = sessions.records(in: worktree)
+            let records = sessions.records(in: worktree, repositoryIdentity: repository.identity)
             if records.isEmpty {
                 worktreeRow(worktree, in: repository, id: id)
             } else {
                 DisclosureGroup(isExpanded: isExpanded(worktree)) {
                     ForEach(records, id: \.id) { record in
-                        sessionRow(record, worktree: worktree, in: id)
+                        sessionRow(record, worktree: worktree, in: id, identity: repository.identity)
                     }
                 } label: {
                     worktreeRow(worktree, in: repository, id: id)
@@ -165,12 +172,15 @@ struct WorktreeSidebar: View {
         .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
         .help(worktree.directory.path)
         .contentShape(Rectangle())
-        .dropDestination(for: String.self) { items, _ in moveSession(items, before: nil, in: worktree) }
+        .dropDestination(for: String.self) { items, _ in
+            moveSession(items, before: nil, in: worktree, identity: repository.identity)
+        }
         .tag(WorktreeListItem.worktree(id, worktree.id))
         .selectionDisabled(worktree.isPrunable)
     }
 
-    private func sessionRow(_ record: SessionRecord, worktree: GitWorktree, in id: RepositoryID) -> some View {
+    private func sessionRow(_ record: SessionRecord, worktree: GitWorktree, in id: RepositoryID,
+                            identity: GitRepositoryIdentity) -> some View {
         HStack {
             Text(verbatim: record.name ?? record.provider.rawValue)
                 .lineLimit(1)
@@ -189,7 +199,9 @@ struct WorktreeSidebar: View {
         }
         .contentShape(Rectangle())
         .draggable(Self.sessionPayload + record.id.rawValue.uuidString)
-        .dropDestination(for: String.self) { items, _ in moveSession(items, before: record.id, in: worktree) }
+        .dropDestination(for: String.self) { items, _ in
+            moveSession(items, before: record.id, in: worktree, identity: identity)
+        }
         .contextMenu {
             Button("Close Session") { onCloseSession(record.id) }
                 .disabled(!sessions.canClose(record.id))
@@ -207,11 +219,14 @@ struct WorktreeSidebar: View {
     private static let sessionPayload = "session:"
 
     /// Moves a dropped session of the same worktree. Sessions of other worktrees and other text are ignored.
-    private func moveSession(_ items: [String], before target: SessionID?, in worktree: GitWorktree) {
+    private func moveSession(_ items: [String], before target: SessionID?, in worktree: GitWorktree,
+                             identity: GitRepositoryIdentity) {
         guard let item = items.first, item.hasPrefix(Self.sessionPayload),
               let uuid = UUID(uuidString: String(item.dropFirst(Self.sessionPayload.count))) else { return }
         let id = SessionID(uuid)
-        guard sessions.records(in: worktree).contains(where: { $0.id == id }) else { return }
+        let records = sessions.records(in: worktree, repositoryIdentity: identity)
+        guard records.contains(where: { $0.id == id }) else { return }
+        if let target, !records.contains(where: { $0.id == target }) { return }
         sessions.move(id, before: target)
     }
 

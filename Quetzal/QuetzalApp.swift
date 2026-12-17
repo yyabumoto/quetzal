@@ -12,20 +12,36 @@ struct QuetzalApp: App {
     var body: some Scene {
         WindowGroup {
 #if DEBUG
-            if let fixture {
-                UIFixtureRoot(fixture: fixture)
-            } else {
-                ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
+            Group {
+                if let fixture {
+                    UIFixtureRoot(fixture: fixture)
+                } else {
+                    mainContent
+                }
             }
+            .environment(\.commandKeyboard, delegate.commandKeyboard)
 #else
-            ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
+            mainContent.environment(\.commandKeyboard, delegate.commandKeyboard)
 #endif
         }
 #if DEBUG
         .windowResizability(fixture == nil ? .automatic : .contentSize)
 #endif
         .commands { TerminalCommands() }
-        Settings { SettingsView() }
+        Settings {
+            SettingsView().background(alignment: .topLeading) {
+                CommandWindowAnchor(keyboard: delegate.commandKeyboard, kind: .settingsWindow) { responder in
+                    let text = responder is NSTextInputClient
+                    return KeyFocus(context: KeyContext(scene: .settingsWindow, surface: text ? .settingsField : .other,
+                                                        target: text ? .preferenceField : .none))
+                }
+                .frame(width: 0, height: 0)
+            }
+        }
+    }
+
+    private var mainContent: some View {
+        ContentView().environment(repositories).environment(delegate.sessions).environment(delegate.terminals)
     }
 }
 
@@ -34,6 +50,8 @@ struct QuetzalApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions: SessionStore
     let terminals = TerminalStore { ShellConnection() }
+    let commands = CommandRegistry()
+    lazy var commandKeyboard = CommandKeyboard(registry: commands)
 
     override init() {
         let process = ProcessInfo.processInfo
@@ -41,6 +59,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ChatSession(restoring: $0, settings: .defaults(for: $0.provider), namer: .live)
         }
         super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        commandKeyboard.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        commandKeyboard.stop()
     }
 
     /// Asks first while a session runs a request or waits for approval, or a command runs in a terminal, then stops
