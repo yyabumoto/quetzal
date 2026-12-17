@@ -315,8 +315,8 @@ final class WorktreeSessionStart {
     /// Clears the previous error and removal, then calls executable, which may show a file panel.
     /// onWorktreesChanged gets the list read again after creating a worktree, when the request has started on it,
     /// and after removing what a failed or canceled startup created.
-    /// isInUseElsewhere tells whether another window is starting a session, or a started session's CLI is running, in a
-    /// worktree folder. Startup keeps what it created when it returns true for the new worktree's folder.
+    /// isInUseElsewhere tells whether another window is starting a session, or a started session's CLI or command is
+    /// running, in a worktree folder. Startup keeps what it created when it returns true for the new worktree's folder.
     /// onStarted gets the session and the repository startup began in once the first request is accepted, and returns
     /// the ID of the session row to select.
     @discardableResult
