@@ -86,11 +86,22 @@ final class WorktreeTerminal: TerminalViewDelegate {
     nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 
-/// Every terminal of the app, one per worktree, shared by all windows.
+/// A command from the chat that the panel shows in place of the worktree's shell.
+struct OpenCommand {
+    let run: CommandRun
+    /// Kept here because the run lets go of it when the command ends.
+    let terminal: WorktreeTerminal
+    /// The repository whose worktree it was opened in.
+    let repository: RepositoryID
+}
+
+/// Every terminal of the app, one per worktree, shared by all windows, and the commands shown in their place.
 @MainActor @Observable
 final class TerminalStore {
     private var terminals: [String: WorktreeTerminal] = [:]
-    /// Worktree folders whose terminal is shown, shared by all windows and not saved.
+    /// The command each worktree's panel shows. Its session owns the process.
+    private var commands: [String: OpenCommand] = [:]
+    /// Worktree folders whose panel is shown, shared by all windows and not saved. Each has a terminal or a command.
     private var shown: Set<String> = []
     /// The worktree folder whose panel each window shows.
     @ObservationIgnored private var displayed: [UUID: String] = [:]
@@ -106,6 +117,15 @@ final class TerminalStore {
         terminals[Self.folder(worktree)]
     }
 
+    func command(for worktree: GitWorktree) -> OpenCommand? {
+        commands[Self.folder(worktree)]
+    }
+
+    /// What the panel shows: the open command, or the worktree's shell.
+    func panelTerminal(for worktree: GitWorktree) -> WorktreeTerminal? {
+        command(for: worktree)?.terminal ?? terminal(for: worktree)
+    }
+
     func isShown(_ worktree: GitWorktree) -> Bool {
         shown.contains(Self.folder(worktree))
     }
@@ -117,16 +137,38 @@ final class TerminalStore {
         let terminal = terminals[folder]
             ?? WorktreeTerminal(worktree: worktree.directory, repository: repository, connection: makeConnection())
         terminals[folder] = terminal
+        dropCommand(folder)
         shown.insert(folder)
         // display comes only after the panel appears, so the host is set here.
         if terminal.host == nil { terminal.host = window }
         terminal.pendingFocus = UUID()
     }
 
-    /// Hides the terminal in every window. The shell keeps running.
+    /// Shows a running command in window with its output so far, in place of the shell, and asks for focus. Does nothing
+    /// after the command ended.
+    func showCommand(_ run: CommandRun, in worktree: GitWorktree, from repository: RepositoryID, window: UUID) {
+        guard let terminal = run.terminal else { return }
+        let folder = Self.folder(worktree)
+        if commands[folder]?.terminal !== terminal { dropCommand(folder) }
+        commands[folder] = OpenCommand(run: run, terminal: terminal, repository: repository)
+        shown.insert(folder)
+        terminals[folder]?.pendingFocus = nil
+        terminal.host = window
+        terminal.pendingFocus = UUID()
+    }
+
+    /// Returns from a command to the worktree's shell in window, starting one when the worktree has none, and asks for
+    /// focus.
+    func showShell(_ worktree: GitWorktree, from repository: RepositoryID, window: UUID) {
+        show(worktree, from: repository, window: window)
+        terminal(for: worktree)?.host = window
+    }
+
+    /// Hides the panel in every window. The shell and the command keep running, and the panel shows the shell next time.
     func hide(_ worktree: GitWorktree) {
         let folder = Self.folder(worktree)
         shown.remove(folder)
+        dropCommand(folder)
         terminals[folder]?.pendingFocus = nil
     }
 
@@ -141,6 +183,7 @@ final class TerminalStore {
     }
 
     /// Ends the shell, removes the terminal, and returns once the shell is reaped or TerminalConnection.close gave up.
+    /// A command that another window opened meanwhile stays in the panel.
     func close(_ worktree: GitWorktree) async {
         await close(Self.folder(worktree))?.value
     }
@@ -156,16 +199,18 @@ final class TerminalStore {
     func display(_ worktree: GitWorktree?, in window: UUID) {
         let folder = worktree.map(Self.folder)
         displayed[window] = folder
-        for (other, terminal) in terminals where other != folder && terminal.host == window {
+        for (other, terminal) in Array(terminals) + commands.mapValues(\.terminal) where terminal.host == window && other != folder {
             terminal.pendingFocus = nil
             terminal.host = displayed.first { $0.value == other }?.key
         }
-        if let folder, let terminal = terminals[folder], terminal.host == nil { terminal.host = window }
+        guard let folder else { return }
+        for terminal in [terminals[folder], commands[folder]?.terminal] where terminal?.host == nil { terminal?.host = window }
     }
 
-    /// Shows the worktree's terminal in window even when another window does, and asks for focus.
+    /// Shows what the worktree's panel shows in window even when another window does, and asks for focus.
     func showHere(_ worktree: GitWorktree, window: UUID) {
-        guard let terminal = terminal(for: worktree) else { return }
+        terminal(for: worktree)?.host = window
+        guard let terminal = panelTerminal(for: worktree) else { return }
         terminal.host = window
         terminal.pendingFocus = UUID()
     }
@@ -185,8 +230,12 @@ final class TerminalStore {
     }
 
     /// Ends every terminal opened from repository without waiting, including terminals hidden because their worktree
-    /// left the list.
+    /// left the list. Commands opened from it leave the panel, and their sessions stop them.
     func closeTerminals(in repository: RepositoryID) {
+        for (folder, command) in commands where command.repository == repository {
+            dropCommand(folder)
+            hideIfEmpty(folder)
+        }
         for (folder, terminal) in terminals where terminal.repository == repository { close(folder) }
     }
 
@@ -198,14 +247,18 @@ final class TerminalStore {
     /// Ends every shell and returns once each is reaped or given up on, including those still ending after an earlier
     /// close.
     func closeAll() async {
+        for folder in Array(commands.keys) {
+            dropCommand(folder)
+            hideIfEmpty(folder)
+        }
         for folder in Array(terminals.keys) { close(folder) }
         for task in Array(closing.values) { await task.value }
     }
 
     @discardableResult
     private func close(_ folder: String) -> Task<Void, Never>? {
-        shown.remove(folder)
         guard let terminal = terminals.removeValue(forKey: folder) else { return nil }
+        hideIfEmpty(folder)
         let id = UUID()
         let task = Task {
             await terminal.close()
@@ -213,6 +266,17 @@ final class TerminalStore {
         }
         closing[id] = task
         return task
+    }
+
+    /// Takes the command out of the panel. Follow with hideIfEmpty unless a shell takes its place.
+    private func dropCommand(_ folder: String) {
+        guard let command = commands.removeValue(forKey: folder) else { return }
+        command.terminal.host = nil
+        command.terminal.pendingFocus = nil
+    }
+
+    private func hideIfEmpty(_ folder: String) {
+        if terminals[folder] == nil, commands[folder] == nil { shown.remove(folder) }
     }
 
     private static func folder(_ worktree: GitWorktree) -> String {
