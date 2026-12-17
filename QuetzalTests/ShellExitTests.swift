@@ -17,7 +17,18 @@ final class ShellExitTests: XCTestCase {
         XCTAssertEqual(ShellExit.signal(9).message, "The shell was stopped by signal 9.")
     }
 
+    func testResultText() {
+        XCTAssertEqual(ShellExit.status(0).resultText, "Exit code 0")
+        XCTAssertEqual(ShellExit.signal(9).resultText, "Ended by signal 9")
+    }
+
+    func testInterrupt() {
+        for exit in [ShellExit.signal(2), .status(130)] { XCTAssertTrue(exit.isInterrupt, "\(exit)") }
+        for exit in [ShellExit.status(0), .status(2), .status(129), .signal(15)] { XCTAssertFalse(exit.isInterrupt, "\(exit)") }
+    }
+
     func testStartErrorMessages() {
+        XCTAssertEqual(TerminalStartError.worktreeMissing(path: "/tmp/gone").reason, "The folder /tmp/gone no longer exists.")
         XCTAssertEqual(TerminalStartError.noShell.message,
                        "Couldn't start the shell: Quetzal couldn't find an executable login shell, SHELL, or /bin/zsh.")
         XCTAssertEqual(TerminalStartError.worktreeMissing(path: "/tmp/gone").message,
