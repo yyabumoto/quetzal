@@ -37,10 +37,10 @@ final class SessionStore {
     }
 
     /// The sessions listed under worktree. An unavailable worktree lists none.
-    func records(in worktree: GitWorktree) -> [SessionRecord] {
+    func records(in worktree: GitWorktree, repositoryIdentity: GitRepositoryIdentity) -> [SessionRecord] {
         guard !worktree.isPrunable else { return [] }
         let folder = worktree.resolvedDirectory.path
-        return records.filter { $0.worktree == folder }
+        return records.filter { $0.worktree == folder && $0.repositoryIdentity == repositoryIdentity }
     }
 
     func record(_ id: SessionID) -> SessionRecord? {
@@ -70,10 +70,12 @@ final class SessionStore {
     /// Adds a session whose first request was accepted at the bottom of its worktree, saves the index, and returns
     /// its ID. nil when the session has no CLI session ID or worktree.
     @discardableResult
-    func adopt(_ session: ChatSession, in repository: RepositoryID) -> SessionID? {
+    func adopt(_ session: ChatSession, in repository: RepositoryID,
+               repositoryIdentity: GitRepositoryIdentity) -> SessionID? {
         guard let cliSessionID = session.cliSessionID, let worktree = session.worktree else { return nil }
         let record = SessionRecord(id: SessionID(), provider: session.provider, cliSessionID: cliSessionID,
-                                   worktree: Self.folder(worktree), name: session.title)
+                                   worktree: Self.folder(worktree), repositoryIdentity: repositoryIdentity,
+                                   name: session.title)
         records.append(record)
         sessions[record.id] = session
         launchRepository[record.id] = repository
@@ -82,18 +84,33 @@ final class SessionStore {
         return record.id
     }
 
+    /// A startup keeps its original repository, while the window selection follows the current catalog.
+    func adoptStarted(_ session: ChatSession, at started: WorkTarget,
+                      in repositories: RepositoryList) -> (target: WorkTarget?, session: SessionID?) {
+        let id = adopt(session, in: started.repositoryID, repositoryIdentity: started.repository.identity)
+        guard let current = repositories.target(for: started.item) else { return (nil, nil) }
+        guard let id, case .existing(let selection, _) = current,
+              records(in: selection.worktree, repositoryIdentity: selection.repository.identity)
+                  .contains(where: { $0.id == id }) else { return (current, nil) }
+        return (current, id)
+    }
+
     /// Moves id to just before target, or to the bottom of its worktree when target is nil.
     /// Does nothing when target is in another worktree.
     func move(_ id: SessionID, before target: SessionID?) {
-        guard id != target, let moved = record(id) else { return }
-        if let target, record(target)?.worktree != moved.worktree { return }
+        guard id != target, let moved = record(id), let identity = moved.repositoryIdentity else { return }
+        if let target {
+            guard let destination = record(target), destination.worktree == moved.worktree,
+                  destination.repositoryIdentity == identity else { return }
+        }
         records.removeAll { $0.id == id }
         let destination: Int
         if let target {
             guard let index = records.firstIndex(where: { $0.id == target }) else { return }
             destination = index
         } else {
-            destination = (records.lastIndex { $0.worktree == moved.worktree }).map { $0 + 1 } ?? records.endIndex
+            destination = (records.lastIndex { $0.worktree == moved.worktree && $0.repositoryIdentity == identity })
+                .map { $0 + 1 } ?? records.endIndex
         }
         records.insert(moved, at: destination)
         save()

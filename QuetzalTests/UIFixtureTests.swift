@@ -293,10 +293,13 @@ final class UIFixtureTests: XCTestCase {
         let copy = GitWorktree(directory: UIFixture.copyWorktree, isPrunable: false)
         let main = GitWorktree(directory: UIFixture.folder, isPrunable: false)
         let dotfiles = GitWorktree(directory: UIFixture.dotfiles, isPrunable: false)
-        XCTAssertEqual(models.sessions.records(in: copy).map(\.name),
+        let quetzalIdentity = UIFixture.repository.identity
+        let dotfilesIdentity = UIFixture.repository(at: UIFixture.dotfiles).identity
+        XCTAssertEqual(models.sessions.records(in: copy, repositoryIdentity: quetzalIdentity).map(\.name),
                        [UIFixture.runningName, UIFixture.approvalName, UIFixture.disconnectedName])
-        XCTAssertEqual(models.sessions.records(in: main).map(\.name), [UIFixture.closedName])
-        XCTAssertEqual(models.sessions.records(in: dotfiles).map(\.name), [UIFixture.dotfilesName])
+        XCTAssertEqual(models.sessions.records(in: main, repositoryIdentity: quetzalIdentity).map(\.name), [UIFixture.closedName])
+        XCTAssertEqual(models.sessions.records(in: dotfiles, repositoryIdentity: dotfilesIdentity).map(\.name),
+                       [UIFixture.dotfilesName])
         XCTAssertFalse(models.sessions.isExpanded(dotfiles))
         XCTAssertTrue(models.sessions.isExpanded(copy))
         let ids = models.sessions.records.map(\.id)
@@ -308,6 +311,19 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertTrue(running.session.canInterrupt)
         XCTAssertEqual(listed(UIFixture.dotfilesName, in: models)?.session.phase, .closed)
         XCTAssertEqual(models.sessions.busyCount, 2)
+        await closeAll(models)
+    }
+
+    func testReusedWorktreeFixtureSeedsBothRepositoryScopes() async {
+        let models = await prepared(.reusedWorktreePath)
+        let worktree = GitWorktree(directory: UIFixture.sidebarWorktree, isPrunable: false)
+        let current = UIFixture.repository.identity
+        let foreign = UIFixture.repository(at: UIFixture.dotfiles).identity
+
+        XCTAssertEqual(models.sessions.records(in: worktree, repositoryIdentity: current).map(\.name),
+                       [UIFixture.currentSessionName])
+        XCTAssertEqual(models.sessions.records(in: worktree, repositoryIdentity: foreign).map(\.name),
+                       [UIFixture.foreignSessionName])
         await closeAll(models)
     }
 
