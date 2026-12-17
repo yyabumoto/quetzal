@@ -165,10 +165,10 @@ struct ContentView: View {
     }
 
     /// The store takes the session whose first request was accepted, and the setup screen gets a new one.
-    private func started(_ started: ChatSession, in repository: RepositoryID) -> SessionID? {
-        let id = sessions.adopt(started, in: repository)
+    private func started(_ started: ChatSession, at target: WorkTarget) -> (target: WorkTarget?, session: SessionID?) {
+        let selection = sessions.adoptStarted(started, at: target, in: repositories)
         session = makeSession()
-        return id
+        return selection
     }
 
     /// Shows a running command of the selected session in the terminal panel.
@@ -331,7 +331,7 @@ struct StartView: View {
     let session: ChatSession
     let isInUseElsewhere: (URL) -> Bool
     let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
-    let onStarted: (ChatSession, RepositoryID) -> SessionID?
+    let onStarted: (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)
     @State private var provider = Provider.codex
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()

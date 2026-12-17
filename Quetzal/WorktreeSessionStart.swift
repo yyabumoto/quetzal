@@ -287,7 +287,7 @@ final class WorktreeSessionStart {
         case .failed: return false
         case .loaded(let list):
             guard let worktree = list.entries.first(where: { $0.id == selection.worktree.id }) else { return false }
-            return sessions.records(in: worktree).contains { $0.id == id }
+            return sessions.records(in: worktree, repositoryIdentity: list.identity).contains { $0.id == id }
         }
     }
 
@@ -300,7 +300,8 @@ final class WorktreeSessionStart {
             restoration = .ended
             guard !isStarting else { return }
             if let session = saved.session, case .existing(let selection, _) = next,
-               sessions.records(in: selection.worktree).contains(where: { $0.id == session }) {
+               sessions.records(in: selection.worktree, repositoryIdentity: selection.repository.identity)
+                   .contains(where: { $0.id == session }) {
                 select(next, session: session)
             } else {
                 selectedSession = nil
@@ -317,13 +318,12 @@ final class WorktreeSessionStart {
     /// and after removing what a failed or canceled startup created.
     /// isInUseElsewhere tells whether another window is starting a session, or a started session's CLI or command is
     /// running, in a worktree folder. Startup keeps what it created when it returns true for the new worktree's folder.
-    /// onStarted gets the session and the repository startup began in once the first request is accepted, and returns
-    /// the ID of the session row to select.
+    /// onStarted gets the session and its launch target once the first request is accepted, and returns the selection.
     @discardableResult
     func start(_ launch: SessionLaunch, session: ChatSession, executable: () -> ExecutableChoice,
                isInUseElsewhere: @escaping (URL) -> Bool,
                onWorktreesChanged: @escaping (RepositoryID, RepositoryWorktrees) -> Void,
-               onStarted: @escaping (ChatSession, RepositoryID) -> SessionID?) -> Task<Void, Never>? {
+               onStarted: @escaping (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)) -> Task<Void, Never>? {
         guard canSend, let target else { return nil }
         error = nil
         removal = nil
@@ -377,7 +377,7 @@ final class WorktreeSessionStart {
     private struct Callbacks {
         let isInUseElsewhere: (URL) -> Bool
         let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
-        let onStarted: (ChatSession, RepositoryID) -> SessionID?
+        let onStarted: (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)
     }
 
     private func run(_ id: UUID, target: WorkTarget, message: String, launch: SessionLaunch, executable: URL,
@@ -452,11 +452,16 @@ final class WorktreeSessionStart {
             if isCurrent(id), accepted {
                 finish()
                 draft = ""
+                let started: WorkTarget
                 if let created {
                     callbacks.onWorktreesChanged(target.repositoryID, created.selection.repository)
-                    self.target = .existing(created.selection, target.repositoryID)
+                    started = .existing(created.selection, target.repositoryID)
+                } else {
+                    started = target
                 }
-                selectedSession = callbacks.onStarted(session, target.repositoryID)
+                let selection = callbacks.onStarted(session, started)
+                self.target = selection.target
+                selectedSession = selection.session
                 record(self.target)
                 return
             }
