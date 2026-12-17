@@ -12,7 +12,7 @@ struct CommandBlockView: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: block.script).font(.body.monospaced()).textSelection(.enabled)
+                Text(verbatim: block.script).commandFont().textSelection(.enabled)
                 controls
                 if let run { result(of: run) }
             }
@@ -66,7 +66,7 @@ private struct CommandOutputView: View {
 
     var body: some View {
         ScrollView {
-            Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+            Text(verbatim: text).commandFont().textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
@@ -77,11 +77,20 @@ private struct CommandOutputView: View {
             if isAtEnd { follows = true } else if position.isPositionedByUser { follows = false }
         }
         .onChange(of: text) { if follows { position.scrollTo(edge: .bottom) } }
-        .frame(height: min(contentHeight, maxHeight))
+        // At the end of longer output, one point less hides the bottom edge of the line above the first visible one.
+        .frame(height: contentHeight <= maxHeight ? contentHeight : maxHeight - 1)
         .background {
-            // Measures 12 lines in the current text size.
-            Text(verbatim: String(repeating: "\n", count: 11)).font(.body.monospaced()).fixedSize().hidden()
+            // Measures 12 lines in the current text size. Empty lines would be lower than lines with text.
+            Text(verbatim: Array(repeating: "0", count: 12).joined(separator: "\n")).commandFont().fixedSize().hidden()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { maxHeight = $0 }
         }
+    }
+}
+
+private extension View {
+    /// With the default line height, selectable text in this font is drawn lower than it is measured, which cuts off the
+    /// bottom of its last line.
+    func commandFont() -> some View {
+        font(.body.monospaced()).lineHeight(.normal)
     }
 }
