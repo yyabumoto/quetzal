@@ -77,6 +77,22 @@ final class ScreenshotTests: XCTestCase {
     func testTerminalElsewhereDark() { captureTerminalElsewhere("dark") }
     func testCloseTerminalLight() { captureCloseTerminal("light") }
     func testCloseTerminalDark() { captureCloseTerminal("dark") }
+    func testCommandNotRunLight() { captureCommandNotRun("light") }
+    func testCommandNotRunDark() { captureCommandNotRun("dark") }
+    func testCommandRunningLight() { captureCommandRunning("light") }
+    func testCommandRunningDark() { captureCommandRunning("dark") }
+    func testCommandLongOutputLight() { captureCommandLongOutput("light") }
+    func testCommandLongOutputDark() { captureCommandLongOutput("dark") }
+    func testCommandInTerminalLight() { captureCommandInTerminal("light") }
+    func testCommandInTerminalDark() { captureCommandInTerminal("dark") }
+    func testCommandFinishedLight() { captureCommandFinished("light") }
+    func testCommandFinishedDark() { captureCommandFinished("dark") }
+    func testCommandWaitingLight() { captureCommandWaiting("light") }
+    func testCommandWaitingDark() { captureCommandWaiting("dark") }
+    func testCommandStoppedLight() { captureCommandStopped("light") }
+    func testCommandStoppedDark() { captureCommandStopped("dark") }
+    func testCommandCouldntStartLight() { captureCommandCouldntStart("light") }
+    func testCommandCouldntStartDark() { captureCommandCouldntStart("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -315,6 +331,66 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts[
                 "A command is running in this terminal. Closing it ends the shell and the command."])]
         }
+    }
+
+    private func captureCommandNotRun(_ appearance: String) {
+        capture("command-not-run", appearance) { app in
+            [.enabled(app.buttons["Run"]), .disabled(app.buttons["Open in Terminal"]), .absent(app.buttons["Stop"])]
+        }
+    }
+
+    private func captureCommandRunning(_ appearance: String) {
+        capture("command-running", appearance) { app in
+            [.enabled(app.buttons["Stop"]), .enabled(app.buttons["Open in Terminal"]), .exists(app.staticTexts["Running…"]),
+             .exists(output("Building for debugging...", in: app)), .absent(app.buttons["Run"])]
+        }
+    }
+
+    private func captureCommandLongOutput(_ appearance: String) {
+        capture("command-long-output", appearance) { app in
+            [.enabled(app.buttons["Stop"]), .exists(output("[42/118] Compiling Quetzal LoginView.swift", in: app))]
+        }
+    }
+
+    private func captureCommandInTerminal(_ appearance: String) {
+        capture("command-in-terminal", appearance) { app in
+            [Condition { Self.terminalText(app).contains("package name: (site) docs") },
+             .enabled(app.buttons["Show Shell"]), .absent(app.buttons["Close Terminal"])]
+        }
+    }
+
+    private func captureCommandFinished(_ appearance: String) {
+        capture("command-finished", appearance) { app in
+            [.exists(app.staticTexts["Exit code 1"]),
+             .exists(app.staticTexts["Sent the result of “swift package resolve…” (exit code 1)."]),
+             .enabled(app.buttons["Interrupt"]), .enabled(composer(app)), .enabled(app.buttons["Run"])]
+        }
+    }
+
+    private func captureCommandWaiting(_ appearance: String) {
+        capture("command-waiting", appearance) { app in
+            [.exists(app.staticTexts["Exit code 1. The result will be sent after the current request."]),
+             .exists(app.staticTexts["I'll look at LogoutTests.swift first."]), .enabled(app.buttons["Interrupt"])]
+        }
+    }
+
+    private func captureCommandStopped(_ appearance: String) {
+        capture("command-stopped", appearance) { app in
+            [.exists(app.staticTexts["Stopped. The result wasn't sent."]), .enabled(app.buttons["Run"])]
+        }
+    }
+
+    private func captureCommandCouldntStart(_ appearance: String) {
+        capture("command-couldnt-start", appearance) { app in
+            [.exists(app.staticTexts[
+                "Couldn't run the command: The folder /Users/example/Developer/quetzal no longer exists."]),
+             .enabled(app.buttons["Run"])]
+        }
+    }
+
+    /// The static text containing text, for a command's output.
+    private func output(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
     }
 
     private static func terminalText(_ app: XCUIApplication) -> String {

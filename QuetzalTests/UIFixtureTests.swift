@@ -378,6 +378,52 @@ final class UIFixtureTests: XCTestCase {
         }
     }
 
+    func testCommandScenarios() async throws {
+        let worktree = GitWorktree(directory: UIFixture.folder, isPrunable: false)
+        let expected: [(scenario: UIFixture.Scenario, state: CommandRun.State?, phase: ChatSession.Phase, status: String?)] = [
+            (.commandNotRun, nil, .ready, nil),
+            (.commandRunning, .running, .ready, nil),
+            (.commandLongOutput, .running, .ready, nil),
+            (.commandInTerminal, .running, .ready, nil),
+            (.commandFinished, .finished(.status(1)), .running, "Exit code 1"),
+            (.commandWaiting, .finished(.status(1)), .running, "Exit code 1. The result will be sent after the current request."),
+            (.commandStopped, .stopped, .ready, "Stopped. The result wasn't sent."),
+            (.commandCouldntStart, .failed(reason: "The folder /Users/example/Developer/quetzal no longer exists."), .ready, nil)
+        ]
+        for (scenario, state, phase, status) in expected {
+            let models = await prepared(scenario)
+            let session = models.session, name = scenario.rawValue
+            let id = try XCTUnwrap(models.worktreeStart.selectedSession, name)
+            XCTAssertTrue(models.sessions.session(id) === session, name)
+            XCTAssertEqual(session.phase, phase, name)
+            let run = session.commands.values.first
+            XCTAssertEqual(run?.state, state, name)
+            XCTAssertEqual(run?.statusText, status, name)
+            XCTAssertEqual(models.sessions.rowState(id), state == .running || phase == .running ? .running : .none, name)
+            XCTAssertEqual(models.terminals.isShown(worktree), scenario == .commandInTerminal, name)
+            switch scenario {
+            case .commandRunning, .commandStopped:
+                XCTAssertEqual(run?.output.text, "Building for debugging...\n[42/118] Compiling Quetzal LoginView.swift", name)
+            case .commandLongOutput:
+                XCTAssertEqual(run?.output.text.split(separator: "\n").count, 42)
+                XCTAssertEqual(run?.output.text.hasSuffix("[42/118] Compiling Quetzal LoginView.swift"), true)
+            case .commandInTerminal:
+                let terminal = try XCTUnwrap(models.terminals.panelTerminal(for: worktree))
+                XCTAssertTrue(terminal.view.visibleText.hasSuffix("package name: (site) docs"))
+                XCTAssertNil(models.terminals.terminal(for: worktree))
+            case .commandFinished:
+                XCTAssertEqual(session.messages.last?.text, "Sent the result of “swift package resolve…” (exit code 1).")
+                XCTAssertTrue(session.canInterrupt)
+                XCTAssertTrue(session.canEditDraft)
+            case .commandWaiting:
+                XCTAssertEqual(session.messages.last?.text, UIFixture.logoutReply)
+                XCTAssertFalse(session.canEditDraft)
+            default: break
+            }
+            await closeAll(models)
+        }
+    }
+
     func testCloseSessionAsksAboutTheRunningSession() async throws {
         let (models, closing) = await preparedWithClosing(.closeSession)
         let running = try XCTUnwrap(listed(UIFixture.runningName, in: models))
