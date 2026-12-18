@@ -7,6 +7,7 @@ struct SettingsView: View {
                 ProviderSettings(provider: provider)
             }
             NamingSettingsSection()
+            WorktreeSettingsSection()
         }
         .formStyle(.grouped)
         .frame(width: 440)

@@ -111,6 +111,51 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.session.phase, .setup)
     }
 
+    func testSettingsFolderChosenLeavesModelsUntouched() async {
+        let models = await prepared(.settingsFolderChosen)
+        XCTAssertTrue(fixture(.settingsFolderChosen).showsSettings)
+        XCTAssertTrue(models.repositories.entries.isEmpty, "The sidebar must stay empty.")
+        XCTAssertNil(models.worktreeStart.target)
+        XCTAssertEqual(UIFixture.defaults.string(forKey: NewWorktreeLocation.key), "/Volumes/Work/worktrees")
+    }
+
+    func testNewWorktreeFolderChosen() async {
+        let models = await prepared(.newWorktreeFolderChosen)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertNil(models.worktreeStart.error)
+        XCTAssertEqual(UIFixture.defaults.string(forKey: NewWorktreeLocation.key), "/Volumes/Work/worktrees")
+    }
+
+    func testNewWorktreeFolderMissing() async {
+        let models = await prepared(.newWorktreeFolderMissing)
+        XCTAssertFalse(models.worktreeStart.isStarting)
+        XCTAssertEqual(models.worktreeStart.error, "Couldn't create the worktree: the folder /Volumes/Work/worktrees no longer "
+                       + "exists. Choose another folder in Settings, then send again.")
+        XCTAssertNil(models.worktreeStart.removal)
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testFolderForNewWorktreesIsSavedInTheFixtureStore() async {
+        let standard = UserDefaults.standard.string(forKey: NewWorktreeLocation.key)
+        let choosing: [UIFixture.Scenario] = [.settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing]
+        for scenario in UIFixture.Scenario.allCases {
+            // Leaves a chosen folder behind, which the scenario must replace or clear.
+            _ = fixture(.settingsFolderChosen).makeRepositories()
+            let models = await prepared(scenario)
+            XCTAssertEqual(UIFixture.defaults.string(forKey: NewWorktreeLocation.key),
+                           choosing.contains(scenario) ? UIFixture.chosenFolder.path : nil, "\(scenario)")
+            XCTAssertEqual(UserDefaults.standard.string(forKey: NewWorktreeLocation.key), standard, "\(scenario)")
+            models.worktreeStart.cancel()
+            await models.session.close()
+            await closeAll(models)
+        }
+    }
+
     func testNewWorktreeUnavailable() async {
         let models = await prepared(.newWorktreeUnavailable)
         XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })

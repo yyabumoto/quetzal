@@ -32,7 +32,7 @@ Quetzal derives a session name, a worktree name, and a branch name from the firs
 
 ## Avoiding existing names
 
-- Before a worktree and branch are created, the names are checked against existing branches (local branches and remote-tracking branches without the remote name), existing worktree folder names, and names of entries already in `.worktrees/`. The check runs again after fetching, so a branch the fetch added is avoided too. Comparisons ignore case. A branch also collides with a branch that would be its parent or child, such as `feat` and `feat/x`.
+- Before a worktree and branch are created, the names are checked against existing branches (local branches and remote-tracking branches without the remote name), existing worktree folder names, and names of entries already in the [folder that will hold the new worktree](worktrees.md#where-new-worktrees-go). In a folder chosen in **Settings**, these include other repositories' worktrees. The check runs again after fetching, so a branch the fetch added is avoided too. Comparisons ignore case. A branch also collides with a branch that would be its parent or child, such as `feat` and `feat/x`.
 - If a branch named after the type exists, such as `feat`, the type is replaced with its Conventional Branch alias (`feat` → `feature`, `fix` → `bugfix`). If there is no alias or the alias is also taken, the names cannot be used.
 - If the description collides, Quetzal appends `-2`, `-3`, and so on up to `-99`, shortening the description to stay within 48 characters, and uses the first number that is free for both the branch and the worktree. If all are taken, the names cannot be used and creation fails.
 

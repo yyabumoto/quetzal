@@ -388,6 +388,17 @@ struct StartView: View {
                 }
             case .newWorktree(let repository, _):
                 LabeledContent("Worktree") { Text("New Worktree") }
+                if case .available(_, let path) = repository.newWorktree {
+                    // LabeledContent would move a path that doesn't fit below its label.
+                    HStack {
+                        Text("Location")
+                        Spacer()
+                        Text(verbatim: (state.startingLocation ?? location).folder(for: path).abbreviatedPath)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
                 Text(repository.newWorktree.unavailableReason ?? newWorktreeDescription(repository.newWorktree))
                     .foregroundStyle(.secondary)
             }
@@ -395,7 +406,7 @@ struct StartView: View {
     }
 
     private func newWorktreeDescription(_ support: NewWorktreeSupport) -> String {
-        guard case .available(let branch?) = support else {
+        guard case .available(let branch?, _) = support else {
             return "Sending the first message creates a branch and worktree from origin's default branch, named from the message."
         }
         return "Sending the first message creates a branch and worktree from origin/\(branch), named from the message."
@@ -405,10 +416,12 @@ struct StartView: View {
     @AppStorage(Provider.codex.key("effort")) private var codexEffort = ""
     @AppStorage(Provider.claudeCode.key("model")) private var claudeModel = ""
     @AppStorage(Provider.claudeCode.key("effort")) private var claudeEffort = ""
+    @AppStorage(NewWorktreeLocation.key) private var worktreeFolder = ""
 
     private var settingsDraft: SessionSettingsDraft { provider == .codex ? codexDraft : claudeDraft }
     private var defaultModel: String { provider == .codex ? codexModel : claudeModel }
     private var defaultEffort: String { provider == .codex ? codexEffort : claudeEffort }
+    private var location: NewWorktreeLocation { NewWorktreeLocation(saved: worktreeFolder) }
 
     private var statusSettings: Binding<ModelSettings> {
         let selectedDraft = provider == .codex ? $codexDraft : $claudeDraft
@@ -427,7 +440,7 @@ struct StartView: View {
     private func send() {
         let provider = self.provider
         let settings = settingsDraft.settings(defaultModel: defaultModel, defaultEffort: defaultEffort)
-        state.start(SessionLaunch(provider: provider, settings: settings), session: session,
+        state.start(SessionLaunch(provider: provider, settings: settings, location: location), session: session,
                     executable: { ExecutableChooser.choose(provider) }, isInUseElsewhere: isInUseElsewhere,
                     onWorktreesChanged: onWorktreesChanged, onStarted: onStarted)
     }

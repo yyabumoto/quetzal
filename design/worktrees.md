@@ -17,6 +17,7 @@
 - Select a worktree from the list. Entries Git marks as `prunable` appear as **Unavailable** and cannot be selected. The setup screen shows the full path of the selected worktree.
 - A worktree with [sessions](chat-sessions.md#sessions-in-the-sidebar) lists them below its row and can be expanded and collapsed; it starts expanded. Each available worktree row has an icon-only **New Session** (`+`) button at its trailing edge.
 - Opening a repository selects **New Worktree**. The setup screen shows "New Worktree" and that sending the first message creates a branch and worktree from `origin/<default-branch>`, named from the message. When `refs/remotes/origin/HEAD` isn't set, it says "origin's default branch" instead, and startup fails with a reason.
+- Below "New Worktree", the **Location** row shows the [folder that will hold the new worktree](#where-new-worktrees-go) on one line, with the home folder as `~` and shortened in the middle when it doesn't fit. It follows changes in **Settings** at once, except while a session is starting, when it shows the folder that startup uses. When **New Worktree** can't start a session, the row isn't shown.
 - **New Worktree** can't start a session in a bare repository, when Git can't locate the main worktree, or when the repository has no `origin` remote. The setup screen says why below "New Worktree", and **Send** is disabled with the same reason as its help text.
 - Before a repository is open, the setup screen says "Open a repository in the sidebar to start a session." If validating a worktree clears the selection, it says "Select a worktree in the sidebar." **Send** is disabled in both cases.
 - Opening another folder keeps the current selection until the new repository loads and its **New Worktree** is selected. Earlier list or validation results cannot overwrite a newer selection if they arrive late.
@@ -28,12 +29,29 @@
 - Before launch, Quetzal verifies that the selected folder is still the root of an available worktree in the same repository. It checks the resolved path and the identity of the shared Git directory against the values recorded when the list was loaded. If validation fails, Quetzal shows an error and clears the selection so the user can choose again.
 - The CLI starts with the validated worktree root as its working directory. The sidebar is disabled while a session is starting, so the selection can't change during validation.
 
+## Where new worktrees go
+
+- By default, each repository gets its own folder, `~/.quetzal/worktrees/<host>/<owner>/<repository>`, for example `~/.quetzal/worktrees/github.com/yyabumoto/quetzal`. Git creates missing folders.
+- `<host>/<owner>/<repository>` comes from the URL of `origin`, with `url.<base>.insteadOf` from the Git configuration applied:
+
+  | `origin` | Path |
+  | --- | --- |
+  | `https://github.com/yyabumoto/quetzal.git` or `git@github.com:yyabumoto/quetzal.git` | `github.com/yyabumoto/quetzal` |
+  | `https://gitlab.com/group/subgroup/repo.git` | `gitlab.com/group/subgroup/repo` |
+  | `git@github-work:yyabumoto/quetzal.git` (an SSH host alias) | `github-work/yyabumoto/quetzal` |
+  | A local path, or a URL that gives no usable host and path | `local/<main worktree's folder name>` |
+
+- The user name, the port, and a trailing `.git` are left out. The host is lowercased, and the rest is used as written. Quetzal doesn't read the SSH configuration to resolve an alias. A URL gives no usable host and path when it is a `file://` URL or uses a remote helper (`<transport>::<address>`), when its host is missing, an IPv6 address, or has characters other than letters, digits, `.`, `_`, and `-`, or when part of its path is empty, `.`, `..`, or contains a control character.
+- Clones of the same repository share the folder. When the URL of `origin` changes, worktrees created from then on use the new path.
+- **Settings** has a **Worktrees** section with **Folder for New Worktrees** and its path. **Choose…** opens a folder panel that can create folders. Worktrees of every repository are then created directly in the chosen folder, as `<chosen folder>/<description>`. **Use Default** returns to the default location and is disabled while it is in use. The setting applies to the next worktree. A startup uses the folder that was set when the message was sent.
+- If the chosen folder is missing or isn't a folder, startup fails with "Couldn't create the worktree: the folder \<path\> no longer exists. Choose another folder in Settings, then send again." Quetzal checks it before generating names and again right before creating the branch, so it creates no branch or worktree and doesn't create the folder again. Only a folder that disappears after the second check is created again, by Git.
+- Existing worktrees stay where they are and stay listed, wherever they are. Creating a worktree doesn't change the repository's `.gitignore`.
+
 ## Create a worktree
 
-- Sending the first message on **New Worktree** creates the worktree in `<main worktree>/.worktrees/<description>` on a new branch `<type>/<description>`, using the [names generated from the message](work-naming.md). Quetzal waits for the names before creating anything.
+- Sending the first message on **New Worktree** creates the worktree as `<description>` in the [folder for new worktrees](#where-new-worktrees-go) on a new branch `<type>/<description>`, using the [names generated from the message](work-naming.md). Quetzal waits for the names before creating anything.
 - Quetzal reads the default branch from `refs/remotes/origin/HEAD` again when starting. If it isn't set, startup fails and suggests running `git remote set-head origin --auto`.
 - Quetzal runs `git fetch origin <default-branch>` (without prompting for credentials, and for at most 30 seconds) and creates the branch from `origin/<default-branch>`. If the fetch fails or times out, Quetzal continues from the last fetched `origin/<default-branch>` and adds a notice at the top of the conversation with the reason. If `origin/<default-branch>` doesn't exist either, startup fails.
-- Unless `git check-ignore` already reports `.worktrees/` as ignored (by `.gitignore`, `.git/info/exclude`, or `core.excludesFile`), Quetzal appends `/.worktrees/` to the main worktree's `.gitignore`, creating the file if needed. The change isn't committed.
 - Quetzal creates the branch with `git branch --no-track` at the commit `origin/<default-branch>` points to, so it has no upstream until it is first pushed, and then adds the worktree with `git worktree add`.
 - When the CLI has accepted the first request, the sidebar lists the new worktree with the new session below it and selects the session.
 - **Cancel** stops a running fetch. Other Git commands run to the end before startup stops. Quetzal doesn't copy untracked files, such as `.env`, into the new worktree or run setup steps there.
@@ -45,11 +63,11 @@
 - Quetzal keeps both the worktree and the branch when another Quetzal window is starting a session in the worktree or a session's CLI or [command](chat-sessions.md#run-commands-from-a-response) (in any window) is running there, when the worktree has uncommitted changes or untracked files, is locked, or no longer has the branch checked out, or when the branch no longer points to the commit it was created from. Files ignored by Git don't count as changes and are removed with the worktree. It keeps the branch when another worktree has it checked out. It runs `git worktree remove` without `--force` and deletes the branch with `git branch -D` only after checking that it has no new commits.
 - Quetzal only knows about its own windows and Git's state. A terminal, editor, or other app with the worktree open doesn't keep it, although files changed there count as changes.
 - Afterwards the setup screen shows the startup error, if any, and below it what was kept and why in secondary text, or, if a Git command failed, what is left and Git's reason in red. The message stays in the composer, **New Worktree** stays selected, and the sidebar shows the repository's worktrees read again.
-- The `/.worktrees/` line added to `.gitignore` stays. If Quetzal quits before the removal finishes, what is left stays and isn't removed later.
+- Folders created for the repository in the default location stay, even when empty. If Quetzal quits before the removal finishes, what is left stays and isn't removed later.
 
 ## Switch worktrees and sessions
 
 - Selecting another worktree or session, including one in another repository, never asks to end a session. The session that was shown keeps running in the background, and so does the worktree's [terminal](terminal.md#lifetime).
 - The **+** button of a worktree row selects the worktree, expands it, and shows its setup screen; the sessions below it aren't selected. Sending the first message adds a new session at the bottom of that worktree's sessions. **Open Repository…** stays available while sessions run.
 
-See [RepositoryList.swift](../Quetzal/RepositoryList.swift), [GitWorktreeCatalog.swift](../Quetzal/GitWorktreeCatalog.swift), [GitWorktreeCreator.swift](../Quetzal/GitWorktreeCreator.swift), [WorktreeSessionStart.swift](../Quetzal/WorktreeSessionStart.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ContentView.swift](../Quetzal/ContentView.swift).
+See [RepositoryList.swift](../Quetzal/RepositoryList.swift), [GitWorktreeCatalog.swift](../Quetzal/GitWorktreeCatalog.swift), [GitWorktreeCreator.swift](../Quetzal/GitWorktreeCreator.swift), [NewWorktreeLocation.swift](../Quetzal/NewWorktreeLocation.swift), [WorktreeSettings.swift](../Quetzal/WorktreeSettings.swift), [WorktreeSessionStart.swift](../Quetzal/WorktreeSessionStart.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ContentView.swift](../Quetzal/ContentView.swift).

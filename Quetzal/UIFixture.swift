@@ -44,6 +44,9 @@ struct UIFixture: Equatable {
         case commandWaiting = "command-waiting"
         case commandStopped = "command-stopped"
         case commandCouldntStart = "command-couldnt-start"
+        case settingsFolderChosen = "settings-folder-chosen"
+        case newWorktreeFolderChosen = "new-worktree-folder-chosen"
+        case newWorktreeFolderMissing = "new-worktree-folder-missing"
     }
 
     enum Appearance: String, CaseIterable {
@@ -84,8 +87,9 @@ struct UIFixture: Equatable {
         entries: [GitWorktree(directory: folder, isPrunable: false),
                   GitWorktree(directory: sidebarWorktree, isPrunable: false)],
         mainLocation: .confirmed,
-        newWorktree: .available(defaultBranch: "main")
+        newWorktree: .available(defaultBranch: "main", repositoryPath: repositoryPath)
     )
+    static let repositoryPath = "github.com/yyabumoto/quetzal"
 
     static let quetzalID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
     static let dotfiles = URL(fileURLWithPath: "/Users/example/Developer/dotfiles", isDirectory: true)
@@ -101,7 +105,7 @@ struct UIFixture: Equatable {
                                             device: 1, inode: 1),
             entries: [GitWorktree(directory: folder, isPrunable: false)],
             mainLocation: .confirmed,
-            newWorktree: .available(defaultBranch: "main")
+            newWorktree: .available(defaultBranch: "main", repositoryPath: "github.com/example/\(folder.lastPathComponent)")
         )
     }
 
@@ -125,8 +129,8 @@ struct UIFixture: Equatable {
     static let proposal = NameProposal(type: "feat", slug: "copy-agent-message", title: "Copy agent messages")
     static let newBranch = NewBranch(main: folder, name: "feat/copy-agent-message",
                                      startCommit: "4f2c1e8a9b7d6c5e3f1a0b9c8d7e6f5a4b3c2d1e",
-                                     destination: folder.appendingPathComponent(".worktrees/copy-agent-message",
-                                                                                isDirectory: true))
+                                     destination: URL(fileURLWithPath: "/Users/example/.quetzal/worktrees/\(repositoryPath)"
+                                                          + "/copy-agent-message", isDirectory: true))
     /// The repository read again after the new worktree was added.
     static let repositoryWithNewWorktree = RepositoryWorktrees(
         openedFolder: repository.openedFolder, identity: repository.identity,
@@ -203,7 +207,7 @@ struct UIFixture: Equatable {
              .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
              .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
-             .closeTerminal:
+             .closeTerminal, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -229,6 +233,16 @@ struct UIFixture: Equatable {
     /// The scenarios where startup creates the worktree, the CLI fails to start, and startup removes what it created.
     private var removesCreated: Bool {
         [.removing, .removalFailed, .worktreeKept].contains(scenario)
+    }
+
+    /// The scenarios that show the content of the Settings window.
+    var showsSettings: Bool { scenario == .settings || scenario == .settingsFolderChosen }
+
+    /// The folder chosen for new worktrees. Never read, so it doesn't have to exist.
+    static let chosenFolder = URL(fileURLWithPath: "/Volumes/Work/worktrees", isDirectory: true)
+
+    private var choosesFolder: Bool {
+        [.settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing].contains(scenario)
     }
 
     func makeSession() -> ChatSession {
@@ -257,14 +271,17 @@ struct UIFixture: Equatable {
     }
 
     func makeWorktreeStart() -> WorktreeSessionStart {
-        let proposal = Self.proposal, folder = Self.folder
+        let proposal = Self.proposal, folder = Self.folder, repositoryPath = Self.repositoryPath
         let holdsFetch = scenario == .starting, failsCreation = scenario == .startupFailed
-        let createsWorktree = removesCreated, current = scenario
+        let createsWorktree = removesCreated, current = scenario, missesFolder = scenario == .newWorktreeFolderMissing
         let branch = Self.newBranch, reloaded = Self.repositoryWithNewWorktree
         let removalFailure = Self.removalFailure, keptReason = Self.keptReason
         let namer = WorkNamer(model: { _ in nil }, propose: { _ in proposal })
         let services = WorktreeStartServices(
-            base: { _ in NewWorktreeBase(main: folder, defaultBranch: "main") },
+            base: { _, location in
+                if missesFolder { throw NewWorktreeError.folderMissing(location.folder) }
+                return NewWorktreeBase(main: folder, defaultBranch: "main", location: location, repositoryPath: repositoryPath)
+            },
             fetch: { _ in
                 // Keeps the starting scenario on "Creating <branch>…" until the window closes.
                 if holdsFetch { try await Task.sleep(for: .seconds(3600)) }
@@ -318,12 +335,12 @@ struct UIFixture: Equatable {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
-             .commandCouldntStart: return []
+             .commandCouldntStart, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
         }
     }
 
-    /// A list saved in the fixture store. The store is reset first, so a list made earlier in the same
-    /// process doesn't leak into this one.
+    /// A list saved in the fixture store, which also gets the scenario's folder for new worktrees. The store is reset
+    /// first, so what a scenario made earlier in the same process doesn't leak into this one.
     func makeRepositories() -> RepositoryList {
         let repository = switch scenario {
         case .newWorktreeUnavailable: Self.repositoryWithoutOrigin
@@ -332,6 +349,11 @@ struct UIFixture: Equatable {
         }
         let holdsDotfiles = scenario == .repositoryLoading
         Self.defaults.removeObject(forKey: RepositoryList.lastSelectionKey)
+        if choosesFolder {
+            Self.defaults.set(Self.chosenFolder.path, forKey: NewWorktreeLocation.key)
+        } else {
+            Self.defaults.removeObject(forKey: NewWorktreeLocation.key)
+        }
         if savedRepositories.isEmpty {
             Self.defaults.removeObject(forKey: RepositoryList.storageKey)
         } else {
@@ -360,7 +382,7 @@ struct UIFixture: Equatable {
     @discardableResult
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
                  sessions: SessionStore, terminals: TerminalStore) async -> SessionID? {
-        guard scenario != .noRepository, scenario != .settings else { return nil }
+        guard scenario != .noRepository, !showsSettings else { return nil }
         let deadline = ContinuousClock.now + .seconds(5)
         guard savedRepositories.isEmpty else {
             return await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
@@ -369,12 +391,13 @@ struct UIFixture: Equatable {
         guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
         else { return nil }
         switch scenario {
-        case .newWorktree, .newWorktreeUnavailable:
+        case .newWorktree, .newWorktreeUnavailable, .newWorktreeFolderChosen:
             worktreeStart.draft = Self.message
             return nil
-        case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept:
+        case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .newWorktreeFolderMissing:
             worktreeStart.draft = Self.message
-            worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings), session: session,
+            let location = NewWorktreeLocation(saved: Self.defaults.string(forKey: NewWorktreeLocation.key) ?? "")
+            worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings, location: location), session: session,
                                 executable: { .found(URL(fileURLWithPath: "/usr/bin/false")) },
                                 isInUseElsewhere: { _ in false }, onWorktreesChanged: { repositories.show($1, in: $0) },
                                 onStarted: { sessions.adoptStarted($0, at: $1, in: repositories) })
@@ -646,7 +669,7 @@ struct UIFixture: Equatable {
                  .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected,
                  .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
-             .closeTerminal: true
+             .closeTerminal, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -816,7 +839,7 @@ struct UIFixtureRoot: View {
     }
 
     var body: some View {
-        if fixture.scenario == .settings {
+        if fixture.showsSettings {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
             SettingsView()
                 .defaultAppStorage(UIFixture.defaults)

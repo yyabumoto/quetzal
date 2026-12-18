@@ -24,7 +24,8 @@ nonisolated struct RepositoryWorktrees: Sendable {
 
 nonisolated enum NewWorktreeSupport: Equatable, Sendable {
     /// defaultBranch is what refs/remotes/origin/HEAD points to after "origin/", for example "main". nil when it isn't set.
-    case available(defaultBranch: String?)
+    /// repositoryPath is the repository's folder in the default location, for example "github.com/yyabumoto/quetzal".
+    case available(defaultBranch: String?, repositoryPath: String)
     case bare
     case mainUnknown
     case noOrigin
@@ -90,7 +91,8 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         }
     }
 
-    private func runInBackground<Value: Sendable>(
+    /// Runs operation off the caller's actor. When canceled, waits for it to return and then throws CancellationError.
+    func runInBackground<Value: Sendable>(
         _ operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         let worker = Task.detached(priority: .userInitiated) { try await operation() }
@@ -126,7 +128,8 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         } else if location == .unavailable {
             support = .mainUnknown
         } else if try await hasOrigin(in: folder) {
-            support = .available(defaultBranch: try await defaultBranch(in: folder))
+            support = .available(defaultBranch: try await defaultBranch(in: folder),
+                                 repositoryPath: try await repositoryPath(in: folder, main: entries[0].resolvedDirectory))
         } else {
             support = .noOrigin
         }
@@ -157,6 +160,18 @@ nonisolated struct GitWorktreeCatalog: Sendable {
               let reference = String(bytes: output.stdout, encoding: .utf8)?.trimmingCharacters(in: .newlines),
               reference.hasPrefix(prefix), reference.count > prefix.count else { return nil }
         return String(reference.dropFirst(prefix.count))
+    }
+
+    /// The repository's folder in the default location, from origin's URL with `url.<base>.insteadOf` applied.
+    func repositoryPath(in folder: URL, main: URL) async throws -> String {
+        let output: GitOutput
+        do {
+            output = try await GitCommand.run(["remote", "get-url", "origin"], in: folder)
+        } catch is GitCommandError {
+            throw CatalogError.gitUnavailable
+        }
+        let origin = output.status == 0 ? String(bytes: output.stdout.dropLast(), encoding: .utf8) : nil
+        return NewWorktreeLocation.repositoryPath(origin: origin, main: main)
     }
 
     private func findMain(
