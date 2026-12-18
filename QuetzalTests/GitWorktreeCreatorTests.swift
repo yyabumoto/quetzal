@@ -7,6 +7,10 @@ final class GitWorktreeCreatorTests: XCTestCase {
     private var root: URL!
     private var remote: URL!
     private var clone: URL!
+    /// The default location with a root in the test's folder. Doesn't exist until a test creates a worktree.
+    private var location: NewWorktreeLocation { .perRepository(root: root.appendingPathComponent("worktrees", isDirectory: true)) }
+    /// The folder location gives for clone, whose origin is a local path.
+    private var folder: URL { root.appendingPathComponent("worktrees/local/clone", isDirectory: true) }
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -41,14 +45,15 @@ final class GitWorktreeCreatorTests: XCTestCase {
         let latest = try output(["rev-parse", "HEAD"], in: remote)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
-        XCTAssertEqual(base, NewWorktreeBase(main: clone, defaultBranch: "main"))
+        let base = try await creator.base(for: repository, location: location)
+        XCTAssertEqual(base, NewWorktreeBase(main: clone, defaultBranch: "main", location: location,
+                                             repositoryPath: "local/clone"))
 
         let fetchError = try await creator.fetch(base)
         XCTAssertNil(fetchError)
         let branch = try await creator.createBranch(names("copy-button"), from: base, fetchError: fetchError)
 
-        let folder = clone.appendingPathComponent(".worktrees/copy-button", isDirectory: true)
+        let folder = folder.appendingPathComponent("copy-button", isDirectory: true)
         XCTAssertEqual(branch, NewBranch(main: clone, name: "feat/copy-button", startCommit: latest, destination: folder))
         XCTAssertEqual(try output(["rev-parse", "refs/heads/feat/copy-button"], in: clone), latest)
         XCTAssertThrowsError(try output(["config", "branch.feat/copy-button.remote"], in: clone))
@@ -62,58 +67,159 @@ final class GitWorktreeCreatorTests: XCTestCase {
         XCTAssertEqual(try output(["rev-parse", "--abbrev-ref", "HEAD"], in: folder), "feat/copy-button")
         XCTAssertEqual(try output(["rev-parse", "HEAD"], in: folder), latest)
         XCTAssertThrowsError(try output(["config", "branch.feat/copy-button.remote"], in: clone))
-        XCTAssertEqual(try String(contentsOf: clone.appendingPathComponent(".gitignore"), encoding: .utf8), "/.worktrees/\n")
         XCTAssertEqual(try output(["rev-list", "--count", "HEAD"], in: clone), "1")
     }
 
-    func testLinkedWorktreeCreatesInMainWorktree() async throws {
+    func testLinkedWorktreeCreatesInTheRepositorysFolder() async throws {
         let linked = root.appendingPathComponent("linked", isDirectory: true)
         try git(["worktree", "add", "--quiet", "--detach", linked.path], in: clone)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: linked)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         XCTAssertEqual(base.main, clone)
 
         let created = try await create(names("from-linked"), with: creator, from: base, in: repository)
-        XCTAssertEqual(created.directory, clone.appendingPathComponent(".worktrees/from-linked", isDirectory: true))
+        XCTAssertEqual(created.directory, folder.appendingPathComponent("from-linked", isDirectory: true))
         XCTAssertEqual(created.selection.repository.openedFolder, linked)
     }
 
-    func testIgnoreEntryIsAppendedOnlyWhenNeeded() async throws {
+    func testCreatingLeavesTheRepositorysFilesUnchanged() async throws {
         let creator = GitWorktreeCreator()
         let ignore = clone.appendingPathComponent(".gitignore")
-        try Data("build".utf8).write(to: ignore)
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
-        _ = try await creator.createBranch(names("first"), from: base, fetchError: nil)
-        XCTAssertEqual(try String(contentsOf: ignore, encoding: .utf8), "build\n/.worktrees/\n")
+        let base = try await creator.base(for: repository, location: location)
+        _ = try await create(names("first"), with: creator, from: base, in: repository)
+        XCTAssertFalse(exists(ignore))
+        XCTAssertEqual(try output(["status", "--porcelain"], in: clone), "")
 
-        _ = try await creator.createBranch(names("second"), from: base, fetchError: nil)
-        XCTAssertEqual(try String(contentsOf: ignore, encoding: .utf8), "build\n/.worktrees/\n")
-        XCTAssertEqual(try output(["rev-list", "--count", "HEAD"], in: clone), "1")
+        try Data("build".utf8).write(to: ignore)
+        try git(["add", ".gitignore"], in: clone)
+        try commit(in: clone)
+        _ = try await create(names("second"), with: creator, from: base, in: repository)
+        XCTAssertEqual(try String(contentsOf: ignore, encoding: .utf8), "build")
+        XCTAssertEqual(try output(["status", "--porcelain"], in: clone), "")
     }
 
-    func testExistingIgnoreRulesAreKept() async throws {
-        let creator = GitWorktreeCreator()
-        let ignore = clone.appendingPathComponent(".gitignore")
-        try Data(".worktrees\n".utf8).write(to: ignore)
-        let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
-        _ = try await creator.createBranch(names("ignored"), from: base, fetchError: nil)
-        XCTAssertEqual(try String(contentsOf: ignore, encoding: .utf8), ".worktrees\n")
+    // MARK: - Location
 
-        try FileManager.default.removeItem(at: ignore)
-        let exclude = clone.appendingPathComponent(".git/info/exclude")
-        try Data("/.worktrees/\n".utf8).write(to: exclude)
-        _ = try await creator.createBranch(names("excluded"), from: base, fetchError: nil)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: ignore.path))
+    func testOriginURLDecidesTheRepositorysFolder() async throws {
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let worktrees = root.appendingPathComponent("worktrees", isDirectory: true)
+        for (url, path) in [("https://example.invalid/owner/repo.git", "example.invalid/owner/repo"),
+                            ("git@example.invalid:owner/repo.git", "example.invalid/owner/repo"),
+                            ("git@example.invalid:owner/renamed.git", "example.invalid/owner/renamed")] {
+            try git(["remote", "set-url", "origin", url], in: clone)
+            let base = try await creator.base(for: repository, location: location)
+            XCTAssertEqual(base.folder, worktrees.appendingPathComponent(path, isDirectory: true), url)
+        }
+    }
+
+    func testCreatesInAnExistingFolderThatDiffersOnlyInCase() async throws {
+        try git(["remote", "set-url", "origin", "https://example.invalid/Owner/Repo.git"], in: clone)
+        let existing = root.appendingPathComponent("worktrees/example.invalid/owner/repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository, location: location)
+        let created = try await create(names("cased"), with: creator, from: base, in: repository)
+        XCTAssertEqual(created.directory, canonical(base.folder.appendingPathComponent("cased", isDirectory: true)))
+        XCTAssertTrue(exists(created.directory))
+    }
+
+    /// Creates a folder to choose for new worktrees.
+    private func chosenFolder() throws -> URL {
+        let chosen = root.appendingPathComponent("chosen", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: false)
+        return chosen
+    }
+
+    /// Clones remote again as another repository and creates its worktree <chosen>/<description>.
+    private func createFromAnotherClone(_ description: String, in chosen: URL) async throws -> CreatedWorktree {
+        let other = root.appendingPathComponent("other-clone", isDirectory: true)
+        try git(["clone", "--quiet", remote.path, other.path], in: root)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: other)
+        let base = try await creator.base(for: repository, location: .chosen(chosen))
+        return try await create(names(description), with: creator, from: base, in: repository)
+    }
+
+    func testChosenFolderHoldsWorktreesOfEveryRepository() async throws {
+        let chosen = try chosenFolder()
+        let link = root.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: chosen)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        for (location, name) in [(NewWorktreeLocation.chosen(chosen), "direct"), (.chosen(link), "linked")] {
+            let base = try await creator.base(for: repository, location: location)
+            let created = try await create(names(name), with: creator, from: base, in: repository)
+            XCTAssertEqual(created.directory, chosen.appendingPathComponent(name, isDirectory: true))
+        }
+        let other = try await createFromAnotherClone("other", in: chosen)
+        XCTAssertEqual(other.directory, chosen.appendingPathComponent("other", isDirectory: true))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: chosen.path)), ["direct", "linked", "other"])
+    }
+
+    func testNamesOfOtherRepositoriesWorktreesInTheChosenFolderAreTaken() async throws {
+        let chosen = try chosenFolder()
+        _ = try await createFromAnotherClone("x", in: chosen)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository, location: .chosen(chosen))
+        let taken = try await creator.takenNames(base, in: repository)
+        XCTAssertEqual(taken.worktrees, ["clone", "x"])
+        XCTAssertEqual(names("x").uniqued(avoiding: taken)?.worktree, "x-2")
+    }
+
+    func testMissingChosenFolderFailsBeforeNaming() async throws {
+        let missing = root.appendingPathComponent("missing", isDirectory: true), file = root.appendingPathComponent("file")
+        try Data().write(to: file)
+        let repository = try await catalog.list(in: clone)
+        for folder in [missing, file] {
+            do {
+                _ = try await GitWorktreeCreator().base(for: repository, location: .chosen(folder))
+                XCTFail("A chosen folder that isn't there must fail.")
+            } catch let error as NewWorktreeError {
+                XCTAssertEqual(error, .folderMissing(folder))
+            }
+        }
+        XCTAssertFalse(exists(missing))
+    }
+
+    func testChosenFolderRemovedLaterCreatesNothing() async throws {
+        let chosen = try chosenFolder()
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository, location: .chosen(chosen))
+        try FileManager.default.removeItem(at: chosen)
+        do {
+            _ = try await creator.createBranch(names("late"), from: base, fetchError: nil)
+            XCTFail("A chosen folder that is gone must fail.")
+        } catch let error as NewWorktreeError {
+            XCTAssertEqual(error, .folderMissing(chosen))
+        }
+        XCTAssertThrowsError(try output(["rev-parse", "--verify", "refs/heads/feat/late"], in: clone))
+        XCTAssertFalse(exists(chosen))
+        let reloaded = try await catalog.list(in: clone)
+        XCTAssertEqual(reloaded.entries.count, 1)
+    }
+
+    func testWorktreesInsideTheRepositoryStayListed() async throws {
+        let old = clone.appendingPathComponent(".worktrees/old", isDirectory: true)
+        try git(["worktree", "add", "--quiet", "-b", "feat/old", old.path], in: clone)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository, location: location)
+        let created = try await create(names("new"), with: creator, from: base, in: repository)
+        XCTAssertTrue(exists(old))
+        XCTAssertEqual(Set(created.selection.repository.entries.map(\.resolvedDirectory)), [clone, old, created.directory])
     }
 
     func testFailedFetchContinuesFromLocalStartPoint() async throws {
         try git(["remote", "set-url", "origin", root.appendingPathComponent("missing").path], in: clone)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         let fetchError = try await creator.fetch(base)
         XCTAssertEqual(fetchError?.hasPrefix("fatal: "), true, fetchError ?? "nil")
 
@@ -139,7 +245,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         try git(["config", "remote.origin.uploadpack", script.path], in: clone)
         let creator = GitWorktreeCreator(fetchTimeout: .milliseconds(500))
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
 
         let started = ContinuousClock.now
         let fetchError = try await creator.fetch(base)
@@ -154,7 +260,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         try git(["config", "remote.origin.uploadpack", script.path], in: clone)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
 
         let task = Task { try await creator.fetch(base) }
         try await Task.sleep(for: .milliseconds(300))
@@ -170,7 +276,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         let repository = try await catalog.list(in: clone)
         try git(["remote", "set-head", "origin", "-d"], in: clone)
         do {
-            _ = try await creator.base(for: repository)
+            _ = try await creator.base(for: repository, location: location)
             XCTFail("An unset origin/HEAD must fail.")
         } catch let error as NewWorktreeError {
             XCTAssertEqual(error, .noDefaultBranch)
@@ -180,7 +286,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
 
         try git(["remote", "remove", "origin"], in: clone)
         do {
-            _ = try await creator.base(for: repository)
+            _ = try await creator.base(for: repository, location: location)
             XCTFail("A removed origin must fail.")
         } catch let error as NewWorktreeError {
             XCTAssertEqual(error, .unsupported(.noOrigin))
@@ -194,13 +300,12 @@ final class GitWorktreeCreatorTests: XCTestCase {
         try git(["update-ref", "refs/remotes/up/stream/chore/nested", "HEAD"], in: clone)
         let linked = root.appendingPathComponent("linked-folder", isDirectory: true)
         try git(["worktree", "add", "--quiet", "--detach", linked.path], in: clone)
-        let folder = clone.appendingPathComponent(".worktrees", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data().write(to: folder.appendingPathComponent("stray-file"))
 
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         let taken = try await creator.takenNames(base, in: repository)
         XCTAssertEqual(taken.branches, ["main", "fix/local", "feat/remote-only", "chore/nested"])
         XCTAssertEqual(taken.worktrees, ["clone", "linked-folder", "stray-file"])
@@ -214,7 +319,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         XCTAssertNotEqual(try output(["rev-parse", "origin/main"], in: clone), taken)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         do {
             _ = try await creator.createBranch(names("taken"), from: base, fetchError: nil)
             XCTFail("An existing branch must fail.")
@@ -246,7 +351,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         try git(["config", "core.hooksPath", hooks.path], in: clone)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
 
         let task = Task { try await creator.createBranch(names("held"), from: base, fetchError: nil) }
         let deadline = ContinuousClock.now + .seconds(5)
@@ -264,17 +369,19 @@ final class GitWorktreeCreatorTests: XCTestCase {
     func testCanceledTaskCreatesNoBranch() async throws {
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
-        let task = Task {
-            while !Task.isCancelled { await Task.yield() }
-            return try await creator.createBranch(names("canceled"), from: base, fetchError: nil)
+        for location in [location, .chosen(try chosenFolder())] {
+            let base = try await creator.base(for: repository, location: location)
+            let task = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return try await creator.createBranch(names("canceled"), from: base, fetchError: nil)
+            }
+            task.cancel()
+            do {
+                _ = try await task.value
+                XCTFail("A canceled task must not create a branch.")
+            } catch is CancellationError {}
+            XCTAssertThrowsError(try output(["rev-parse", "--verify", "refs/heads/feat/canceled"], in: clone))
         }
-        task.cancel()
-        do {
-            _ = try await task.value
-            XCTFail("A canceled task must not create a branch.")
-        } catch is CancellationError {}
-        XCTAssertThrowsError(try output(["rev-parse", "--verify", "refs/heads/feat/canceled"], in: clone))
     }
 
     // MARK: - Removing
@@ -283,7 +390,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
     private func created(_ description: String, withWorktree: Bool = true) async throws -> NewBranch {
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         let branch = try await creator.createBranch(names(description), from: base, fetchError: nil)
         if withWorktree { _ = try await creator.addWorktree(branch, in: repository) }
         return branch
@@ -294,7 +401,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
     }
 
     private func isListed(_ branch: NewBranch) throws -> Bool {
-        let suffix = "/.worktrees/\(branch.destination.lastPathComponent)"
+        let suffix = "/worktrees/local/clone/\(branch.destination.lastPathComponent)"
         return try output(["worktree", "list", "--porcelain"], in: clone).split(separator: "\n")
             .contains { $0.hasPrefix("worktree ") && $0.hasSuffix(suffix) }
     }
@@ -391,7 +498,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         try git(["config", "core.hooksPath", hooks.path], in: clone)
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         let branch = try await creator.createBranch(names("hooked"), from: base, fetchError: nil)
         do {
             _ = try await creator.addWorktree(branch, in: repository)
@@ -409,7 +516,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
     func testKeepsAFolderThatWasAlreadyAtTheDestination() async throws {
         let creator = GitWorktreeCreator()
         let repository = try await catalog.list(in: clone)
-        let base = try await creator.base(for: repository)
+        let base = try await creator.base(for: repository, location: location)
         let branch = try await creator.createBranch(names("occupied"), from: base, fetchError: nil)
         try FileManager.default.createDirectory(at: branch.destination, withIntermediateDirectories: true)
         let kept = branch.destination.appendingPathComponent("keep.txt")
@@ -423,6 +530,33 @@ final class GitWorktreeCreatorTests: XCTestCase {
         XCTAssertEqual(removal, .removed)
         XCTAssertFalse(hasBranch(branch))
         XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "mine\n")
+    }
+
+    func testKeepsTheChosenFolderAndOtherRepositoriesWorktrees() async throws {
+        let chosen = try chosenFolder()
+        let other = try await createFromAnotherClone("shared", in: chosen)
+        let creator = GitWorktreeCreator()
+        let repository = try await catalog.list(in: clone)
+        let base = try await creator.base(for: repository, location: .chosen(chosen))
+
+        let branch = try await creator.createBranch(names("mine"), from: base, fetchError: nil)
+        _ = try await creator.addWorktree(branch, in: repository)
+        let removal = await creator.remove(branch)
+        XCTAssertEqual(removal, .removed)
+        XCTAssertFalse(exists(branch.destination))
+        XCTAssertFalse(hasBranch(branch))
+        XCTAssertTrue(exists(other.directory.appendingPathComponent(".git")))
+
+        let colliding = try await creator.createBranch(names("shared"), from: base, fetchError: nil)
+        XCTAssertEqual(colliding.destination, other.directory)
+        do {
+            _ = try await creator.addWorktree(colliding, in: repository)
+            XCTFail("Another repository's worktree at the destination must fail.")
+        } catch is NewWorktreeError {}
+        let collidingRemoval = await creator.remove(colliding)
+        XCTAssertEqual(collidingRemoval, .removed)
+        XCTAssertFalse(hasBranch(colliding))
+        XCTAssertEqual(try output(["rev-parse", "--abbrev-ref", "HEAD"], in: other.directory), "feat/shared")
     }
 
     func testKeepsBranchCheckedOutInAnotherWorktree() async throws {
@@ -458,14 +592,14 @@ final class GitWorktreeCreatorTests: XCTestCase {
 
     func testNothingToRemoveIsRemoved() async throws {
         let branch = NewBranch(main: clone, name: "feat/never", startCommit: try output(["rev-parse", "HEAD"], in: clone),
-                               destination: clone.appendingPathComponent(".worktrees/never", isDirectory: true))
+                               destination: folder.appendingPathComponent("never", isDirectory: true))
         let removal = await GitWorktreeCreator().remove(branch)
         XCTAssertEqual(removal, .removed)
     }
 
     func testFailedWorktreeRemovalKeepsTheBranch() async throws {
         let branch = try await created("stuck")
-        let folder = clone.appendingPathComponent(".worktrees", isDirectory: true)
+        let folder = folder
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
         let removal = await GitWorktreeCreator().remove(branch)
@@ -501,7 +635,7 @@ final class GitWorktreeCreatorTests: XCTestCase {
         let existing = try await created("unreadable", withWorktree: false)
         let missing = root.appendingPathComponent("missing", isDirectory: true)
         let branch = NewBranch(main: missing, name: existing.name, startCommit: existing.startCommit,
-                               destination: missing.appendingPathComponent(".worktrees/unreadable", isDirectory: true))
+                               destination: folder.appendingPathComponent("unreadable", isDirectory: true))
         let removal = await GitWorktreeCreator().remove(branch)
         guard case .failed(let message) = removal else { return XCTFail("Unexpected result: \(removal)") }
         XCTAssertTrue(message.hasPrefix("Couldn't remove \(branch.destination.path) and branch feat/unreadable: "

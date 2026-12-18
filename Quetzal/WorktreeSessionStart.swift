@@ -54,6 +54,8 @@ nonisolated extension RepositoryWorktrees {
 nonisolated struct SessionLaunch: Sendable {
     let provider: Provider
     let settings: ModelSettings
+    /// Where to create the worktree when New Worktree is selected.
+    let location: NewWorktreeLocation
 }
 
 /// How the setup screen resolved the CLI executable right after Send.
@@ -66,7 +68,7 @@ enum ExecutableChoice {
 }
 
 nonisolated struct WorktreeStartServices: Sendable {
-    var base: @Sendable (RepositoryWorktrees) async throws -> NewWorktreeBase
+    var base: @Sendable (RepositoryWorktrees, NewWorktreeLocation) async throws -> NewWorktreeBase
     var fetch: @Sendable (NewWorktreeBase) async throws -> String?
     var takenNames: @Sendable (NewWorktreeBase, RepositoryWorktrees) async throws -> TakenNames
     var createBranch: @Sendable (WorkNames, NewWorktreeBase, String?) async throws -> NewBranch
@@ -78,7 +80,7 @@ nonisolated struct WorktreeStartServices: Sendable {
     static let live: WorktreeStartServices = {
         let creator = GitWorktreeCreator()
         return WorktreeStartServices(
-            base: { try await creator.base(for: $0) },
+            base: { try await creator.base(for: $0, location: $1) },
             fetch: { try await creator.fetch($0) },
             takenNames: { try await creator.takenNames($0, in: $1) },
             createBranch: { try await creator.createBranch($0, from: $1, fetchError: $2) },
@@ -126,6 +128,7 @@ final class WorktreeSessionStart {
         let session: ChatSession
         /// The repository startup began in.
         let repository: RepositoryID
+        let location: NewWorktreeLocation
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
         /// Set right before createBranch is called. From then on, canceling leaves removal to run.
@@ -169,6 +172,9 @@ final class WorktreeSessionStart {
     }
 
     var isStarting: Bool { step != nil }
+    /// The location the startup in progress uses, even if the setting changes meanwhile. nil when not starting.
+    // attempt isn't observed, but it is set and cleared together with step, and its location never changes.
+    var startingLocation: NewWorktreeLocation? { step == nil ? nil : attempt?.location }
     var selectedItem: WorktreeListItem? {
         if let selectedSession, case .existing(let selection, let id) = target {
             return .session(id, selection.worktree.id, selectedSession)
@@ -337,7 +343,7 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        var next = Attempt(session: session, repository: target.repositoryID)
+        var next = Attempt(session: session, repository: target.repositoryID, location: launch.location)
         if case .existing(let selection, _) = target { next.worktree = selection.worktree.directory }
         attempt = next
         let message = draft
@@ -401,7 +407,7 @@ final class WorktreeSessionStart {
             guard isCurrent(id) else { return }
         case .newWorktree(let repository, _):
             do {
-                let base = try await services.base(repository)
+                let base = try await services.base(repository, launch.location)
                 guard isCurrent(id) else { return }
                 let names = try await namer.names(for: message, provider: launch.provider, executable: executable)
                 guard isCurrent(id) else { return }

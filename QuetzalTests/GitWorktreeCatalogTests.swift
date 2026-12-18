@@ -197,13 +197,45 @@ final class GitWorktreeCatalogTests: XCTestCase {
         try git(["clone", "--quiet", remote.path, clone.path], in: root)
 
         let repository = try await catalog.list(in: clone)
-        XCTAssertEqual(repository.newWorktree, .available(defaultBranch: "main"))
+        XCTAssertEqual(repository.newWorktree, .available(defaultBranch: "main", repositoryPath: "local/clone"))
         XCTAssertNil(repository.newWorktree.unavailableReason)
         XCTAssertEqual(repository.mainWorktree?.directory, canonical(clone))
 
         try git(["remote", "set-head", "origin", "-d"], in: clone)
         let unset = try await catalog.list(in: clone)
-        XCTAssertEqual(unset.newWorktree, .available(defaultBranch: nil))
+        XCTAssertEqual(unset.newWorktree, .available(defaultBranch: nil, repositoryPath: "local/clone"))
+    }
+
+    func testRepositoryPathComesFromTheExpandedOriginURL() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = root.appendingPathComponent("main", isDirectory: true)
+        try initialize(main, under: root)
+        try git(["remote", "add", "origin", "short:owner/repo.git"], in: main)
+        try git(["config", "url.https://example.invalid/.insteadOf", "short:"], in: main)
+
+        let repository = try await catalog.list(in: main)
+        XCTAssertEqual(repository.newWorktree,
+                       .available(defaultBranch: nil, repositoryPath: "example.invalid/owner/repo"))
+    }
+
+    func testLocalRepositoryPathUsesTheMainWorktreesFolderName() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = root.appendingPathComponent("main", isDirectory: true)
+        let linked = root.appendingPathComponent("linked", isDirectory: true)
+        try initialize(main, under: root)
+        try git(["remote", "add", "origin", root.appendingPathComponent("remote").path], in: main)
+        try git(["worktree", "add", "--quiet", "--detach", linked.path], in: main)
+        let expected = NewWorktreeSupport.available(defaultBranch: nil, repositoryPath: "local/main")
+
+        let opened = try await catalog.list(in: linked)
+        XCTAssertEqual(opened.newWorktree, expected)
+
+        // origin stays listed by its fetch setting, and Git reports the remote's name as its URL.
+        try git(["config", "--unset", "remote.origin.url"], in: main)
+        let withoutURL = try await catalog.list(in: main)
+        XCTAssertEqual(withoutURL.newWorktree, expected)
     }
 
     func testRepositoryWithoutOriginCannotCreateWorktrees() async throws {
