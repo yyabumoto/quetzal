@@ -230,7 +230,7 @@ final class CommandRegistry {
         prepare(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene).availability
     }
 
-    func invoke<Arguments>(_ invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandStart {
+    func invoke<Arguments: Sendable>(_ invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandStart {
         invoke(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene)
     }
 
