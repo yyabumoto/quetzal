@@ -11,11 +11,11 @@
 ## Sessions in the sidebar
 
 - Each worktree row lists sessions whose saved worktree path and local Git repository identity both match, in the saved order. A worktree with sessions has a disclosure control and starts expanded; whether it is expanded is shared by every window and isn't saved. A worktree without sessions has no disclosure control and nothing below it. There is no "New Session" row.
-- A session row shows the [session name](work-naming.md), or the provider name until the name is generated, truncated at the end. Its trailing edge shows the state of its CLI: a small progress indicator while a request is being sent, runs, is interrupted, or the session is resuming; `hand.raised.fill` while an approval waits (this takes precedence); `bolt.slash` after the CLI disconnected; nothing when idle or closed.
+- A session row shows the [session name](work-naming.md), or the provider name until the name is generated, truncated at the end. Its trailing edge shows the state of the session: a small progress indicator while a request is being sent, runs, is interrupted, the session is resuming, or a [command](#run-commands-from-a-response) runs, even if the CLI isn't running; `hand.raised.fill` while an approval waits (this takes precedence); `bolt.slash` after the CLI disconnected; nothing when idle or closed.
 - Selecting a session row shows its conversation. Switching between sessions and worktrees never asks to end a session. A session that is left keeps running in the background and keeps updating its row; selecting it again shows the streaming conversation and any approval card.
 - Drag a session row onto another session row of the same worktree to move it before that row, or onto its worktree row to move it to the bottom. Sessions can't be dragged to another worktree. The order is saved.
-- **Close Session** in a session row's context menu stops its CLI and keeps the row. The conversation is read again from the CLI the next time the session is shown, and sending a message resumes it. Quetzal asks "Close “\<name\>”?" first only while the session runs a request or waits for approval; it closes idle and disconnected sessions at once. **Close Session** is disabled for a closed session. Text typed in the composer stays.
-- A session whose worktree is no longer listed, is unavailable, or belongs to a repository that isn't open is hidden. Its CLI keeps running until it is closed, its repository is [removed from the sidebar](worktrees.md#repository-list), or Quetzal quits, and its index entry stays.
+- **Close Session** in a session row's context menu stops its CLI and its commands, drops results that weren't sent, and keeps the row. The conversation is read again from the CLI the next time the session is shown, and sending a message resumes it. Quetzal asks "Close “\<name\>”?" first only while the session runs a request or a command or waits for approval, and says which of them closing stops; it closes other sessions at once. **Close Session** is disabled for a closed session unless a command runs in it. Text typed in the composer stays.
+- A session whose worktree is no longer listed, is unavailable, or belongs to a repository that isn't open is hidden. Its CLI and commands keep running until it is closed, its repository is [removed from the sidebar](worktrees.md#repository-list), or Quetzal quits, and its index entry stays.
 
 ## Save and resume sessions
 
@@ -24,13 +24,35 @@
 - If the index can't be read, Quetzal starts with no sessions and leaves the file in place; it moves the file to `Sessions.unreadable.json` the first time it writes a new index. Entries that can't be read are skipped and dropped at the next write. Errors reading or writing the index aren't shown.
 - After Quetzal reopens, saved sessions are closed: their CLI isn't running. Selecting a closed session reads its history from the CLI, showing "Loading history…" meanwhile, without resuming the conversation. For Codex this starts `app-server` only to read. If the history can't be read, the chat shows "History Unavailable" with the reason in place of the messages. **Send** is disabled while the history loads.
 - Sending a message in a closed or disconnected session starts the CLI again on the same conversation in the session's worktree, shows "Resuming…", and then sends the message. The composer and **Send** are disabled while resuming. If Quetzal can't find the CLI it asks for the executable; canceling changes nothing. If resuming fails, the message returns to the composer, the reason appears in red above it, and the session stays closed or disconnected.
+- The result of a [command](#run-commands-from-a-response) resumes the session the same way, but leaves the composer as it is and editable. If Quetzal can't find the CLI, it doesn't ask for the executable: the reason appears in red above the composer, and the result goes with the next message.
 - A restored session starts with the default model and effort from **Settings** for its provider, which can be changed before sending. A session started or resumed while Quetzal runs keeps its own settings.
 
 ## Compose messages and read the conversation
 
 - The header shows the session name and worktree path. Until the [session name](work-naming.md) is generated from the first message, the header shows the provider name. The user's name and messages are right-aligned. Agent responses and session notices are left-aligned. Agent responses appear as they stream in.
 - When the composer is ready, **Send** appears to its right. Click the button or press ⌘Return to send. Blank or whitespace-only messages cannot be sent. If sending fails before the request starts, Quetzal restores the message to the composer.
-- While sending, running, or interrupting a request, **Interrupt** appears in the same position. The button is enabled when a request is running and Quetzal can identify it. Once the request ends, the composer accepts the next message. Failed and interrupted requests produce a notice in the conversation.
+- While sending, running, or interrupting a request, **Interrupt** appears in the same position. The button is enabled when a request is running and Quetzal can identify it. The composer is disabled until the request ends, unless the request sends only the results of commands: then the next message can be typed meanwhile and sent once the request ends. Failed and interrupted requests produce a notice in the conversation.
+- A new message, more text in the last one, and an approval scroll the conversation to its end. While its end is in view, the conversation also follows the output of commands as it grows. Scrolling up stops that.
+
+## Run commands from a response
+
+### Command blocks
+
+- A fenced code block in an agent response is a command block when the first word of its info string is `bash`, `sh`, `zsh`, or `shell`, in upper or lower case. This includes blocks in lists and quotes. A block counts once its closing fence is complete, so one that was cut off stays text, and so do blank blocks and blocks inside another code block. Everything else in a response is shown as plain text, and the user's messages never have command blocks.
+- **Run** runs the whole block as one script in the session's worktree, without asking. Nothing runs without it. It is available while a request runs and in closed and disconnected sessions. Several commands can run at the same time, and a block can be run again once its command has ended. The [terminal page](terminal.md#commands-from-the-chat) describes how the command is started.
+- While the command runs, **Stop** replaces **Run**, next to a progress indicator and "Running…". **Open in Terminal** shows the command in the terminal panel, for example to answer it. Before and after that it is disabled.
+- The output appears below the block as a terminal shows it, with standard error and the input the terminal echoes. It is updated at most four times a second and is at most 12 lines high. Longer output scrolls inside that area, which stays at its end unless the user scrolls up. Only the last 30,000 characters within the terminal's [scrollback](terminal.md#appearance-and-input) are kept; "Earlier output isn't shown." appears above them when more was printed.
+- When the command has ended, its exit code or signal appears below the output. If it can't be started, the reason appears in red instead, and nothing is sent.
+- **Stop** [ends the command and the processes it started](terminal.md#commands-from-the-chat), keeps the output, and sends nothing. The block says "Running…" until they have ended and then "Stopped. The result wasn't sent."
+- Commands belong to the session. They keep running when another session is selected or the window closes. If the final text of a response no longer contains a block that was run, the block stays at the end of that response.
+
+### Results
+
+- When a command ends by itself, its result is sent to the session as a user message, whatever its exit code or signal and whether or not it was opened in the terminal. Keys typed in the terminal, such as ⌃C and ⌃D, make no difference.
+- A result is sent at once when the session accepts messages. A closed or disconnected session [resumes](#save-and-resume-sessions) for it. During a request, the result waits until the request completes, and results waiting at the same time go in one message, in the order the commands ended. The block says "The result will be sent after the current request."
+- If that request fails or is interrupted, or the result itself can't be sent, the waiting results go with the next message the user sends, before its text. The block says "The result will be sent with your next message." When sending failed, the reason appears in red above the composer. A command that ends later is sent by itself again and doesn't take them along.
+- The agent receives the script, the exit code or signal, and the output, which is at most its last 30,000 characters, with a note when earlier output is left out. The output is in a code block with a fence longer than any in the output. The chat shows one line for each command instead, such as "Sent the result of “swift package resolve…” (exit code 1).", with the first line of the script.
+- Output isn't saved. When the history is read again, a sent result appears as the full message the agent received, and the output of commands is gone.
 
 ## Approve requests and handle disconnects
 
@@ -39,7 +61,7 @@
 
 ## Quit
 
-- Quitting while any session runs a request or waits for approval asks "Quit Quetzal?" first, saying how many sessions that is. **Quit** stops them; **Cancel** keeps Quetzal open. Startups in progress don't count. It also asks while a command is running in a [terminal](terminal.md), saying how many terminals that is. **Quit** ends those commands.
-- Quetzal stops every running CLI and ends every terminal's shell, and waits for them to exit before quitting, whether or not it asked. It waits only a few seconds for a shell that [can't be killed](terminal.md#lifetime).
+- Quitting while any session runs a request or a [command](#run-commands-from-a-response) or waits for approval asks "Quit Quetzal?" first, saying how many sessions that is. **Quit** stops them; **Cancel** keeps Quetzal open. Startups in progress don't count. It also asks while a command is running in a [terminal](terminal.md), saying how many terminals that is. **Quit** ends those commands.
+- Quetzal stops every running CLI and command and ends every terminal's shell, and waits for them to exit before quitting, whether or not it asked. It waits only a few seconds for a shell or command that [can't be killed](terminal.md#lifetime).
 
-See [ChatSession.swift](../Quetzal/ChatSession.swift), [ChatView.swift](../Quetzal/ChatView.swift), [SessionStore.swift](../Quetzal/SessionStore.swift), [SessionIndex.swift](../Quetzal/SessionIndex.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ModelSettings.swift](../Quetzal/ModelSettings.swift).
+See [ChatSession.swift](../Quetzal/ChatSession.swift), [ChatView.swift](../Quetzal/ChatView.swift), [CommandBlock.swift](../Quetzal/CommandBlock.swift), [CommandBlockView.swift](../Quetzal/CommandBlockView.swift), [CommandRun.swift](../Quetzal/CommandRun.swift), [SessionStore.swift](../Quetzal/SessionStore.swift), [SessionIndex.swift](../Quetzal/SessionIndex.swift), [WorktreeSidebar.swift](../Quetzal/WorktreeSidebar.swift), and [ModelSettings.swift](../Quetzal/ModelSettings.swift).

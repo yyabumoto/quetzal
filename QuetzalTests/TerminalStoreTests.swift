@@ -3,50 +3,14 @@ import XCTest
 
 @MainActor
 final class TerminalStoreTests: XCTestCase {
-    private final class FakeConnection: TerminalConnection {
-        var startError: TerminalStartError?
-        var hasRunningCommand = false
-        /// Keeps close from returning until release is called.
-        var holdsClose = false
-        private(set) var directory: URL?
-        private(set) var isClosed = false
-        private(set) var sent: [UInt8] = []
-        private var output: ((ArraySlice<UInt8>) -> Void)?
-        private var exit: ((ShellExit) -> Void)?
-        private var held: CheckedContinuation<Void, Never>?
-
-        func start(in directory: URL, size: TerminalSize, output: @escaping (ArraySlice<UInt8>) -> Void,
-                   exit: @escaping (ShellExit) -> Void) throws(TerminalStartError) {
-            self.directory = directory
-            if let startError { throw startError }
-            self.output = output
-            self.exit = exit
-        }
-
-        func write(_ text: String) { output?(ArraySlice(Data(text.utf8))) }
-        func end(_ result: ShellExit) { exit?(result) }
-        func send(_ data: ArraySlice<UInt8>) { sent += data }
-        func resize(_ size: TerminalSize) {}
-
-        func close() async {
-            if holdsClose { await withCheckedContinuation { held = $0 } }
-            isClosed = true
-        }
-
-        func release() {
-            held?.resume()
-            held = nil
-        }
-    }
-
     private let repository = RepositoryID()
     private let first = UUID(), second = UUID()
     private let a = GitWorktree(directory: URL(fileURLWithPath: "/tmp/quetzal-tests/a", isDirectory: true), isPrunable: false)
     private let b = GitWorktree(directory: URL(fileURLWithPath: "/tmp/quetzal-tests/b", isDirectory: true), isPrunable: false)
-    private var connections: [FakeConnection] = []
+    private var connections: [FakeTerminalConnection] = []
     private var startError: TerminalStartError?
     private lazy var store = TerminalStore { [unowned self] in
-        let connection = FakeConnection()
+        let connection = FakeTerminalConnection()
         connection.startError = startError
         connections.append(connection)
         return connection
@@ -249,6 +213,156 @@ final class TerminalStoreTests: XCTestCase {
         XCTAssertEqual(terminal.pendingFocus, newer)
         store.focusTaken(terminal, request: newer)
         XCTAssertNil(terminal.pendingFocus)
+    }
+
+    // MARK: Commands from the chat
+
+    private func command(_ script: String = "npm init") -> (run: CommandRun, connection: FakeTerminalConnection) {
+        let connection = FakeTerminalConnection()
+        let block = CommandBlock(id: CommandBlock.ID(message: UUID(), script: script, occurrence: 0))
+        return (CommandRun(block: block, worktree: a.directory, connection: connection, onEnd: { _ in }), connection)
+    }
+
+    func testOpeningACommandLeavesTheShellAsItWas() throws {
+        let shell = try show(a)
+        connections[0].write("% ")
+        let (run, connection) = command()
+        connection.write("package name: ")
+        let terminal = try XCTUnwrap(run.terminal)
+        store.showCommand(run, in: a, from: repository, window: first)
+        XCTAssertTrue(store.panelTerminal(for: a) === terminal)
+        XCTAssertEqual(terminal.view.visibleText, "package name:")
+        XCTAssertTrue(store.command(for: a)?.run === run)
+        XCTAssertEqual(terminal.host, first)
+        XCTAssertNotNil(terminal.pendingFocus)
+        XCTAssertNil(shell.pendingFocus)
+        terminal.view.send(txt: "docs\r")
+        XCTAssertEqual(connection.sent, Array("docs\r".utf8))
+        XCTAssertEqual(connections.map(\.sent), [[]])
+
+        store.showShell(a, from: repository, window: second)
+        XCTAssertNil(store.command(for: a))
+        XCTAssertTrue(store.panelTerminal(for: a) === shell)
+        XCTAssertEqual(shell.view.visibleText, "%")
+        XCTAssertEqual(shell.host, second)
+        XCTAssertNotNil(shell.pendingFocus)
+        XCTAssertNil(terminal.pendingFocus)
+        XCTAssertEqual(connections.count, 1)
+        XCTAssertFalse(connections[0].isClosed)
+        XCTAssertFalse(connection.isClosed)
+        XCTAssertEqual(run.state, .running)
+        // Commands count in their sessions.
+        XCTAssertEqual(store.busyCount, 0)
+    }
+
+    func testShowShellStartsOneWhenTheWorktreeHasNone() throws {
+        let (run, _) = command()
+        store.showCommand(run, in: a, from: repository, window: first)
+        XCTAssertTrue(store.isShown(a))
+        XCTAssertTrue(connections.isEmpty)
+        XCTAssertFalse(store.hasTerminals(in: repository))
+        startError = .noShell
+        store.showShell(a, from: repository, window: first)
+        XCTAssertEqual(store.panelTerminal(for: a)?.state, .failed(.noShell), "The panel shows why the shell can't start.")
+        XCTAssertTrue(store.isShown(a))
+    }
+
+    func testHidingACommandShowsTheShellNextTime() throws {
+        let (run, connection) = command()
+        store.showCommand(run, in: a, from: repository, window: first)
+        store.hide(a)
+        XCTAssertFalse(store.isShown(a))
+        XCTAssertNil(store.command(for: a))
+        XCTAssertEqual(run.state, .running)
+        let shell = try show(a)
+        XCTAssertTrue(store.panelTerminal(for: a) === shell)
+        store.showCommand(run, in: a, from: repository, window: first)
+        XCTAssertTrue(store.panelTerminal(for: a) === run.terminal)
+        XCTAssertFalse(connection.isClosed)
+    }
+
+    func testAnEndedCommandKeepsItsOutputInThePanel() async throws {
+        for stops in [false, true] {
+            let (run, connection) = command()
+            store.showCommand(run, in: a, from: repository, window: first)
+            connection.write("bye")
+            if stops { await run.stop().value } else { connection.end(.status(0)) }
+            XCTAssertNil(run.terminal)
+            XCTAssertEqual(store.panelTerminal(for: a)?.view.visibleText, "bye")
+            XCTAssertTrue(store.isShown(a))
+            store.hide(a)
+            store.showCommand(run, in: a, from: repository, window: first)
+            XCTAssertFalse(store.isShown(a), "Only a running command can be opened.")
+        }
+    }
+
+    func testAnotherCommandReplacesTheOpenOne() throws {
+        let (old, _) = command("a"), (new, _) = command("b")
+        store.showCommand(old, in: a, from: repository, window: first)
+        store.showCommand(new, in: a, from: repository, window: second)
+        XCTAssertTrue(store.command(for: a)?.run === new)
+        XCTAssertEqual(new.terminal?.host, second)
+        XCTAssertNil(old.terminal?.host)
+        XCTAssertNil(old.terminal?.pendingFocus)
+        XCTAssertEqual(old.state, .running)
+    }
+
+    func testClosingTheTerminalKeepsAnOpenCommand() async throws {
+        _ = try show(a)
+        let (run, connection) = command()
+        store.showCommand(run, in: a, from: repository, window: second)
+        await store.close(a)
+        XCTAssertTrue(connections[0].isClosed)
+        XCTAssertTrue(store.isShown(a))
+        XCTAssertTrue(store.panelTerminal(for: a) === run.terminal)
+        XCTAssertFalse(connection.isClosed)
+    }
+
+    func testRemovingARepositoryHidesItsCommands() throws {
+        let (run, connection) = command()
+        store.showCommand(run, in: a, from: repository, window: first)
+        store.closeTerminals(in: RepositoryID())
+        XCTAssertTrue(store.isShown(a))
+        store.closeTerminals(in: repository)
+        XCTAssertFalse(store.isShown(a))
+        XCTAssertNil(store.panelTerminal(for: a))
+        XCTAssertFalse(connection.isClosed, "The session stops the command.")
+
+        _ = try show(a)
+        store.showCommand(run, in: a, from: repository, window: first)
+        store.closeTerminals(in: repository)
+        XCTAssertFalse(store.isShown(a))
+    }
+
+    func testCloseAllRemovesCommands() async {
+        let (run, _) = command()
+        store.showCommand(run, in: a, from: repository, window: first)
+        await store.closeAll()
+        XCTAssertFalse(store.isShown(a))
+        XCTAssertNil(store.command(for: a))
+    }
+
+    func testWindowsHandACommandOver() throws {
+        let shell = try show(a, window: first)
+        let (run, _) = command()
+        let terminal = try XCTUnwrap(run.terminal)
+        store.display(a, in: first)
+        store.display(a, in: second)
+        store.showCommand(run, in: a, from: repository, window: first)
+        store.showHere(a, window: second)
+        XCTAssertEqual(terminal.host, second)
+        XCTAssertNotNil(terminal.pendingFocus)
+        store.focusTaken(terminal, request: try XCTUnwrap(terminal.pendingFocus))
+        XCTAssertNil(terminal.pendingFocus)
+        store.display(b, in: second)
+        XCTAssertEqual(terminal.host, first)
+        XCTAssertEqual(shell.host, first)
+        store.display(b, in: first)
+        XCTAssertNil(terminal.host)
+        XCTAssertNil(shell.host)
+        store.display(a, in: first)
+        XCTAssertEqual(terminal.host, first)
+        XCTAssertNil(terminal.pendingFocus, "Returning to the worktree doesn't take focus.")
     }
 
     func testLeavingTheTerminalDropsTheFocusRequest() throws {

@@ -56,14 +56,44 @@ final class QuetzalTerminalView: TerminalView {
     var visibleText: String {
         let terminal = getTerminal()
         var lines = (0..<terminal.rows).map { row in
-            let line = terminal.getLine(row: row)?.translateToString(trimRight: true, skipNullCellsFollowingWide: true) {
-                // A cell nothing was written to.
-                let character = terminal.getCharacter(for: $0)
-                return character == "\0" ? " " : character
-            } ?? ""
-            return String(line.reversed().drop { $0 == " " }.reversed())
+            Self.withoutTrailingSpaces(terminal.getLine(row: row).map { Self.text(of: $0, in: terminal) } ?? "")
         }
         while lines.last?.isEmpty == true { lines.removeLast() }
         return lines.joined(separator: "\n")
+    }
+
+    /// The last limit characters of the screen and its scrollback, without the empty lines below the last one. A line
+    /// that the terminal wrapped is one line, so the text doesn't depend on the terminal's width.
+    func output(limit: Int) -> CommandOutput {
+        let terminal = getTerminal()
+        let top = terminal.buffer.totalLinesTrimmed
+        var end = top + terminal.buffer.yDisp + terminal.rows
+        while terminal.getScrollInvariantLine(row: end) != nil { end += 1 }
+        // From the bottom up, so the time depends on limit rather than on the scrollback.
+        var pieces: [String] = [], count = 0, nextIsWrapped = false
+        for row in (top..<end).reversed() where count <= limit {
+            guard let line = terminal.getScrollInvariantLine(row: row) else { continue }
+            var piece = Self.text(of: line, in: terminal)
+            if !nextIsWrapped { piece = Self.withoutTrailingSpaces(piece) }
+            let endsLine = !nextIsWrapped && !pieces.isEmpty
+            nextIsWrapped = line.isWrapped
+            if pieces.isEmpty, piece.isEmpty { continue }
+            if endsLine { piece += "\n" }
+            pieces.append(piece)
+            count += piece.count
+        }
+        return CommandOutput(text: String(pieces.reversed().joined().suffix(limit)), isShortened: top > 0 || count > limit)
+    }
+
+    private static func text(of line: BufferLine, in terminal: Terminal) -> String {
+        line.translateToString(trimRight: true, skipNullCellsFollowingWide: true) {
+            // A cell nothing was written to.
+            let character = terminal.getCharacter(for: $0)
+            return character == "\0" ? " " : character
+        }
+    }
+
+    private static func withoutTrailingSpaces(_ text: String) -> String {
+        String(text.reversed().drop { $0 == " " }.reversed())
     }
 }

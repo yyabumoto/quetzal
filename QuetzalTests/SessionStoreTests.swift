@@ -359,6 +359,75 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(session.phase, .closed)
     }
 
+    /// A store with one closed session in worktreeA, whose history suggests a command that runs on connection.
+    private func closedSessionRunningACommand(on connection: FakeTerminalConnection, from repository: RepositoryID) async throws
+        -> (store: SessionStore, id: SessionID, session: ChatSession) {
+        let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "saved", worktree: worktreeA.path, name: "Saved")
+        try index.save([record])
+        let store = SessionStore(index: index) { record in
+            ChatSession(restoring: record, settings: ModelSettings(model: nil, effort: nil), namer: .fallbackOnly,
+                        connect: { _, _ in XCTFail("The command must not resume the session."); return ControlledAgentClient() },
+                        readHistory: { _, _, _ in [.agent("```sh\nls\n```")] }, makeCommand: { _ in connection })
+        }
+        let session = try XCTUnwrap(store.session(record.id))
+        session.loadHistoryIfNeeded()
+        try await waitFor { session.history == .live }
+        guard case .command(let block)? = session.messages.first?.content?.segments.first else {
+            throw CodexFailure("The history must have a command.")
+        }
+        store.beginResume(record.id, in: repository)
+        session.run(block)
+        return (store, record.id, session)
+    }
+
+    func testARunningCommandMakesAClosedSessionBusy() async throws {
+        let repository = RepositoryID(), connection = FakeTerminalConnection()
+        let (store, id, session) = try await closedSessionRunningACommand(on: connection, from: repository)
+        XCTAssertEqual(session.phase, .closed)
+        XCTAssertEqual(store.rowState(id), .running)
+        XCTAssertTrue(store.canClose(id))
+        XCTAssertTrue(store.needsConfirmationToClose(id))
+        XCTAssertEqual(store.busyCount, 1)
+        XCTAssertTrue(store.isUsing(worktreeA))
+        XCTAssertTrue(store.hasLiveSession(in: repository))
+        XCTAssertTrue(store.hasRunningCommand(in: repository))
+        XCTAssertFalse(store.hasRunningCommand(in: RepositoryID()))
+        await store.close(id)
+        XCTAssertTrue(connection.isClosed)
+        XCTAssertEqual(store.rowState(id), .none)
+        XCTAssertFalse(store.canClose(id))
+        XCTAssertEqual(store.busyCount, 0)
+        XCTAssertFalse(store.isUsing(worktreeA))
+        XCTAssertFalse(store.hasLiveSession(in: repository))
+        XCTAssertFalse(store.hasRunningCommand(in: repository))
+    }
+
+    func testClosingARepositoryStopsTheCommandsOfItsSessions() async throws {
+        let repository = RepositoryID(), connection = FakeTerminalConnection()
+        let (store, _, session) = try await closedSessionRunningACommand(on: connection, from: repository)
+        store.closeSessions(in: RepositoryID())
+        XCTAssertTrue(session.hasRunningCommand)
+        store.closeSessions(in: repository)
+        try await waitFor { connection.isClosed && !session.hasRunningCommand }
+    }
+
+    func testCloseAllWaitsForCommands() async throws {
+        let connection = FakeTerminalConnection()
+        connection.holdsClose = true
+        let (store, _, session) = try await closedSessionRunningACommand(on: connection, from: RepositoryID())
+        var returned = false
+        let closing = Task {
+            await store.closeAll()
+            returned = true
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(returned)
+        connection.release()
+        await closing.value
+        XCTAssertTrue(connection.isClosed)
+        XCTAssertFalse(session.hasRunningCommand)
+    }
+
     func testWorktreeRowsStartExpandedAndShareTheirState() {
         let store = store()
         let row = worktree(worktreeA)

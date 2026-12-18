@@ -2,14 +2,19 @@ import SwiftUI
 
 struct ChatView: View {
     @Bindable var session: ChatSession
-    /// Called right before a message resumes a closed or disconnected session.
+    /// Called right before a message resumes a closed or disconnected session, or a command runs in one.
     let onResume: () -> Void
+    /// Open in Terminal.
+    let onOpenCommand: (CommandRun) -> Void
+    /// Whether the conversation follows its end while it grows.
+    @State private var staysAtEnd = false
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
 
-    init(session: ChatSession, onResume: @escaping () -> Void = {}) {
+    init(session: ChatSession, onResume: @escaping () -> Void = {}, onOpenCommand: @escaping (CommandRun) -> Void = { _ in }) {
         self.session = session
         self.onResume = onResume
+        self.onOpenCommand = onOpenCommand
         _savedModel = AppStorage(wrappedValue: "", session.provider.key("model"))
         _savedEffort = AppStorage(wrappedValue: "", session.provider.key("effort"))
     }
@@ -76,9 +81,7 @@ struct ChatView: View {
                         let isUser = message.author == .user
                         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                             Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(verbatim: message.text)
-                                .multilineTextAlignment(isUser ? .trailing : .leading)
-                                .textSelection(.enabled)
+                            content(of: message)
                         }
                         .padding(.leading, isUser ? 32 : 0)
                         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
@@ -91,9 +94,48 @@ struct ChatView: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Keeps the output of a command in the last response in view. defaultScrollAnchor for size changes doesn't
+            // follow it.
+            .onScrollGeometryChange(for: ConversationGeometry.self, of: { ConversationGeometry($0) }) { old, new in
+                if new.isAtEnd {
+                    staysAtEnd = true
+                } else if new.offset < old.offset || new == old {
+                    // The user scrolled up, or a new scroll view starts at the top of a conversation read again.
+                    staysAtEnd = false
+                } else if staysAtEnd {
+                    // The output can grow again before this takes effect, so staysAtEnd outlasts isAtEnd.
+                    scroll.scrollTo("bottom", anchor: .bottom)
+                }
+            }
             .onChange(of: session.messages.last?.text) { scroll.scrollTo("bottom", anchor: .bottom) }
             .onChange(of: session.approvals.map(\.id)) { scroll.scrollTo("bottom", anchor: .bottom) }
         }
+    }
+
+    private func content(of message: ChatSession.Message) -> some View {
+        let isUser = message.author == .user
+        let segments = message.content?.segments ?? [.text(message.text)]
+        return VStack(alignment: isUser ? .trailing : .leading, spacing: 12) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .text(let text):
+                    Text(verbatim: text)
+                        .multilineTextAlignment(isUser ? .trailing : .leading)
+                        .textSelection(.enabled)
+                case .command(let block):
+                    commandBlock(block, run: session.commands[block.id])
+                }
+            }
+            // Keeps Stop reachable when the final text of a response changed a command that runs.
+            ForEach(session.detachedRuns(of: message)) { commandBlock($0.block, run: $0) }
+        }
+    }
+
+    private func commandBlock(_ block: CommandBlock, run: CommandRun?) -> some View {
+        CommandBlockView(block: block, run: run, onRun: {
+            if session.phase == .closed || session.phase == .disconnected { onResume() }
+            session.run(block)
+        }, onOpen: onOpenCommand)
     }
 
     private var messageAction: MessageInput.Action {
@@ -126,6 +168,21 @@ struct ChatView: View {
     }
 }
 
+private nonisolated struct ConversationGeometry: Equatable {
+    let offset: CGFloat
+    /// How far the end of the conversation is below the visible part.
+    private let hiddenHeight: CGFloat
+    private let isLaidOut: Bool
+
+    init(_ geometry: ScrollGeometry) {
+        offset = geometry.contentOffset.y
+        hiddenHeight = geometry.contentSize.height - geometry.containerSize.height - offset
+        isLaidOut = geometry.contentSize.height > 0 && geometry.containerSize.height > 0
+    }
+
+    /// Scrolling to the end leaves the padding below the last message hidden. False before the first layout.
+    var isAtEnd: Bool { isLaidOut && hiddenHeight < 20 }
+}
 
 struct MessageInput: View {
     enum Action {

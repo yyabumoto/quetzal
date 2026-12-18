@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The selected worktree's terminal, below the chat.
+/// The selected worktree's terminal, or a command opened from the chat, below the chat.
 struct TerminalPanel: View {
     @Environment(TerminalStore.self) private var terminals
     let worktree: GitWorktree
@@ -10,13 +10,28 @@ struct TerminalPanel: View {
     let onClose: () -> Void
 
     var body: some View {
-        if let terminal = terminals.terminal(for: worktree) {
+        if let terminal = terminals.panelTerminal(for: worktree) {
             VStack(spacing: 0) {
-                header(terminal)
+                if let command = terminals.command(for: worktree) { commandHeader(command) } else { header(terminal) }
                 Divider()
                 content(terminal).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private func commandHeader(_ command: OpenCommand) -> some View {
+        HStack {
+            Text("Terminal").font(.headline)
+            Group {
+                Text(verbatim: command.run.block.title)
+                if let status = command.run.statusText { Text(status).layoutPriority(1) }
+            }
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            Spacer()
+            Button("Show Shell") { terminals.showShell(worktree, from: command.repository, window: window) }
+        }
+        .padding()
     }
 
     private func header(_ terminal: WorktreeTerminal) -> some View {
