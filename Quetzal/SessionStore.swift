@@ -60,6 +60,7 @@ final class SessionStore {
     func rowState(_ id: SessionID) -> SessionRowState {
         guard let session = sessions[id] else { return .none }
         if !session.approvals.isEmpty { return .waitingForApproval }
+        if session.hasRunningCommand { return .running }
         switch session.phase {
         case .sending, .running, .interrupting, .resuming: return .running
         case .disconnected: return .disconnected
@@ -121,52 +122,57 @@ final class SessionStore {
         await sessions[id]?.closeKeepingRecord()
     }
 
-    /// Whether the CLI is running, so Close Session can stop it.
+    /// Whether the CLI or a command is running, so Close Session can stop it.
     func canClose(_ id: SessionID) -> Bool {
-        guard let session = sessions[id] else { return false }
-        return session.phase != .closed
+        sessions[id]?.isActive == true
     }
 
-    /// Whether closing asks first: while a request runs or waits for approval.
+    /// Whether closing asks first: while a request or a command runs or a request waits for approval.
     func needsConfirmationToClose(_ id: SessionID) -> Bool {
         [.running, .waitingForApproval].contains(rowState(id))
     }
 
-    /// Records the repository of the selected row right before a closed or disconnected session resumes.
+    /// Records the repository of the selected row right before a closed or disconnected session resumes or runs a command.
     func beginResume(_ id: SessionID, in repository: RepositoryID) {
         launchRepository[id] = repository
     }
 
-    /// Closes every session whose CLI was started or resumed from repository, including sessions hidden because their
+    /// Closes every session whose CLI or commands were started from repository, including sessions hidden because their
     /// worktree left the list.
     func closeSessions(in repository: RepositoryID) {
         for (id, launched) in launchRepository where launched == repository {
-            if let session = sessions[id], session.phase != .closed { session.closeKeepingRecordImmediately() }
+            if let session = sessions[id], session.isActive { session.closeKeepingRecordImmediately() }
         }
     }
 
     func hasLiveSession(in repository: RepositoryID) -> Bool {
         launchRepository.contains { id, launched in
-            launched == repository && sessions[id].map { $0.phase != .closed } == true
+            launched == repository && sessions[id]?.isActive == true
         }
     }
 
-    /// Whether a session's CLI is running in the worktree folder.
+    func hasRunningCommand(in repository: RepositoryID) -> Bool {
+        launchRepository.contains { id, launched in
+            launched == repository && sessions[id]?.hasRunningCommand == true
+        }
+    }
+
+    /// Whether a session's CLI or a command is running in the worktree folder.
     func isUsing(_ worktree: URL) -> Bool {
         let folder = Self.folder(worktree)
         return sessions.values.contains { session in
-            session.phase != .closed && session.worktree.map(Self.folder) == folder
+            session.isActive && session.worktree.map(Self.folder) == folder
         }
     }
 
-    /// Sessions running a request or waiting for approval, which quitting asks about.
+    /// Sessions running a request or a command or waiting for approval, which quitting asks about.
     var busyCount: Int {
         sessions.keys.filter { [.running, .waitingForApproval].contains(rowState($0)) }.count
     }
 
-    /// Stops every running CLI and returns once they have exited.
+    /// Stops every running CLI and command and returns once they have exited.
     func closeAll() async {
-        let closing = sessions.values.filter { $0.phase != .closed }.map { $0.closeKeepingRecordImmediately() }
+        let closing = sessions.values.filter(\.isActive).map { $0.closeKeepingRecordImmediately() }
         await withTaskGroup(of: Void.self) { group in
             for task in closing { group.addTask { await task.value } }
         }

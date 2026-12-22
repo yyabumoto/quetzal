@@ -1,6 +1,6 @@
 # In-app terminal
 
-Each worktree can have one terminal: an interactive shell in the worktree's folder, shown below the chat in the same window.
+Each worktree can have one terminal: an interactive shell in the worktree's folder, shown below the chat in the same window. The same panel can show a [command from the chat](#commands-from-the-chat) in its place.
 
 ## Open, hide, and close
 
@@ -18,6 +18,21 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 - It inherits Quetzal's environment with these changes: `TERM` is `xterm-256color`, `COLORTERM` is `truecolor`, `TERM_PROGRAM` is `Quetzal`, `TERM_PROGRAM_VERSION` is Quetzal's version, and `PWD` is the worktree's folder. `OLDPWD`, `SHLVL`, and `TERM_SESSION_ID` are removed. `LANG` is set to `en_US.UTF-8` when none of `LANG`, `LC_ALL`, and `LC_CTYPE` is set.
 - The shell doesn't inherit Quetzal's open files, such as its connections to the agent CLIs and other terminals. A file that another thread opens at the moment the shell starts can still be inherited.
 
+## Commands from the chat
+
+Each command [run from an agent's response](chat-sessions.md#run-commands-from-a-response) has a terminal of its own, separate from the worktree's shell.
+
+- **Open in Terminal** on a running command shows it in the panel with its output so far, opening the panel if needed, and moves keyboard focus there. It doesn't start the command again. The panel shows one command at a time, and opening another replaces it.
+- The panel's header shows the first line of the command and, once it has ended, its exit code or signal. **Show Shell** takes the place of **Close Terminal** and **Restart Shell**. It returns to the worktree's shell as it was, or starts one if there is none, and moves keyboard focus to it.
+- **Show Shell** and **Hide Terminal** don't stop the command. **Show Terminal** then shows the shell, and **Open in Terminal** shows the command again while it runs. When the command ends, the panel keeps its output until the user returns to the shell, hides the panel, or opens another command.
+- Keys go to the shell and the running program as in any terminal. Quetzal doesn't treat ⌃C or ⌃D differently: what they end, and whether the script goes on afterwards, is up to the shell and the program.
+- The command runs in the same shell, folder, and environment as [the shell](#the-shell) above, as an interactive login shell that gets the script with `-c`. `PATH` includes what files such as `.zshrc` add. The script has to be in that shell's language, whatever the tag of its block.
+- `PAGER` and `GIT_PAGER` are `cat`, so commands such as `git diff` don't wait in a pager. Quetzal also sets them in front of the script, after the startup files have run, for zsh, bash, sh, fish, ksh, dash, csh, and tcsh. This isn't shown in the chat or sent to the agent.
+- What the startup files and the shell itself print is part of the output, such as the number of a background job, or `logout` when a script in bash runs `exit`.
+- The terminal is 80 columns by 25 rows until it is opened in the panel, and then keeps the panel's size.
+- **Stop**, closing the session, removing the repository, and quitting end the shell, every process in its terminal session, and the processes descended from it, including background jobs. Quetzal sends SIGHUP, kills what is left after 2 seconds, and stops waiting after about 4 seconds, for example for a process of another user. A process that detached completely, with a new session and a parent that has exited, keeps running.
+- When a command ends by itself, processes it left in the background aren't ended by Quetzal.
+
 ## Lifetime
 
 | Event | The shell and its processes |
@@ -30,6 +45,8 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 | **Close Terminal** | End, after asking while a command is running |
 | [Remove from Sidebar](worktrees.md#repository-list) | Every terminal opened from the repository ends, after asking while a command is running in one |
 | [Quitting Quetzal](chat-sessions.md#quit) | Every terminal ends, after asking while a command is running in one. Quetzal quits once the shells have exited, or after about 4 seconds at most |
+
+The table is about the worktree's shell. [Commands from the chat](#commands-from-the-chat) belong to their session and end with it.
 
 - A command counts as running while a process group other than the shell's is in the terminal's foreground. Background jobs don't count.
 - To end a terminal, Quetzal sends SIGHUP to the foreground command and the shell, and kills the shell if it hasn't exited after 2 seconds. If the shell can't be killed, such as after `exec sudo -s` replaced it with a process of another user, Quetzal stops waiting: at once when it isn't permitted to kill it, otherwise 2 seconds later. That process can keep running without a panel, and loses its terminal when Quetzal quits. A process that ignores SIGHUP, such as one started with `nohup`, can keep running.
@@ -52,4 +69,4 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 
 - The terminal is a text area named "Terminal" whose value is the visible text.
 
-See [ShellConnection.swift](../Quetzal/ShellConnection.swift), [TerminalStore.swift](../Quetzal/TerminalStore.swift), [QuetzalTerminalView.swift](../Quetzal/QuetzalTerminalView.swift), and [TerminalPanel.swift](../Quetzal/TerminalPanel.swift).
+See [ShellConnection.swift](../Quetzal/ShellConnection.swift), [CommandReaper.swift](../Quetzal/CommandReaper.swift), [CommandRun.swift](../Quetzal/CommandRun.swift), [TerminalStore.swift](../Quetzal/TerminalStore.swift), [QuetzalTerminalView.swift](../Quetzal/QuetzalTerminalView.swift), and [TerminalPanel.swift](../Quetzal/TerminalPanel.swift).

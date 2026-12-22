@@ -1,4 +1,5 @@
 #if DEBUG
+import SwiftTerm
 import SwiftUI
 
 struct UIFixture: Equatable {
@@ -35,6 +36,14 @@ struct UIFixture: Equatable {
         case terminalFailed = "terminal-failed"
         case terminalElsewhere = "terminal-elsewhere"
         case closeTerminal = "close-terminal"
+        case commandNotRun = "command-not-run"
+        case commandRunning = "command-running"
+        case commandLongOutput = "command-long-output"
+        case commandInTerminal = "command-in-terminal"
+        case commandFinished = "command-finished"
+        case commandWaiting = "command-waiting"
+        case commandStopped = "command-stopped"
+        case commandCouldntStart = "command-couldnt-start"
         case settingsFolderChosen = "settings-folder-chosen"
         case newWorktreeFolderChosen = "new-worktree-folder-chosen"
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
@@ -146,6 +155,51 @@ struct UIFixture: Equatable {
         "reason": .string("Run the unit tests")
     ])
 
+    static let loginPrompt = "Fix the login test"
+    static let loginReply = "I fixed the redirect in LoginView.swift. The sandbox doesn't let me run the tests, so please run them:"
+        + "\n\n```bash\nswift package resolve\nswift test --filter LoginTests\n```"
+    static let docsPrompt = "Set up the docs site"
+    static let docsReply = "Create the package file for the docs site. npm asks you for its name and version:"
+        + "\n\n```bash\nmkdir -p site && cd site\nnpm init\n```"
+    static let logoutPrompt = "Meanwhile, check whether the logout test has the same problem."
+    static let logoutReply = "I'll look at LogoutTests.swift first."
+    private static let buildOutput = ["Building for debugging...", "[42/118] Compiling Quetzal LoginView.swift"]
+    private static let longOutput: [String] = {
+        let files = ["AgentProtocol", "ChatSession", "ChatView", "ChildProcess", "ClaudeCodeClient", "CodexClient",
+                     "ContentView", "GitCommand", "ModelSettings", "NameGenerator", "SessionIndex", "LoginView"]
+        return (1...42).map { "[\($0)/118] Compiling Quetzal \(files[($0 + 5) % files.count]).swift" }
+    }()
+    private static let testOutput = ["Test testRedirect() failed after 0.012 seconds.",
+                                     "LoginTests.swift:48: Expectation failed: url.path == \"/home\"",
+                                     "Test run with 6 tests failed after 0.034 seconds."]
+    private static let npmOutput = ["This utility will walk you through creating a package.json file.",
+                                    "It only covers the most common items, and tries to guess sensible defaults.", "",
+                                    "Press ^C at any time to quit.", "package name: (site) docs"]
+
+    /// The scenarios where the session's response suggests a command.
+    private var suggestsCommand: Bool {
+        [.commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
+         .commandStopped, .commandCouldntStart].contains(scenario)
+    }
+
+    private var commandOutput: [String] {
+        switch scenario {
+        case .commandLongOutput: Self.longOutput
+        case .commandInTerminal: Self.npmOutput
+        case .commandFinished, .commandWaiting: Self.testOutput
+        default: Self.buildOutput
+        }
+    }
+
+    /// The turns after those of exchanges, which start while a command runs or with its result.
+    private var laterTurns: [FixtureTurn] {
+        switch scenario {
+        case .commandFinished: [FixtureTurn(reply: "", holds: true)]
+        case .commandWaiting: [FixtureTurn(reply: Self.logoutReply, holds: true)]
+        default: []
+        }
+    }
+
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
@@ -161,6 +215,11 @@ struct UIFixture: Equatable {
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
         case .errorNotice:
             return [first]
+        case .commandInTerminal:
+            return [(Self.docsPrompt, FixtureTurn(reply: Self.docsReply))]
+        case .commandNotRun, .commandRunning, .commandLongOutput, .commandFinished, .commandWaiting, .commandStopped,
+             .commandCouldntStart:
+            return [(Self.loginPrompt, FixtureTurn(reply: Self.loginReply))]
         }
     }
 
@@ -187,12 +246,14 @@ struct UIFixture: Equatable {
     }
 
     func makeSession() -> ChatSession {
-        let turns = exchanges.map(\.turn)
+        let turns = exchanges.map(\.turn) + laterTurns
         let disconnect = scenario == .errorNotice ? CodexFailure.disconnected.message : nil
         let startFailure = removesCreated ? Self.launchFailure : nil
-        return ChatSession(namer: .fallbackOnly) { _, _ in
+        let output = commandOutput
+        let startError: TerminalStartError? = scenario == .commandCouldntStart ? .worktreeMissing(path: Self.folder.path) : nil
+        return ChatSession(namer: .fallbackOnly, connect: { _, _ in
             FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect, startFailure: startFailure)
-        }
+        }, makeCommand: { _ in FixtureCommandConnection(output: output, startError: startError) })
     }
 
     /// Sessions kept in memory only, so the fixture never reads or writes the user's index.
@@ -272,8 +333,9 @@ struct UIFixture: Equatable {
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
-             .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings,
-             .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
+             .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings, .commandNotRun,
+             .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
+             .commandCouldntStart, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
         }
     }
 
@@ -358,7 +420,37 @@ struct UIFixture: Equatable {
             return nil
         }
         await startSession(session, in: target, worktreeStart: worktreeStart, sessions: sessions, deadline: deadline)
+        if suggestsCommand { await prepareCommand(of: session, in: target, terminals: terminals, deadline: deadline) }
         return nil
+    }
+
+    /// Runs the command session's response suggests, unless the scenario shows it before that, as Run does.
+    private func prepareCommand(of session: ChatSession, in target: WorkTarget, terminals: TerminalStore,
+                                deadline: ContinuousClock.Instant) async {
+        guard scenario != .commandNotRun, case .command(let block)? = session.messages.last?.content?.segments.last,
+              case .existing(let selection, let repository) = target else { return }
+        session.run(block)
+        guard scenario != .commandCouldntStart, let run = session.commands[block.id],
+              await wait(until: deadline, for: { !run.output.text.isEmpty }) else { return }
+        switch scenario {
+        case .commandInTerminal:
+            // No window hosts the terminal until the fixture's window shows the worktree.
+            let otherWindow = UUID()
+            terminals.showCommand(run, in: selection.worktree, from: repository, window: otherWindow)
+            terminals.display(nil, in: otherWindow)
+        case .commandFinished:
+            run.terminal?.view.send(txt: FixtureCommandConnection.endInput)
+            _ = await wait(until: deadline) { run.delivery == .sent && session.phase == .running }
+        case .commandWaiting:
+            await session.send(Self.logoutPrompt)
+            _ = await wait(until: deadline) { session.messages.last?.text == Self.logoutReply }
+            run.terminal?.view.send(txt: FixtureCommandConnection.endInput)
+            _ = await wait(until: deadline) { run.delivery == .afterRequest }
+        case .commandStopped:
+            await run.stop().value
+        default:
+            break
+        }
     }
 
     /// Opens folder as Open Repository… does, selecting its New Worktree, and returns its ID.
@@ -581,6 +673,8 @@ struct UIFixture: Equatable {
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
+            case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
+                 .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2
             }
         }
     }
@@ -595,6 +689,7 @@ struct UIFixture: Equatable {
 }
 
 nonisolated struct FixtureTurn: Sendable {
+    /// Empty before the agent answers.
     let reply: String
     /// Params of a command approval. When set, the turn stays running with this approval pending.
     var approval: JSON? = nil
@@ -635,7 +730,9 @@ actor FixtureAgentClient: AgentClient {
         let turn = turns[sent]
         sent += 1
         let id = "turn-\(sent)"
-        continuation.yield(.message(ItemKey(thread: threadID, turn: id, item: "reply"), text: turn.reply, final: true))
+        if !turn.reply.isEmpty {
+            continuation.yield(.message(ItemKey(thread: threadID, turn: id, item: "reply"), text: turn.reply, final: true))
+        }
         if let approval = turn.approval {
             let key = ItemKey(thread: threadID, turn: id, item: "command")
             continuation.yield(.approval(ApprovalRequest(id: .string("approval-\(sent)"), kind: .command,
@@ -688,6 +785,36 @@ final class FixtureTerminalConnection: TerminalConnection {
     func send(_ data: ArraySlice<UInt8>) {}
     func resize(_ size: TerminalSize) {}
     func close() async {}
+}
+
+/// A command without a process: shows fixed output and runs until it gets endInput or is closed.
+final class FixtureCommandConnection: TerminalConnection {
+    /// Ends the command with exit status 1.
+    static let endInput = "end"
+
+    private let output: [String]
+    private let startError: TerminalStartError?
+    private var exit: ((ShellExit) -> Void)?
+    let hasRunningCommand = false
+
+    init(output: [String], startError: TerminalStartError?) {
+        self.output = output
+        self.startError = startError
+    }
+
+    func start(in directory: URL, size: TerminalSize, output: @escaping (ArraySlice<UInt8>) -> Void,
+               exit: @escaping (ShellExit) -> Void) throws(TerminalStartError) {
+        if let startError { throw startError }
+        self.exit = exit
+        output(ArraySlice(Data(self.output.joined(separator: "\r\n").utf8)))
+    }
+
+    func send(_ data: ArraySlice<UInt8>) {
+        if data.elementsEqual(Self.endInput.utf8) { exit?(.status(1)) }
+    }
+
+    func resize(_ size: TerminalSize) {}
+    func close() async { exit = nil }
 }
 
 struct UIFixtureRoot: View {

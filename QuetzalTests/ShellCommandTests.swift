@@ -31,6 +31,17 @@ final class ShellCommandTests: XCTestCase {
         XCTAssertNil(login(account: "/missing/fish", shell: "/missing/bash", executable: []))
     }
 
+    func testArgumentsThatRunAScript() {
+        let pager = "export PAGER=cat GIT_PAGER=cat; "
+        let csh = "setenv PAGER cat; setenv GIT_PAGER cat; "
+        for (shell, prefix) in ["/bin/zsh": pager, "/bin/bash": pager, "/bin/sh": pager, "/opt/homebrew/bin/fish": pager,
+                                "/bin/ksh": pager, "/bin/dash": pager, "/bin/csh": csh, "/bin/tcsh": csh,
+                                "/opt/homebrew/bin/nu": ""] {
+            let command = ShellCommand(executable: URL(fileURLWithPath: shell), argv0: "-shell")
+            XCTAssertEqual(command.arguments(running: "ls\npwd"), ["-i", "-c", prefix + "ls\npwd"], shell)
+        }
+    }
+
     func testAccountShellIsReadFromThePasswordDatabase() throws {
         XCTAssertTrue(try XCTUnwrap(ShellCommand.accountShell()).hasPrefix("/"))
     }

@@ -33,6 +33,14 @@ nonisolated enum ShellExit: Equatable, Sendable {
         case .signal(let signal): "The shell was stopped by signal \(signal)."
         }
     }
+
+    /// How a command's result says it, such as "Exit code 1".
+    var resultText: String {
+        switch self {
+        case .status(let status): "Exit code \(status)"
+        case .signal(let signal): "Ended by signal \(signal)"
+        }
+    }
 }
 
 nonisolated enum TerminalStartError: Error, Equatable, Sendable {
@@ -43,20 +51,21 @@ nonisolated enum TerminalStartError: Error, Equatable, Sendable {
     /// forkpty failed.
     case launchFailed(shell: String)
 
-    var message: String {
-        let reason = switch self {
+    var message: String { "Couldn't start the shell: \(reason)" }
+
+    var reason: String {
+        switch self {
         case .noShell: "Quetzal couldn't find an executable login shell, SHELL, or /bin/zsh."
         case .worktreeMissing(let path): "The folder \(path) no longer exists."
         case .launchFailed(let shell): "Quetzal couldn't open a pseudo-terminal for \(shell)."
         }
-        return "Couldn't start the shell: \(reason)"
     }
 }
 
 /// The child side of a terminal. A shell on a pseudo-terminal in the app, canned output in UI fixtures.
 /// Every member runs on the main actor, and output and exit are called on it.
 protocol TerminalConnection: AnyObject {
-    /// output can still be called after exit, with what the shell wrote before it ended.
+    /// output can still be called after exit, with what the shell wrote before it ended, unless it ran a script.
     func start(in directory: URL, size: TerminalSize,
                output: @escaping (ArraySlice<UInt8>) -> Void,
                exit: @escaping (ShellExit) -> Void) throws(TerminalStartError)
@@ -93,6 +102,23 @@ nonisolated struct ShellCommand: Equatable, Sendable {
     }
 }
 
+nonisolated extension ShellCommand {
+    /// The arguments that run script in this shell as an interactive shell.
+    func arguments(running script: String) -> [String] {
+        ["-i", "-c", scriptPrefix + script]
+    }
+
+    /// Runs after the user's startup files, which can set PAGER. Has no line break, so the line numbers in the shell's
+    /// error messages are the script's.
+    private var scriptPrefix: String {
+        switch executable.lastPathComponent {
+        case "zsh", "bash", "sh", "fish", "ksh", "dash": "export PAGER=cat GIT_PAGER=cat; "
+        case "csh", "tcsh": "setenv PAGER cat; setenv GIT_PAGER cat; "
+        default: ""
+        }
+    }
+}
+
 nonisolated enum TerminalEnvironment {
     /// The child's environment as NAME=value strings.
     static func make(from base: [String: String], directory: URL, version: String?) -> [String] {
@@ -111,11 +137,15 @@ nonisolated enum TerminalEnvironment {
     }
 }
 
-/// A shell on a pseudo-terminal.
+/// A shell on a pseudo-terminal. With a script, the shell runs it and exits, and close also ends every process it started.
 final class ShellConnection: TerminalConnection, LocalProcessDelegate {
     private let environment: [String: String]
     private let shell: () -> ShellCommand?
+    private let script: String?
     private var process: LocalProcess?
+    /// Set once the process is reaped, which can be before exit is called. Its ID can belong to another process then.
+    private var isReaped = false
+    private var receivedOutput = false
     private var size = TerminalSize(columns: 80, rows: 25, pixelWidth: 0, pixelHeight: 0)
     private var output: ((ArraySlice<UInt8>) -> Void)?
     private var exit: ((ShellExit) -> Void)?
@@ -124,9 +154,10 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
          shell: @escaping () -> ShellCommand? = {
              ShellCommand.login(accountShell: ShellCommand.accountShell(),
                                 environment: ProcessInfo.processInfo.environment)
-         }) {
+         }, script: String? = nil) {
         self.environment = environment
         self.shell = shell
+        self.script = script
     }
 
     /// The shell's process ID, for tests. nil before start.
@@ -142,15 +173,18 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
         }
         guard let command = shell() else { throw .noShell }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let environment = TerminalEnvironment.make(from: environment, directory: directory, version: version)
+        // Nobody may be looking at a script's terminal to leave a pager.
+        let pager = script == nil ? [:] : ["PAGER": "cat", "GIT_PAGER": "cat"]
+        let environment = TerminalEnvironment.make(from: environment.merging(pager) { $1 }, directory: directory,
+                                                   version: version)
         let process = LocalProcess(delegate: self)
         self.size = size
         self.output = output
         self.exit = exit
         // Nothing may come between these two calls: a descriptor another thread opens in between reaches the shell.
         DescriptorHygiene.markOpenDescriptorsCloseOnExec()
-        process.startProcess(executable: command.executable.path, environment: environment, execName: command.argv0,
-                             currentDirectory: directory.path)
+        process.startProcess(executable: command.executable.path, args: script.map(command.arguments(running:)) ?? [],
+                             environment: environment, execName: command.argv0, currentDirectory: directory.path)
         // startProcess reports a failed forkpty only by leaving shellPid unset.
         guard process.shellPid != 0 else {
             self.output = nil
@@ -174,15 +208,22 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
     }
 
     var hasRunningCommand: Bool {
-        guard let process, exit != nil, let foreground = foregroundGroup(of: process) else { return false }
+        guard let process, exit != nil, !isReaped, let foreground = foregroundGroup(of: process) else { return false }
         return foreground != process.shellPid
     }
 
     func close() async {
-        // exit is cleared once the shell ended, so from here on its process ID isn't reaped yet.
         guard let process, exit != nil else { return }
         exit = nil
         output = nil
+        guard !isReaped else { return }
+        if script != nil {
+            let reaper = CommandReaper(shell: process.shellPid)
+            reaper.hangUp()
+            process.terminate()
+            await reaper.waitForExit()
+            return
+        }
         let reaper = ShellReaper(pid: process.shellPid)
         reaper.hangUp(foreground: foregroundGroup(of: process))
         // Closes SwiftTerm's side and stops its exit monitoring. An interactive shell can ignore the SIGTERM it sends.
@@ -199,14 +240,40 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
 
     nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         MainActor.assumeIsolated {
-            let exit = self.exit
-            self.exit = nil
-            exit?(ShellExit(waitStatus: exitCode ?? 0))
+            isReaped = true
+            let status = ShellExit(waitStatus: exitCode ?? 0)
+            guard script != nil else { return reportExit(status) }
+            Task {
+                await waitForRemainingOutput(of: source)
+                reportExit(status)
+            }
         }
     }
 
+    private func reportExit(_ status: ShellExit) {
+        let exit = self.exit
+        self.exit = nil
+        exit?(status)
+    }
+
+    /// Returns once everything the process wrote was passed to output. SwiftTerm clears childfd when it read the end of
+    /// the output, after it queued the last of it on the main queue.
+    private func waitForRemainingOutput(of process: LocalProcess) async {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while process.childfd != -1, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        repeat {
+            receivedOutput = false
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        } while receivedOutput && process.childfd == -1
+    }
+
     nonisolated func dataReceived(slice: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { output?(slice) }
+        MainActor.assumeIsolated {
+            receivedOutput = true
+            output?(slice)
+        }
     }
 
     nonisolated func getWindowSize() -> winsize {

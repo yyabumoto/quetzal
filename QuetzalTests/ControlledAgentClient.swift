@@ -9,7 +9,8 @@ actor ControlledAgentClient: AgentClient {
     private var startCall: CheckedContinuation<String, Error>?
     private var turnCall: CheckedContinuation<String, Error>?
     private var startedWorktree: URL?
-    private var sentText: String?
+    /// Every text startTurn was called with.
+    private(set) var sentTexts: [String] = []
     private var startWaiters: [CheckedContinuation<URL?, Never>] = []
     private var turnWaiters: [CheckedContinuation<String?, Never>] = []
     private(set) var isClosed = false
@@ -39,7 +40,7 @@ actor ControlledAgentClient: AgentClient {
 
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String {
         guard !isClosed else { throw CancellationError() }
-        sentText = text
+        sentTexts.append(text)
         for waiter in turnWaiters { waiter.resume(returning: text) }
         turnWaiters.removeAll()
         return try await withCheckedThrowingContinuation { turnCall = $0 }
@@ -58,7 +59,7 @@ actor ControlledAgentClient: AgentClient {
 
     /// Returns the text startTurn was called with, waiting until it is called. nil if the client closed first.
     func waitForTurn() async -> String? {
-        if let sentText { return sentText }
+        if let sentText = sentTexts.last { return sentText }
         if isClosed { return nil }
         return await withCheckedContinuation { turnWaiters.append($0) }
     }
