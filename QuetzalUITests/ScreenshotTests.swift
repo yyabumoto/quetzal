@@ -470,15 +470,33 @@ final class ScreenshotTests: XCTestCase {
         // between every pair of screenshots.
         let excluded = (app.progressIndicators.allElementsBoundByIndex
             + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
+        // Liquid Glass can reflect a spinner into neighboring surfaces. The reflected pixels changed
+        // by at most three 8-bit channel levels in the starting-dark fixture.
+        let tolerance = excluded.isEmpty ? 0 : 3
         let deadline = Date().addingTimeInterval(timeout)
         var previous: Data?
         while true {
             let screenshot = window.screenshot()
             let pixels = comparablePixels(of: screenshot, window: window.frame, excluding: excluded)
-            if let pixels, pixels == previous { return (screenshot.pngRepresentation, true, excluded.count) }
+            if let pixels, let previous, pixelsMatch(pixels, previous, tolerance: tolerance) {
+                return (screenshot.pngRepresentation, true, excluded.count)
+            }
             guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }
             previous = pixels
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    private func pixelsMatch(_ current: Data, _ previous: Data, tolerance: Int) -> Bool {
+        if current == previous { return true }
+        guard tolerance > 0, current.count == previous.count else { return false }
+        return current.withUnsafeBytes { (currentBytes: UnsafeRawBufferPointer) in
+            previous.withUnsafeBytes { (previousBytes: UnsafeRawBufferPointer) in
+                for index in currentBytes.indices {
+                    if abs(Int(currentBytes[index]) - Int(previousBytes[index])) > tolerance { return false }
+                }
+                return true
+            }
         }
     }
 
