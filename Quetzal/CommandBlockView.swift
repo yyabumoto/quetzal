@@ -71,10 +71,9 @@ private struct CommandOutputView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollPosition($position)
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 1
-        } action: { _, isAtEnd in
-            if isAtEnd { follows = true } else if position.isPositionedByUser { follows = false }
+        .onScrollGeometryChange(for: OutputGeometry.self, of: { OutputGeometry($0) }) { old, new in
+            // Growing text also leaves the end until it is scrolled to, so only a smaller offset means the user scrolled up.
+            if new.isAtEnd { follows = true } else if new.offset < old.offset { follows = false }
         }
         .onChange(of: text) { if follows { position.scrollTo(edge: .bottom) } }
         // At the end of longer output, one point less hides the bottom edge of the line above the first visible one.
@@ -84,6 +83,16 @@ private struct CommandOutputView: View {
             Text(verbatim: Array(repeating: "0", count: 12).joined(separator: "\n")).commandFont().fixedSize().hidden()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { maxHeight = $0 }
         }
+    }
+}
+
+private nonisolated struct OutputGeometry: Equatable {
+    let offset: CGFloat
+    let isAtEnd: Bool
+
+    init(_ geometry: ScrollGeometry) {
+        offset = geometry.contentOffset.y
+        isAtEnd = offset + geometry.containerSize.height >= geometry.contentSize.height - 1
     }
 }
 

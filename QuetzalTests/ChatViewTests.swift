@@ -111,6 +111,70 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(isAtEnd())
     }
 
+    func testOutputFollowsAgainAfterTheUserScrollsBackToItsEnd() async throws {
+        let connection = FakeTerminalConnection()
+        let block = CommandBlock(id: CommandBlock.ID(message: UUID(), script: "ls", occurrence: 0))
+        let run = CommandRun(block: block, worktree: URL(fileURLWithPath: "/temporary/work"), connection: connection, onEnd: { _ in })
+        host(VStack {
+            CommandBlockView(block: block, run: run, onRun: {}, onOpen: { _ in })
+            Spacer()
+        })
+        func scroll() -> NSScrollView? { views(NSScrollView.self, in: window?.contentView).first }
+        func offset() -> CGFloat { scroll()?.contentView.bounds.minY ?? -1 }
+        func hiddenHeight() -> CGFloat {
+            guard let scroll = scroll(), let document = scroll.documentView else { return .infinity }
+            return document.frame.height - scroll.contentView.bounds.maxY
+        }
+        /// Turns the scroll wheel up by lines.
+        func scrollUp(lines: Int32) async throws {
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines,
+                                              wheel2: 0, wheel3: 0))
+            try XCTUnwrap(scroll()).scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            try await settle()
+        }
+        /// Moves the visible part as dragging the scroller's knob does.
+        func drag(to offset: CGFloat) async throws {
+            let scroll = try XCTUnwrap(scroll())
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle()
+        }
+        var written = 0
+        func write(_ count: Int) async throws {
+            let lines = (written + 1)...(written + count)
+            written += count
+            connection.write(lines.map { "\($0)\r\n" }.joined())
+            try await waitFor { run.output.text.hasSuffix("\n\(lines.upperBound)") }
+            try await settle()
+        }
+        try await write(40)
+        XCTAssertLessThan(hiddenHeight(), 2)
+
+        try await scrollUp(lines: 6)
+        let scrolledUp = offset()
+        XCTAssertGreaterThan(hiddenHeight(), 30)
+        try await write(5)
+        XCTAssertEqual(offset(), scrolledUp, accuracy: 1, "Output that the user scrolled up in must stay where it is.")
+
+        try await drag(to: offset() + hiddenHeight())
+        XCTAssertLessThan(hiddenHeight(), 2)
+        for _ in 0..<3 {
+            try await write(5)
+            XCTAssertLessThan(hiddenHeight(), 2, "Output scrolled back to its end must follow it again.")
+        }
+
+        try await drag(to: offset() - 60)
+        let draggedUp = offset()
+        try await write(5)
+        XCTAssertEqual(offset(), draggedUp, accuracy: 1, "Output that the user dragged up in must stay where it is.")
+
+        try await drag(to: offset() + hiddenHeight())
+        connection.write("\(written + 1)")
+        connection.end(.status(0))
+        try await settle()
+        XCTAssertLessThan(hiddenHeight(), 2)
+    }
+
     // MARK: Scrolling
 
     /// Shows a closed session whose history has the given number of exchanges and then a response that ends with a command.
