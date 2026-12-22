@@ -59,6 +59,10 @@ final class ScreenshotTests: XCTestCase {
     func testSessionDisconnectedDark() { captureSessionDisconnected("dark") }
     func testSessionRestoredLight() { captureSessionRestored("light") }
     func testSessionRestoredDark() { captureSessionRestored("dark") }
+    func testMarkdownReplyLight() { captureMarkdownReply("light", narrow: false) }
+    func testMarkdownReplyDark() { captureMarkdownReply("dark", narrow: false) }
+    func testMarkdownReplyNarrowLight() { captureMarkdownReply("light", narrow: true) }
+    func testMarkdownReplyNarrowDark() { captureMarkdownReply("dark", narrow: true) }
     func testReusedWorktreePathLight() { captureReusedWorktreePath("light") }
     func testReusedWorktreePathDark() { captureReusedWorktreePath("dark") }
     func testHistoryUnavailableLight() { captureHistoryUnavailable("light") }
@@ -300,6 +304,27 @@ final class ScreenshotTests: XCTestCase {
     private func captureSessionRestored(_ appearance: String) {
         capture("session-restored", appearance) { app in
             [.exists(app.staticTexts[Self.firstReply]), .enabled(composer(app)), .exists(app.buttons["Send"])]
+        }
+    }
+
+    private func captureMarkdownReply(_ appearance: String, narrow: Bool) {
+        capture(narrow ? "markdown-reply-narrow" : "markdown-reply", appearance) { app in
+            var conditions: [Condition] = [
+                .exists(app.staticTexts["Export a report"]),
+                .enabled(app.buttons["Copy"]),
+                .exists(output("let options = ExportOptions(", in: app)),
+                .exists(app.staticTexts["Format"]),
+                .exists(app.staticTexts[narrow ? "Claude" : "Codex"].firstMatch)
+            ]
+            if narrow {
+                conditions.append(.exists(app.buttons["Send"]))
+                conditions.append(Condition {
+                    let frame = app.windows.firstMatch.frame
+                    return abs(frame.width - 780) < 1 && frame.contains(app.buttons["Copy"].frame)
+                        && frame.contains(app.buttons["Send"].frame)
+                })
+            }
+            return conditions
         }
     }
 

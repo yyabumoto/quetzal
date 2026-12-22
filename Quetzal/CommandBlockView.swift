@@ -12,7 +12,7 @@ struct CommandBlockView: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: block.script).commandFont().textSelection(.enabled)
+                ReplyCodeView(code: block.script + "\n")
                 controls
                 if let run { result(of: run) }
             }
