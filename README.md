@@ -14,7 +14,7 @@ Quetzal is a native macOS app for chatting with [Claude Code](https://docs.claud
 
 1. Download `Quetzal-<version>.dmg` from the [latest release](https://github.com/yyabumoto/quetzal/releases/latest).
 2. Open the DMG and drag Quetzal to the Applications folder.
-3. Open Quetzal from the Applications folder. macOS blocks the first launch because the app isn't notarized. Close the warning without moving the app to the Trash.
+3. Open Quetzal from the Applications folder. macOS blocks the first launch because the app isn't notarized. In the warning, click **Done**, not **Move to Trash**, which removes the app.
 4. Open System Settings > Privacy & Security, scroll down to Security, and click **Open Anyway** for Quetzal. The button is available for about an hour after you try to open the app.
 5. Confirm that you want to open Quetzal, and enter your login password if macOS asks for it.
 
