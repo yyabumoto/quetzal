@@ -529,12 +529,12 @@ final class ScreenshotTests: XCTestCase {
 
     /// The screenshot's RGBA pixels with each excluded frame (in screen points) painted over. nil if the image can't be read.
     private func comparablePixels(of screenshot: XCUIScreenshot, window: CGRect, excluding frames: [CGRect]) -> Data? {
-        guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil), window.width > 0,
+        guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let scale = screenScale(of: window),
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                       bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let scale = CGFloat(image.width) / window.width
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         for frame in frames {
             // Element frames are top-left based; the bitmap context is bottom-left based.
@@ -544,6 +544,20 @@ final class ScreenshotTests: XCTestCase {
         }
         guard let data = context.data else { return nil }
         return Data(bytes: data, count: image.height * image.width * 4)
+    }
+
+    /// Pixels per point of the screen showing most of the window. The screenshot can't tell: it leaves out the part of
+    /// the window outside the screen, and its image's size is in pixels.
+    private func screenScale(of window: CGRect) -> CGFloat? {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { return nil }
+        // Element frames are top-left based; screen frames are bottom-left based.
+        let frame = CGRect(x: window.minX, y: primary.frame.maxY - window.maxY, width: window.width, height: window.height)
+        func visibleArea(_ screen: NSScreen) -> CGFloat {
+            let visible = screen.frame.intersection(frame)
+            return visible.width * visible.height
+        }
+        return screens.max { visibleArea($0) < visibleArea($1) }?.backingScaleFactor
     }
 
     // XCTNSPredicateExpectation stops evaluating a predicate once it holds, so separate

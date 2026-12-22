@@ -1,7 +1,9 @@
 import XCTest
 
+// XCTest runs classes in name order. This one runs after ScreenshotTests, because the next window opens where the last
+// one was, and a screenshot window that opens where Settings was can extend past the edge of a small screen.
 @MainActor
-final class NewWorktreeFolderWarningTests: XCTestCase {
+final class SettingsFolderWarningTests: XCTestCase {
     func testReturnUsesTheFolder() {
         let app = launch()
         app.typeKey(.return, modifierFlags: [])
