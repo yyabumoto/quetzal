@@ -119,6 +119,20 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(UIFixture.defaults.string(forKey: NewWorktreeLocation.key), "/Volumes/Work/worktrees")
     }
 
+    func testSettingsAsksBeforeUsingAFolderInAWorktree() async {
+        let inside = NewWorktreeFolderChoice(
+            folder: URL(fileURLWithPath: "/Users/example/Developer/fix-login/worktrees", isDirectory: true),
+            warning: .insideLinkedWorktree(worktree: "fix-login"))
+        let main = NewWorktreeFolderChoice(folder: UIFixture.folder, warning: .mainWorktree(repository: "quetzal"))
+        for (scenario, pending) in [(UIFixture.Scenario.settingsFolderInWorktree, inside), (.settingsFolderMainWorktree, main)] {
+            let models = await prepared(scenario)
+            XCTAssertTrue(fixture(scenario).showsSettings, "\(scenario)")
+            XCTAssertEqual(fixture(scenario).pendingFolder, pending, "\(scenario)")
+            XCTAssertTrue(models.repositories.entries.isEmpty, "The sidebar must stay empty.")
+            XCTAssertNil(UIFixture.defaults.string(forKey: NewWorktreeLocation.key), "\(scenario)")
+        }
+    }
+
     func testNewWorktreeFolderChosen() async {
         let models = await prepared(.newWorktreeFolderChosen)
         XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })

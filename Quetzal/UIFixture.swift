@@ -45,6 +45,8 @@ struct UIFixture: Equatable {
         case commandStopped = "command-stopped"
         case commandCouldntStart = "command-couldnt-start"
         case settingsFolderChosen = "settings-folder-chosen"
+        case settingsFolderInWorktree = "settings-folder-in-worktree"
+        case settingsFolderMainWorktree = "settings-folder-main-worktree"
         case newWorktreeFolderChosen = "new-worktree-folder-chosen"
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
     }
@@ -207,7 +209,8 @@ struct UIFixture: Equatable {
              .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
              .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
-             .closeTerminal, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing:
+             .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -236,7 +239,21 @@ struct UIFixture: Equatable {
     }
 
     /// The scenarios that show the content of the Settings window.
-    var showsSettings: Bool { scenario == .settings || scenario == .settingsFolderChosen }
+    var showsSettings: Bool {
+        [.settings, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree].contains(scenario)
+    }
+
+    /// The folder whose confirmation Settings opens with. Never read, so it doesn't have to exist.
+    var pendingFolder: NewWorktreeFolderChoice? {
+        switch scenario {
+        case .settingsFolderInWorktree:
+            NewWorktreeFolderChoice(folder: URL(fileURLWithPath: "/Users/example/Developer/fix-login/worktrees", isDirectory: true),
+                                    warning: .insideLinkedWorktree(worktree: "fix-login"))
+        case .settingsFolderMainWorktree:
+            NewWorktreeFolderChoice(folder: Self.folder, warning: .mainWorktree(repository: "quetzal"))
+        default: nil
+        }
+    }
 
     /// The folder chosen for new worktrees. Never read, so it doesn't have to exist.
     static let chosenFolder = URL(fileURLWithPath: "/Volumes/Work/worktrees", isDirectory: true)
@@ -335,7 +352,8 @@ struct UIFixture: Equatable {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
-             .commandCouldntStart, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
+             .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
         }
     }
 
@@ -669,7 +687,8 @@ struct UIFixture: Equatable {
                  .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected,
                  .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
-             .closeTerminal, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: true
+             .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
@@ -841,7 +860,8 @@ struct UIFixtureRoot: View {
     var body: some View {
         if fixture.showsSettings {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
-            SettingsView()
+            SettingsView(pendingFolder: fixture.pendingFolder)
+                .environment(repositories)
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
