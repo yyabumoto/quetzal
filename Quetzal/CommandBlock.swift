@@ -29,6 +29,7 @@ nonisolated struct AgentText: Equatable, Sendable {
 
     private struct Placement: Equatable {
         let block: CommandBlock
+        let openingLine: Int
         /// UTF-8 offsets in text, from the opening fence to the end of the closing fence's line.
         let range: Range<Int>
     }
@@ -60,6 +61,10 @@ nonisolated struct AgentText: Equatable, Sendable {
     mutating func finish() {
         checked = text.utf8.count
         placements = Self.placements(in: text, message: message)
+    }
+
+    var commandsByOpeningLine: [Int: CommandBlock] {
+        Dictionary(placements.map { ($0.openingLine, $0.block) }, uniquingKeysWith: { first, _ in first })
     }
 
     var segments: [Segment] {
@@ -118,7 +123,8 @@ nonisolated struct AgentText: Equatable, Sendable {
             let occurrence = occurrences[script, default: 0]
             occurrences[script] = occurrence + 1
             let id = CommandBlock.ID(message: message, script: script, occurrence: occurrence)
-            placements.append(Placement(block: CommandBlock(id: id), range: fence..<closing.end))
+            placements.append(Placement(block: CommandBlock(id: id), openingLine: position.startLine,
+                                        range: fence..<closing.end))
         }
         return placements
     }

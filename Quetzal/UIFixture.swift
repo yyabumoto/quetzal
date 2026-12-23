@@ -14,6 +14,8 @@ struct UIFixture: Equatable {
         case removalFailed = "removal-failed"
         case worktreeKept = "worktree-kept"
         case sessionInProgress = "session-in-progress"
+        case markdownReply = "markdown-reply"
+        case markdownReplyNarrow = "markdown-reply-narrow"
         case pendingApproval = "pending-approval"
         case errorNotice = "error-notice"
         case settings
@@ -74,7 +76,9 @@ struct UIFixture: Equatable {
         return value
     }
 
-    static let windowSize = CGSize(width: 960, height: 640)
+    var windowSize: CGSize {
+        CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
+    }
 
     static let folder = URL(fileURLWithPath: "/Users/example/Developer/quetzal", isDirectory: true)
     static let sidebarWorktree = URL(fileURLWithPath: "/Users/example/Developer/quetzal-sidebar", isDirectory: true)
@@ -145,6 +149,30 @@ struct UIFixture: Equatable {
 
     static let firstPrompt = "Summarize the open issues in this repository."
     static let firstReply = "There are three open issues: the sidebar empty state, the status line layout, and screenshot capture."
+    static let markdownPrompt = "Show me the report formats."
+    static let markdownName = "Report formats"
+    static let markdownReply = """
+        ## Export a report
+
+        Use **JSON** for scripts and *CSV* for spreadsheets. See the [format guide](https://example.com/formats).
+
+        1. Choose a format.
+        2. Save the report.
+           - Pass `--pretty` to indent JSON.
+
+        > Reports include the selected fields.
+
+        ```swift
+        let options = ExportOptions(
+            fields: [.identifier, .title, .updatedAt, .owner, .category, .status, .description, .source]
+        )
+        ```
+
+        | Format | File extension | Recommended destination |
+        | :----- | :------------- | :---------------------- |
+        | JSON | `.json` | Build automation, command-line integrations, and archived reports |
+        | CSV | `.csv` | Spreadsheets |
+        """
     static let progressPrompt = "Start with the sidebar empty state."
     static let progressReply = "The empty state uses ContentUnavailableView with an Open Repository button. I'll add a test for it next."
     static let approvalPrompt = "Run the unit tests."
@@ -205,12 +233,15 @@ struct UIFixture: Equatable {
         switch scenario {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
              .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
-             .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
+             .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow,
+             .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
+        case .markdownReply:
+            return [(Self.markdownPrompt, FixtureTurn(reply: Self.markdownReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
         case .errorNotice:
@@ -329,11 +360,11 @@ struct UIFixture: Equatable {
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
         case .reusedWorktreePath: return [quetzal]
-        case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable, .historyLoading,
+        case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
-             .removalFailed, .worktreeKept, .sessionInProgress, .pendingApproval, .errorNotice, .settings, .commandNotRun,
+             .removalFailed, .worktreeKept, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
         }
@@ -506,7 +537,7 @@ struct UIFixture: Equatable {
 
     /// The scenarios that list sessions under the worktrees of quetzal and dotfiles, as in the issue's mockups.
     var listsSessions: Bool {
-        showsTerminal || [.sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .historyUnavailable,
+        showsTerminal || [.sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable,
                           .historyLoading, .sessionResuming, .closeSession].contains(scenario)
     }
 
@@ -520,9 +551,9 @@ struct UIFixture: Equatable {
         scenario == .closeTerminal ? GitWorktree(directory: Self.copyWorktree, isPrunable: false) : nil
     }
 
-    /// The scenarios that select the closed "Review PR #46" session.
+    /// The scenarios that select the closed session.
     private var selectsClosedSession: Bool {
-        [.sessionRestored, .historyUnavailable, .historyLoading, .sessionResuming].contains(scenario)
+        [.sessionRestored, .markdownReplyNarrow, .historyUnavailable, .historyLoading, .sessionResuming].contains(scenario)
     }
 
     static let dotfilesID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000002")!)
@@ -551,7 +582,11 @@ struct UIFixture: Equatable {
                                turns: [FixtureTurn], disconnect: String? = nil, sessions: SessionStore,
                                deadline: ContinuousClock.Instant) async -> SessionID? {
         let scenario = scenario
-        let history: [HistoryEntry] = [.user(Self.firstPrompt), .agent(Self.firstReply)], failure = Self.historyFailure
+        let restoredMarkdown = scenario == .markdownReplyNarrow && name == Self.markdownName
+        let history: [HistoryEntry] = restoredMarkdown
+            ? [.user(Self.markdownPrompt), .agent(Self.markdownReply)]
+            : [.user(Self.firstPrompt), .agent(Self.firstReply)]
+        let failure = Self.historyFailure
         let session = ChatSession(namer: .fallbackOnly, connect: { _, _ in
             FixtureAgentClient(turns: turns, disconnectAfterLastTurn: disconnect, holdsResume: scenario == .sessionResuming)
         }, readHistory: { _, _, _ in
@@ -563,8 +598,9 @@ struct UIFixture: Equatable {
             }
             return history
         })
-        await session.start(worktree: worktree, settings: Self.settings, executable: URL(fileURLWithPath: "/usr/bin/false"),
-                            provider: .codex, title: name)
+        let settings = restoredMarkdown ? ModelSettings(model: "sonnet", effort: "medium") : Self.settings
+        await session.start(worktree: worktree, settings: settings, executable: URL(fileURLWithPath: "/usr/bin/false"),
+                            provider: restoredMarkdown ? .claudeCode : .codex, title: name)
         for prompt in prompts {
             guard await wait(until: deadline, for: { session.phase == .ready }) else { return nil }
             await session.send(prompt)
@@ -586,7 +622,8 @@ struct UIFixture: Equatable {
         guard let copy = repositories.target(for: .worktree(Self.quetzalID, Self.copyWorktree)),
               let main = repositories.target(for: .worktree(Self.quetzalID, Self.folder)),
               case .existing(let dotfiles, _)? = repositories.target(for: .worktree(Self.dotfilesID, Self.dotfiles)),
-              let closed = await listedSession(Self.closedName, in: Self.folder, repository: Self.quetzalID,
+              let closed = await listedSession(scenario == .markdownReplyNarrow ? Self.markdownName : Self.closedName,
+                                               in: Self.folder, repository: Self.quetzalID,
                                                identity: main.repository.identity,
                                                prompts: [Self.firstPrompt], turns: [FixtureTurn(reply: Self.firstReply)],
                                                sessions: sessions, deadline: deadline),
@@ -667,10 +704,11 @@ struct UIFixture: Equatable {
             case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
                  .removing, .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded,
                  .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected,
-                 .sessionRestored, .reusedWorktreePath, .historyUnavailable, .historyLoading,
+                 .sessionRestored, .markdownReplyNarrow, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
+            case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
             case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
@@ -862,7 +900,7 @@ struct UIFixtureRoot: View {
                 }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
-                .frame(width: UIFixture.windowSize.width, height: UIFixture.windowSize.height)
+                .frame(width: fixture.windowSize.width, height: fixture.windowSize.height)
         }
     }
 }

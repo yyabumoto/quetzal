@@ -35,6 +35,10 @@ final class ChatViewTests: XCTestCase {
         return (view as? View).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
     }
 
+    private func verticalScrollViews(in view: NSView?) -> [NSScrollView] {
+        views(NSScrollView.self, in: view).filter(\.hasVerticalScroller)
+    }
+
     func testSendingAResultKeepsFocusAndTheTextBeingConverted() async throws {
         let client = ControlledAgentClient(), connection = FakeTerminalConnection()
         let session = ChatSession(namer: .fallbackOnly, connect: { _, _ in client }, makeCommand: { _ in connection })
@@ -86,7 +90,7 @@ final class ChatViewTests: XCTestCase {
             CommandBlockView(block: block, run: run, onRun: {}, onOpen: { _ in })
             Spacer()
         })
-        func scroll() -> NSScrollView? { views(NSScrollView.self, in: window?.contentView).first }
+        func scroll() -> NSScrollView? { verticalScrollViews(in: window?.contentView).first }
         func height() -> CGFloat { scroll()?.contentView.bounds.height ?? 0 }
         func isAtEnd() -> Bool {
             guard let scroll = scroll(), let document = scroll.documentView else { return false }
@@ -119,7 +123,7 @@ final class ChatViewTests: XCTestCase {
             CommandBlockView(block: block, run: run, onRun: {}, onOpen: { _ in })
             Spacer()
         })
-        func scroll() -> NSScrollView? { views(NSScrollView.self, in: window?.contentView).first }
+        func scroll() -> NSScrollView? { verticalScrollViews(in: window?.contentView).first }
         func offset() -> CGFloat { scroll()?.contentView.bounds.minY ?? -1 }
         func hiddenHeight() -> CGFloat {
             guard let scroll = scroll(), let document = scroll.documentView else { return .infinity }
@@ -200,7 +204,7 @@ final class ChatViewTests: XCTestCase {
     private static let statusHeight: CGFloat = 24
 
     /// The scroll view of the conversation, which contains those of the outputs.
-    private var conversation: NSScrollView? { views(NSScrollView.self, in: window?.contentView).first }
+    private var conversation: NSScrollView? { verticalScrollViews(in: window?.contentView).first }
     private var offset: CGFloat { conversation?.contentView.bounds.minY ?? -1 }
     /// How far the end of the conversation is below the visible part.
     private var hiddenHeight: CGFloat {
@@ -213,7 +217,7 @@ final class ChatViewTests: XCTestCase {
     private var roomBelowOutput: CGFloat {
         guard let conversation else { return -.infinity }
         let bottom = conversation.convert(conversation.bounds, to: nil).minY
-        let outputs = views(NSScrollView.self, in: conversation.documentView).map { $0.convert($0.bounds, to: nil).minY }
+        let outputs = verticalScrollViews(in: conversation.documentView).map { $0.convert($0.bounds, to: nil).minY }
         return (outputs.min() ?? -.infinity) - bottom
     }
 
