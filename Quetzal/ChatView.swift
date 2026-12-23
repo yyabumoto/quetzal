@@ -114,24 +114,22 @@ struct ChatView: View {
 
     private func content(of message: ChatSession.Message) -> some View {
         let isUser = message.author == .user
-        let segments = message.content?.segments ?? [.text(message.text)]
         return VStack(alignment: isUser ? .trailing : .leading, spacing: 12) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                switch segment {
-                case .text(let text):
-                    Text(verbatim: text)
-                        .multilineTextAlignment(isUser ? .trailing : .leading)
-                        .textSelection(.enabled)
-                case .command(let block):
+            if let text = message.content {
+                ReplyMarkdownView(text: text) { block in
                     commandBlock(block, run: session.commands[block.id])
                 }
+            } else {
+                Text(verbatim: message.text)
+                    .multilineTextAlignment(isUser ? .trailing : .leading)
+                    .textSelection(.enabled)
             }
             // Keeps Stop reachable when the final text of a response changed a command that runs.
             ForEach(session.detachedRuns(of: message)) { commandBlock($0.block, run: $0) }
         }
     }
 
-    private func commandBlock(_ block: CommandBlock, run: CommandRun?) -> some View {
+    private func commandBlock(_ block: CommandBlock, run: CommandRun?) -> CommandBlockView {
         CommandBlockView(block: block, run: run, onRun: {
             if session.phase == .closed || session.phase == .disconnected { onResume() }
             session.run(block)

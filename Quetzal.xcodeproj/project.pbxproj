@@ -197,11 +197,16 @@
 			isa = PBXBuildFile;
 			productRef = E50000000000000000000002;
 		};
+		E60000000000000000000003 = {
+			isa = PBXBuildFile;
+			productRef = E60000000000000000000002;
+		};
 		01EECB016CDB493C8C6F9144 = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				E50000000000000000000003,
+				E60000000000000000000003,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -227,7 +232,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.github.yyabumoto.Quetzal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -254,7 +259,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.github.yyabumoto.Quetzal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -293,6 +298,7 @@
 			name = Quetzal;
 			packageProductDependencies = (
 				E50000000000000000000002,
+				E60000000000000000000002,
 			);
 			productName = Quetzal;
 			productReference = 78C1C073E792416D9F8FEA2A;
@@ -435,6 +441,19 @@
 			package = E50000000000000000000001;
 			productName = SwiftTerm;
 		};
+		E60000000000000000000001 = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/swiftlang/swift-markdown.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.9.0;
+			};
+		};
+		E60000000000000000000002 = {
+			isa = XCSwiftPackageProductDependency;
+			package = E60000000000000000000001;
+			productName = Markdown;
+		};
 		DAF84FDFAF064F9FA814326B = {
 			isa = PBXProject;
 			attributes = {
@@ -458,6 +477,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				E50000000000000000000001,
+				E60000000000000000000001,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = C9AF4CDBB9BE4E76902B0C7F;

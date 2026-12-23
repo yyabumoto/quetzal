@@ -59,6 +59,10 @@ final class ScreenshotTests: XCTestCase {
     func testSessionDisconnectedDark() { captureSessionDisconnected("dark") }
     func testSessionRestoredLight() { captureSessionRestored("light") }
     func testSessionRestoredDark() { captureSessionRestored("dark") }
+    func testMarkdownReplyLight() { captureMarkdownReply("light", narrow: false) }
+    func testMarkdownReplyDark() { captureMarkdownReply("dark", narrow: false) }
+    func testMarkdownReplyNarrowLight() { captureMarkdownReply("light", narrow: true) }
+    func testMarkdownReplyNarrowDark() { captureMarkdownReply("dark", narrow: true) }
     func testReusedWorktreePathLight() { captureReusedWorktreePath("light") }
     func testReusedWorktreePathDark() { captureReusedWorktreePath("dark") }
     func testHistoryUnavailableLight() { captureHistoryUnavailable("light") }
@@ -330,6 +334,27 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    private func captureMarkdownReply(_ appearance: String, narrow: Bool) {
+        capture(narrow ? "markdown-reply-narrow" : "markdown-reply", appearance) { app in
+            var conditions: [Condition] = [
+                .exists(app.staticTexts["Export a report"]),
+                .enabled(app.buttons["Copy"]),
+                .exists(output("let options = ExportOptions(", in: app)),
+                .exists(app.staticTexts["Format"]),
+                .exists(app.staticTexts[narrow ? "Claude" : "Codex"].firstMatch)
+            ]
+            if narrow {
+                conditions.append(.exists(app.buttons["Send"]))
+                conditions.append(Condition {
+                    let frame = app.windows.firstMatch.frame
+                    return abs(frame.width - 780) < 1 && frame.contains(app.buttons["Copy"].frame)
+                        && frame.contains(app.buttons["Send"].frame)
+                })
+            }
+            return conditions
+        }
+    }
+
     private func captureReusedWorktreePath(_ appearance: String) {
         capture("reused-worktree-path", appearance) { app in
             [.exists(app.staticTexts["Review the current worktree"]), .absent(app.staticTexts["Update the old project"])]
@@ -464,12 +489,17 @@ final class ScreenshotTests: XCTestCase {
         return terminal.exists ? terminal.value as? String ?? "" : ""
     }
 
+    /// Keeps the caret drawn for longer than any test runs. It otherwise blinks once a second, so screenshots
+    /// taken about half a second apart would all differ from the one before.
+    private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
+                                      "-NSTextInsertionPointBlinkPeriodOff", "0"]
+
     private func capture(_ scenario: String, _ appearance: String,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
-                               "-ApplePersistenceIgnoreState", "YES"]
+                               "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(scenario)-\(appearance) did not reach its final state")
@@ -493,8 +523,7 @@ final class ScreenshotTests: XCTestCase {
     ) -> (png: Data, settled: Bool, excluded: Int) {
         let window = app.windows.firstMatch
         // Query the spinners once: the conditions have already been met, and querying them
-        // on every pass slows each pass enough that the composer's blinking caret can differ
-        // between every pair of screenshots.
+        // on every pass would slow each pass.
         let excluded = (app.progressIndicators.allElementsBoundByIndex
             + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
         // Liquid Glass can reflect a spinner into neighboring surfaces. The reflected pixels changed
@@ -530,7 +559,7 @@ final class ScreenshotTests: XCTestCase {
     /// The screenshot's RGBA pixels with each excluded frame (in screen points) painted over. nil if the image can't be read.
     private func comparablePixels(of screenshot: XCUIScreenshot, window: CGRect, excluding frames: [CGRect]) -> Data? {
         guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let scale = screenScale(of: window),
+              let scale = screenScale(at: window),
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                       bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -546,18 +575,19 @@ final class ScreenshotTests: XCTestCase {
         return Data(bytes: data, count: image.height * image.width * 4)
     }
 
-    /// Pixels per point of the screen showing most of the window. The screenshot can't tell: it leaves out the part of
-    /// the window outside the screen, and its image's size is in pixels.
-    private func screenScale(of window: CGRect) -> CGFloat? {
-        let screens = NSScreen.screens
-        guard let primary = screens.first else { return nil }
-        // Element frames are top-left based; screen frames are bottom-left based.
-        let frame = CGRect(x: window.minX, y: primary.frame.maxY - window.maxY, width: window.width, height: window.height)
-        func visibleArea(_ screen: NSScreen) -> CGFloat {
-            let visible = screen.frame.intersection(frame)
-            return visible.width * visible.height
+    /// The pixels per point of the screen showing most of window, or nil when none shows it. Dividing the
+    /// screenshot's width by the window's doesn't give it: the part of a window beyond the screen's edge is missing
+    /// from the screenshot.
+    private func screenScale(at window: CGRect) -> CGFloat? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        // Element frames are measured down from the top of the primary screen, and screen frames up from its bottom.
+        let flipped = CGRect(x: window.minX, y: primary.frame.maxY - window.maxY, width: window.width, height: window.height)
+        let shown = NSScreen.screens.map { screen -> (area: CGFloat, scale: CGFloat) in
+            let part = screen.frame.intersection(flipped)
+            return (part.width * part.height, screen.backingScaleFactor)
         }
-        return screens.max { visibleArea($0) < visibleArea($1) }?.backingScaleFactor
+        guard let best = shown.max(by: { $0.area < $1.area }), best.area > 0 else { return nil }
+        return best.scale
     }
 
     // XCTNSPredicateExpectation stops evaluating a predicate once it holds, so separate
