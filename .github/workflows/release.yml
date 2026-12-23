@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  workflow_run:
+    workflows: [Build, UI Tests]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  queue: max
+
+env:
+  COMMIT: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  plan:
+    name: Plan
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      previous: ${{ steps.plan.outputs.previous }}
+    steps:
+      - name: Check Build and UI Tests
+        id: checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=true
+          for workflow in build.yml ui-tests.yml; do
+            conclusion=$(gh run list --workflow "$workflow" --commit "$COMMIT" --branch main --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+            echo "$workflow for $COMMIT: ${conclusion:-not completed}"
+            if [ "$conclusion" != success ]; then
+              passed=false
+            fi
+          done
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.checks.outputs.passed == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Plan the release
+        id: plan
+        if: steps.checks.outputs.passed == 'true'
+        run: |
+          plan=$(.github/scripts/plan-release.sh "$COMMIT")
+          echo "$plan" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Show Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Install the Metal Toolchain
+        run: |
+          xcodebuild -showComponent MetalToolchain || true
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Archive
+        run: |
+          xcodebuild archive \
+            -project Quetzal.xcodeproj \
+            -scheme Quetzal \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -archivePath "$RUNNER_TEMP/Quetzal.xcarchive" \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS=arm64 \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD"
+
+      - name: Create the DMG
+        run: |
+          mkdir "$RUNNER_TEMP/dmg"
+          ditto "$RUNNER_TEMP/Quetzal.xcarchive/Products/Applications/Quetzal.app" "$RUNNER_TEMP/dmg/Quetzal.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname Quetzal -srcfolder "$RUNNER_TEMP/dmg" -format UDZO "$RUNNER_TEMP/Quetzal-$VERSION.dmg"
+
+      # macOS runners use Bash 3.2, where a failed [[ ]] doesn't stop the step.
+      - name: Check the app in the DMG
+        run: |
+          mkdir "$RUNNER_TEMP/mount"
+          hdiutil attach "$RUNNER_TEMP/Quetzal-$VERSION.dmg" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mount"
+          app="$RUNNER_TEMP/mount/Quetzal.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION" ]
+          [ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD" ]
+          [ "$(readlink "$RUNNER_TEMP/mount/Applications")" = /Applications ]
+          find "$app" -type f -print0 | while IFS= read -r -d '' file; do
+            case "$(file -b "$file")" in
+              *Mach-O*)
+                archs=$(lipo -archs "$file")
+                echo "$file: $archs"
+                [ "$archs" = arm64 ]
+                ;;
+            esac
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dmg
+          path: ${{ runner.temp }}/Quetzal-${{ env.VERSION }}.dmg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: [plan, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dmg
+          path: ${{ runner.temp }}/dmg
+
+      - name: Check that the plan still holds
+        run: |
+          plan=$(.github/scripts/plan-release.sh "$COMMIT")
+          if ! grep -Fxq "tag=$TAG" <<< "$plan"; then
+            echo "::error::$TAG is no longer the next release for $COMMIT. If the tag $TAG exists without a release, delete the tag first. Then re-run all jobs. See Releases in design/macos-build.md."
+            exit 1
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes=(--generate-notes)
+          if [ -n "$PREVIOUS" ]; then
+            notes+=(--notes-start-tag "$PREVIOUS")
+          fi
+          if ! gh release create "$TAG" "$RUNNER_TEMP/dmg/Quetzal-$VERSION.dmg" --target "$COMMIT" "${notes[@]}"; then
+            echo "::error::Publishing $TAG failed. Before re-running, check the releases and tags: if the tag $TAG exists without a release, delete the tag and re-run all jobs. If neither exists, re-run the failed jobs. See Releases in design/macos-build.md."
+            exit 1
+          fi
