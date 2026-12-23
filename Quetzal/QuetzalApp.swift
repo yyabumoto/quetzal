@@ -37,6 +37,7 @@ struct QuetzalApp: App {
                 }
                 .frame(width: 0, height: 0)
             }
+            .environment(repositories)
         }
     }
 

@@ -1,13 +1,16 @@
 import SwiftUI
 
 struct SettingsView: View {
+    /// The chosen folder whose alert is open when the view appears.
+    var pendingFolder: NewWorktreeFolderChoice? = nil
+
     var body: some View {
         Form {
             ForEach(Provider.allCases) { provider in
                 ProviderSettings(provider: provider)
             }
             NamingSettingsSection()
-            WorktreeSettingsSection()
+            WorktreeSettingsSection(pending: pendingFolder)
         }
         .formStyle(.grouped)
         .frame(width: 440)

@@ -101,6 +101,10 @@ final class ScreenshotTests: XCTestCase {
     func testCommandCouldntStartDark() { captureCommandCouldntStart("dark") }
     func testSettingsFolderChosenLight() { captureSettingsFolderChosen("light") }
     func testSettingsFolderChosenDark() { captureSettingsFolderChosen("dark") }
+    func testSettingsFolderInWorktreeLight() { captureSettingsFolderInWorktree("light") }
+    func testSettingsFolderInWorktreeDark() { captureSettingsFolderInWorktree("dark") }
+    func testSettingsFolderMainWorktreeLight() { captureSettingsFolderMainWorktree("light") }
+    func testSettingsFolderMainWorktreeDark() { captureSettingsFolderMainWorktree("dark") }
     func testNewWorktreeFolderChosenLight() { captureNewWorktreeFolderChosen("light") }
     func testNewWorktreeFolderChosenDark() { captureNewWorktreeFolderChosen("dark") }
     func testNewWorktreeFolderMissingLight() { captureNewWorktreeFolderMissing("light") }
@@ -230,6 +234,29 @@ final class ScreenshotTests: XCTestCase {
     private func captureSettingsFolderChosen(_ appearance: String) {
         capture("settings-folder-chosen", appearance) { app in
             [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Use Default"])]
+        }
+    }
+
+    private func captureSettingsFolderInWorktree(_ appearance: String) {
+        captureFolderWarning("settings-folder-in-worktree", appearance,
+                             title: "Use a folder inside the worktree “fix-login”?",
+                             message: "Removing “fix-login” can also delete the worktrees created in this folder, "
+                                 + "including uncommitted changes.")
+    }
+
+    private func captureSettingsFolderMainWorktree(_ appearance: String) {
+        captureFolderWarning("settings-folder-main-worktree", appearance,
+                             title: "Use the main worktree of “quetzal”?",
+                             message: "New worktrees will be created next to the repository's files and appear as "
+                                 + "untracked folders in Git.")
+    }
+
+    /// The previous location stays visible below the alert.
+    private func captureFolderWarning(_ scenario: String, _ appearance: String, title: String, message: String) {
+        capture(scenario, appearance) { app in
+            [.exists(staticText(title, in: app)), .exists(staticText(message, in: app)),
+             .enabled(app.windows.firstMatch.buttons["Use Folder"]), .enabled(app.windows.firstMatch.buttons["Cancel"]),
+             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
         }
     }
 
