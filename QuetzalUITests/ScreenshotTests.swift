@@ -437,12 +437,17 @@ final class ScreenshotTests: XCTestCase {
         return terminal.exists ? terminal.value as? String ?? "" : ""
     }
 
+    /// Keeps the caret drawn for longer than any test runs. It otherwise blinks once a second, so screenshots
+    /// taken about half a second apart would all differ from the one before.
+    private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
+                                      "-NSTextInsertionPointBlinkPeriodOff", "0"]
+
     private func capture(_ scenario: String, _ appearance: String,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
-                               "-ApplePersistenceIgnoreState", "YES"]
+                               "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(scenario)-\(appearance) did not reach its final state")
@@ -466,8 +471,7 @@ final class ScreenshotTests: XCTestCase {
     ) -> (png: Data, settled: Bool, excluded: Int) {
         let window = app.windows.firstMatch
         // Query the spinners once: the conditions have already been met, and querying them
-        // on every pass slows each pass enough that the composer's blinking caret can differ
-        // between every pair of screenshots.
+        // on every pass would slow each pass.
         let excluded = (app.progressIndicators.allElementsBoundByIndex
             + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
         // Liquid Glass can reflect a spinner into neighboring surfaces. The reflected pixels changed
@@ -502,12 +506,12 @@ final class ScreenshotTests: XCTestCase {
 
     /// The screenshot's RGBA pixels with each excluded frame (in screen points) painted over. nil if the image can't be read.
     private func comparablePixels(of screenshot: XCUIScreenshot, window: CGRect, excluding frames: [CGRect]) -> Data? {
-        guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil), window.width > 0,
+        guard let image = screenshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let scale = screenScale(at: window),
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                       bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let scale = CGFloat(image.width) / window.width
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         for frame in frames {
             // Element frames are top-left based; the bitmap context is bottom-left based.
@@ -517,6 +521,21 @@ final class ScreenshotTests: XCTestCase {
         }
         guard let data = context.data else { return nil }
         return Data(bytes: data, count: image.height * image.width * 4)
+    }
+
+    /// The pixels per point of the screen showing most of window, or nil when none shows it. Dividing the
+    /// screenshot's width by the window's doesn't give it: the part of a window beyond the screen's edge is missing
+    /// from the screenshot.
+    private func screenScale(at window: CGRect) -> CGFloat? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        // Element frames are measured down from the top of the primary screen, and screen frames up from its bottom.
+        let flipped = CGRect(x: window.minX, y: primary.frame.maxY - window.maxY, width: window.width, height: window.height)
+        let shown = NSScreen.screens.map { screen -> (area: CGFloat, scale: CGFloat) in
+            let part = screen.frame.intersection(flipped)
+            return (part.width * part.height, screen.backingScaleFactor)
+        }
+        guard let best = shown.max(by: { $0.area < $1.area }), best.area > 0 else { return nil }
+        return best.scale
     }
 
     // XCTNSPredicateExpectation stops evaluating a predicate once it holds, so separate
