@@ -31,7 +31,7 @@ final class NewWorktreeFolderWarningTests: XCTestCase {
                             mainLocation: MainWorktreeLocation = .confirmed) -> RepositoryWorktrees {
         let common = opened.appendingPathComponent(".git", isDirectory: true)
         return RepositoryWorktrees(openedFolder: opened,
-                                   identity: GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1),
+                                   identity: .repository(GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1)),
                                    entries: worktrees, mainLocation: mainLocation, newWorktree: .noOrigin)
     }
 

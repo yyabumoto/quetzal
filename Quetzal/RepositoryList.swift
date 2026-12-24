@@ -376,7 +376,7 @@ final class RepositoryList {
 }
 
 private extension RepositoryEntry {
-    var loadedIdentity: GitRepositoryIdentity? {
+    var loadedIdentity: OpenedFolderIdentity? {
         guard case .loaded(let repository) = contents else { return nil }
         return repository.identity
     }

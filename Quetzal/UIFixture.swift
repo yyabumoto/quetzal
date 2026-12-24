@@ -88,8 +88,8 @@ struct UIFixture: Equatable {
 
     static let repository = RepositoryWorktrees(
         openedFolder: folder,
-        identity: GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
-                                        device: 1, inode: 1),
+        identity: .repository(GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
+                                                    device: 1, inode: 1)),
         entries: [GitWorktree(directory: folder, isPrunable: false),
                   GitWorktree(directory: sidebarWorktree, isPrunable: false)],
         mainLocation: .confirmed,
@@ -107,8 +107,8 @@ struct UIFixture: Equatable {
     nonisolated static func repository(at folder: URL) -> RepositoryWorktrees {
         RepositoryWorktrees(
             openedFolder: folder,
-            identity: GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
-                                            device: 1, inode: 1),
+            identity: .repository(GitRepositoryIdentity(
+                commonDirectory: folder.appendingPathComponent(".git", isDirectory: true), device: 1, inode: 1)),
             entries: [GitWorktree(directory: folder, isPrunable: false)],
             mainLocation: .confirmed,
             newWorktree: .available(defaultBranch: "main", repositoryPath: "github.com/example/\(folder.lastPathComponent)")
@@ -596,7 +596,7 @@ struct UIFixture: Equatable {
 
     /// Starts a session named name in worktree, sends prompts, and hands it to the store as an accepted first request does.
     private func listedSession(_ name: String, in worktree: URL, repository: RepositoryID,
-                               identity: GitRepositoryIdentity, prompts: [String],
+                               identity: OpenedFolderIdentity, prompts: [String],
                                turns: [FixtureTurn], disconnect: String? = nil, sessions: SessionStore,
                                deadline: ContinuousClock.Instant) async -> SessionID? {
         let scenario = scenario

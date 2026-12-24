@@ -180,7 +180,7 @@ struct WorktreeSidebar: View {
     }
 
     private func sessionRow(_ record: SessionRecord, worktree: GitWorktree, in id: RepositoryID,
-                            identity: GitRepositoryIdentity) -> some View {
+                            identity: OpenedFolderIdentity) -> some View {
         HStack {
             Text(verbatim: record.name ?? record.provider.rawValue)
                 .lineLimit(1)
@@ -220,7 +220,7 @@ struct WorktreeSidebar: View {
 
     /// Moves a dropped session of the same worktree. Sessions of other worktrees and other text are ignored.
     private func moveSession(_ items: [String], before target: SessionID?, in worktree: GitWorktree,
-                             identity: GitRepositoryIdentity) {
+                             identity: OpenedFolderIdentity) {
         guard let item = items.first, item.hasPrefix(Self.sessionPayload),
               let uuid = UUID(uuidString: String(item.dropFirst(Self.sessionPayload.count))) else { return }
         let id = SessionID(uuid)

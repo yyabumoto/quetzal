@@ -6,9 +6,16 @@ nonisolated struct GitRepositoryIdentity: Equatable, Sendable {
     let inode: UInt64
 }
 
+/// What an opened folder belongs to.
+nonisolated enum OpenedFolderIdentity: Equatable, Sendable {
+    case repository(GitRepositoryIdentity)
+    /// A folder outside Git: its path with symbolic links resolved, standardized, as in SessionRecord.worktree.
+    case folder(String)
+}
+
 nonisolated struct RepositoryWorktrees: Sendable {
     let openedFolder: URL
-    let identity: GitRepositoryIdentity
+    let identity: OpenedFolderIdentity
     let entries: [GitWorktree]
     let mainLocation: MainWorktreeLocation
     let newWorktree: NewWorktreeSupport
@@ -138,8 +145,8 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         guard (try? await repositoryIdentity(in: folder)) == identity else {
             throw CatalogError.repositoryChanged
         }
-        return RepositoryWorktrees(openedFolder: folder, identity: identity, entries: entries, mainLocation: location,
-                                   newWorktree: support)
+        return RepositoryWorktrees(openedFolder: folder, identity: .repository(identity), entries: entries,
+                                   mainLocation: location, newWorktree: support)
     }
 
     func hasOrigin(in folder: URL) async throws -> Bool {

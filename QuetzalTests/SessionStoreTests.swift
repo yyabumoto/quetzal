@@ -21,8 +21,9 @@ final class SessionStoreTests: XCTestCase {
     private var index: SessionIndex { SessionIndex(url: folder.appendingPathComponent("Index/Sessions.json")) }
     private var worktreeA: URL { folder.appendingPathComponent("a", isDirectory: true) }
     private var worktreeB: URL { folder.appendingPathComponent("b", isDirectory: true) }
-    private var repositoryIdentity: GitRepositoryIdentity {
-        GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true), device: 1, inode: 1)
+    private var repositoryIdentity: OpenedFolderIdentity {
+        .repository(GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
+                                          device: 1, inode: 1))
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async throws {

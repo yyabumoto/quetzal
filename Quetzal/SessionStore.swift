@@ -37,10 +37,12 @@ final class SessionStore {
     }
 
     /// The sessions listed under worktree. An unavailable worktree lists none.
-    func records(in worktree: GitWorktree, repositoryIdentity: GitRepositoryIdentity) -> [SessionRecord] {
+    func records(in worktree: GitWorktree, repositoryIdentity: OpenedFolderIdentity) -> [SessionRecord] {
         guard !worktree.isPrunable else { return [] }
         let folder = worktree.resolvedDirectory.path
-        return records.filter { $0.worktree == folder && $0.repositoryIdentity == repositoryIdentity }
+        return records.filter {
+            $0.worktree == folder && $0.repositoryIdentity.map(OpenedFolderIdentity.repository) == repositoryIdentity
+        }
     }
 
     func record(_ id: SessionID) -> SessionRecord? {
@@ -72,11 +74,14 @@ final class SessionStore {
     /// its ID. nil when the session has no CLI session ID or worktree.
     @discardableResult
     func adopt(_ session: ChatSession, in repository: RepositoryID,
-               repositoryIdentity: GitRepositoryIdentity) -> SessionID? {
+               repositoryIdentity: OpenedFolderIdentity) -> SessionID? {
         guard let cliSessionID = session.cliSessionID, let worktree = session.worktree else { return nil }
+        let identity: GitRepositoryIdentity? = switch repositoryIdentity {
+        case .repository(let identity): identity
+        case .folder: nil
+        }
         let record = SessionRecord(id: SessionID(), provider: session.provider, cliSessionID: cliSessionID,
-                                   worktree: Self.folder(worktree), repositoryIdentity: repositoryIdentity,
-                                   name: session.title)
+                                   worktree: Self.folder(worktree), repositoryIdentity: identity, name: session.title)
         records.append(record)
         sessions[record.id] = session
         launchRepository[record.id] = repository

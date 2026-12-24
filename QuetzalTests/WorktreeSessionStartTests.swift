@@ -1328,7 +1328,8 @@ final class WorktreeSessionStartTests: XCTestCase {
 
         await setup.fakes.client.resumeTurn(.success("turn"))
         await task?.value
-        XCTAssertEqual(setup.sessions.records.first?.repositoryIdentity, setup.repository.identity)
+        XCTAssertEqual(setup.sessions.records.first?.repositoryIdentity.map(OpenedFolderIdentity.repository),
+                       setup.repository.identity)
         XCTAssertEqual(setup.sessions.records.count, 1)
         XCTAssertEqual(setup.state.target?.repository.identity, replacement.identity)
         XCTAssertNil(setup.state.selectedSession)
@@ -1572,8 +1573,8 @@ final class WorktreeSessionStartTests: XCTestCase {
         let identity = GitRepositoryIdentity(commonDirectory: folders[0].appendingPathComponent(".git", isDirectory: true),
                                              device: 1, inode: 1)
         let entries = zip(paths, folders).map { GitWorktree(directory: $1, isPrunable: prunable.contains($0)) }
-        return RepositoryWorktrees(openedFolder: folders[0], identity: identity, entries: entries, mainLocation: .confirmed,
-                                   newWorktree: support)
+        return RepositoryWorktrees(openedFolder: folders[0], identity: .repository(identity), entries: entries,
+                                   mainLocation: .confirmed, newWorktree: support)
     }
 
     private func target(_ path: String, in repository: RepositoryWorktrees, id: RepositoryID? = nil) throws -> WorkTarget {

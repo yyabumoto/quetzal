@@ -65,7 +65,7 @@ final class RepositoryListTests: XCTestCase {
         let entries = [GitWorktree(directory: folder, isPrunable: false)]
             + worktrees.map { GitWorktree(directory: URL(fileURLWithPath: $0, isDirectory: true), isPrunable: prunable.contains($0)) }
         return RepositoryWorktrees(openedFolder: folder,
-                                   identity: GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1),
+                                   identity: .repository(GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1)),
                                    entries: entries, mainLocation: .confirmed,
                                    newWorktree: .available(defaultBranch: "main", repositoryPath: "example.invalid/owner/repo"))
     }
