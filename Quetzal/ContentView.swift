@@ -18,16 +18,20 @@ struct ContentView: View {
     /// The worktree whose Close Terminal waits for confirmation.
     @State private var closingTerminal: GitWorktree?
     private let makeSession: () -> ChatSession
+    private let startProvider: Provider
 
     init() {
         self.init(session: ChatSession(namer: .live), makeSession: { ChatSession(namer: .live) },
                   worktreeStart: WorktreeSessionStart(namer: .live))
     }
 
-    /// makeSession creates the setup screen's next session after session starts.
+    /// makeSession creates the setup screen's next session after session starts. startProvider is the provider the setup
+    /// screen shows first.
     init(session: ChatSession, makeSession: @escaping () -> ChatSession, worktreeStart: WorktreeSessionStart,
-         removing: RepositoryID? = nil, closing: SessionID? = nil, closingTerminal: GitWorktree? = nil) {
+         removing: RepositoryID? = nil, closing: SessionID? = nil, closingTerminal: GitWorktree? = nil,
+         startProvider: Provider = .codex) {
         self.makeSession = makeSession
+        self.startProvider = startProvider
         _session = State(initialValue: session)
         _worktreeStart = State(initialValue: worktreeStart)
         _removing = State(initialValue: removing)
@@ -54,7 +58,7 @@ struct ContentView: View {
                         ChatView(session: selected, onResume: { resume(id) }, onOpenCommand: openCommand)
                             .id(id)
                     } else {
-                        StartView(state: worktreeStart, session: session,
+                        StartView(state: worktreeStart, session: session, startProvider: startProvider,
                                   isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) || sessions.isUsing($0) },
                                   onWorktreesChanged: { repositories.show($1, in: $0) },
                                   onStarted: started)
@@ -332,9 +336,20 @@ struct StartView: View {
     let isInUseElsewhere: (URL) -> Bool
     let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
     let onStarted: (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)
-    @State private var provider = Provider.codex
+    @State private var provider: Provider
     @State private var codexDraft = SessionSettingsDraft()
     @State private var claudeDraft = SessionSettingsDraft()
+
+    init(state: WorktreeSessionStart, session: ChatSession, startProvider: Provider, isInUseElsewhere: @escaping (URL) -> Bool,
+         onWorktreesChanged: @escaping (RepositoryID, RepositoryWorktrees) -> Void,
+         onStarted: @escaping (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)) {
+        self.state = state
+        self.session = session
+        self.isInUseElsewhere = isInUseElsewhere
+        self.onWorktreesChanged = onWorktreesChanged
+        self.onStarted = onStarted
+        _provider = State(initialValue: startProvider)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
