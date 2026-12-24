@@ -129,14 +129,8 @@ final class ChatViewTests: XCTestCase {
             guard let scroll = scroll(), let document = scroll.documentView else { return .infinity }
             return document.frame.height - scroll.contentView.bounds.maxY
         }
-        /// Turns the scroll wheel up by lines.
-        func scrollUp(lines: Int32) async throws {
-            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines,
-                                              wheel2: 0, wheel3: 0))
-            try XCTUnwrap(scroll()).scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-            try await settle()
-        }
-        /// Moves the visible part as dragging the scroller's knob does.
+        /// Moves the visible part as dragging the scroller's knob does. A scroll wheel event would only scroll in the next
+        /// frame, which may not come while the display is off.
         func drag(to offset: CGFloat) async throws {
             let scroll = try XCTUnwrap(scroll())
             scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
@@ -154,7 +148,7 @@ final class ChatViewTests: XCTestCase {
         try await write(40)
         XCTAssertLessThan(hiddenHeight(), 2)
 
-        try await scrollUp(lines: 6)
+        try await drag(to: offset() - 60)
         let scrolledUp = offset()
         XCTAssertGreaterThan(hiddenHeight(), 30)
         try await write(5)
