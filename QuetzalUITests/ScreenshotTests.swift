@@ -499,6 +499,7 @@ final class ScreenshotTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
+                               "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
                                "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),

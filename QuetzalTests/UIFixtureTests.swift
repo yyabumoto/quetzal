@@ -53,6 +53,41 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertNil(UIFixture(arguments: ["/path/Quetzal"]))
     }
 
+    func testRunnerIsReadFromTheArguments() {
+        XCTAssertNil(UIFixture.testRunner(in: ["/path/Quetzal", "--ui-fixture", "settings"]))
+        XCTAssertEqual(UIFixture.testRunner(in: ["/path/Quetzal", "--ui-test-runner", "123"]), 123)
+    }
+
+    func testExitIsReportedWhenTheProcessEnds() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        try process.run()
+        defer { process.terminate() }
+        let early = expectation(description: "reported while running")
+        early.isInverted = true
+        let ended = expectation(description: "reported after the end")
+        let source = UIFixture.onExit(of: process.processIdentifier) {
+            early.fulfill()
+            ended.fulfill()
+        }
+        await fulfillment(of: [early], timeout: 0.3)
+        process.terminate()
+        await fulfillment(of: [ended], timeout: 5)
+        source.cancel()
+    }
+
+    func testExitIsReportedForAProcessThatAlreadyEnded() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        let ended = expectation(description: "reported")
+        let source = UIFixture.onExit(of: process.processIdentifier) { ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 5)
+        source.cancel()
+    }
+
     func testScenarioDefaultsToLightAppearance() {
         let fixture = UIFixture(arguments: ["/path/Quetzal", "--ui-fixture", "pending-approval"])
         XCTAssertEqual(fixture?.scenario, .pendingApproval)

@@ -53,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let terminals = TerminalStore { ShellConnection() }
     let commands = CommandRegistry()
     lazy var commandKeyboard = CommandKeyboard(registry: commands)
+#if DEBUG
+    private var testRunnerExit: (any DispatchSourceProcess)?
+#endif
 
     override init() {
         let process = ProcessInfo.processInfo
@@ -64,6 +67,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         commandKeyboard.start()
+#if DEBUG
+        // An interrupted UI test run never terminates the app it launched. A fixture has nothing to save or stop, so
+        // exit without the quit confirmation.
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-fixture"), let runner = UIFixture.testRunner(in: arguments) {
+            testRunnerExit = UIFixture.onExit(of: runner) { exit(0) }
+        }
+#endif
     }
 
     func applicationWillTerminate(_ notification: Notification) {
