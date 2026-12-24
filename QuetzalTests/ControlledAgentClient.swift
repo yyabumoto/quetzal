@@ -20,6 +20,8 @@ actor ControlledAgentClient: AgentClient {
     private(set) var isClosed = false
     /// The thread resume was called with.
     private(set) var resumedThread: String?
+    /// The settings start or resume was called with.
+    private(set) var startedSettings: ModelSettings?
 
     init() {
         (events, stream) = AsyncThrowingStream.makeStream()
@@ -28,6 +30,7 @@ actor ControlledAgentClient: AgentClient {
     func start(worktree: URL, settings: ModelSettings) async throws -> String {
         guard !isClosed else { throw CancellationError() }
         startedWorktree = worktree
+        startedSettings = settings
         for waiter in startWaiters { waiter.resume(returning: worktree) }
         startWaiters.removeAll()
         return try await withCheckedThrowingContinuation { startCall = $0 }
@@ -37,6 +40,7 @@ actor ControlledAgentClient: AgentClient {
         guard !isClosed else { throw CancellationError() }
         resumedThread = threadID
         startedWorktree = worktree
+        startedSettings = settings
         for waiter in startWaiters { waiter.resume(returning: worktree) }
         startWaiters.removeAll()
         return try await withCheckedThrowingContinuation { startCall = $0 }

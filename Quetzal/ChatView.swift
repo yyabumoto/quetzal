@@ -61,7 +61,8 @@ struct ChatView: View {
                 SessionStatusLine(
                     provider: session.provider, providerSelection: nil,
                     settings: Binding(get: { session.settings }, set: session.updateSettings),
-                    saved: ModelSettings(model: savedModel, effort: savedEffort)
+                    saved: ModelSettings(model: savedModel, effort: savedEffort),
+                    permissionMode: session.provider == .claudeCode ? permissionMode : nil
                 )
                 .disabled(!session.canEditSettings)
             }
@@ -134,6 +135,15 @@ struct ChatView: View {
             if session.phase == .closed || session.phase == .disconnected { onResume() }
             session.run(block)
         }, onOpen: onOpenCommand)
+    }
+
+    private var permissionMode: Binding<String?> {
+        Binding(
+            get: { session.settings.permissionMode },
+            set: { mode in
+                if let mode { Task { await session.selectPermissionMode(mode) } }
+            }
+        )
     }
 
     private var messageAction: MessageInput.Action {
@@ -222,6 +232,8 @@ struct SessionStatusLine: View {
     let providerSelection: Binding<Provider>?
     @Binding var settings: ModelSettings
     let saved: ModelSettings
+    /// nil hides the Mode menu.
+    let permissionMode: Binding<String?>?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -243,6 +255,7 @@ struct SessionStatusLine: View {
                         options: provider.effortOptions(current: settings, saved: saved, isSessionSetup: providerSelection != nil)) { effort in
                 settings = ModelSettings(model: settings.model, effort: effort)
             }
+            if let permissionMode { PermissionModeMenu(selection: permissionMode) }
             Spacer(minLength: 0)
         }
         .controlSize(.small)

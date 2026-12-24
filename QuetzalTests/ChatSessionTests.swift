@@ -447,6 +447,140 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertTrue(session.messages.isEmpty)
         await withinDeadline("Close session") { await session.close() }
     }
+
+    /// A session ready for a message, and the client it runs on.
+    private func controlled(_ provider: Provider = .claudeCode, permissionMode: String? = nil) async -> (ChatSession, ControlledAgentClient) {
+        let queue = ClientQueue(), client: ControlledAgentClient
+        let session = ChatSession(namer: .fallbackOnly, connect: queue.connect)
+        let settings = ModelSettings(model: "opus", effort: "high", permissionMode: permissionMode)
+        let starting = Task {
+            await session.start(worktree: URL(fileURLWithPath: "/temporary/work", isDirectory: true), settings: settings,
+                                executable: URL(fileURLWithPath: "/usr/bin/false"), provider: provider)
+        }
+        while queue.clients.isEmpty { await Task.yield() }
+        client = queue.clients[0]
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        await starting.value
+        return (session, client)
+    }
+
+    func testSelectedPermissionModeShowsOnceTheCLIReportsIt() async throws {
+        let (session, client) = await controlled(permissionMode: "auto")
+        let started = await client.startedSettings
+        XCTAssertEqual(started?.permissionMode, "auto")
+        client.emit(.permissionMode("default"))
+        try await waitFor { session.settings.permissionMode == "default" }
+        let selecting = Task { await session.selectPermissionMode("plan") }
+        let requested = await client.waitForModes(1)
+        XCTAssertEqual(requested, ["plan"])
+        XCTAssertEqual(session.settings.permissionMode, "default")
+        client.emit(.permissionMode("plan"))
+        try await waitFor { session.settings.permissionMode == "plan" }
+        await client.resumeMode(.success(()))
+        await selecting.value
+        XCTAssertNil(session.notice)
+        XCTAssertEqual(session.phase, .ready)
+        await session.close()
+    }
+
+    func testSelectingTheShownPermissionModeStillReachesTheCLI() async throws {
+        let (session, client) = await controlled(permissionMode: "default")
+        let first = Task { await session.selectPermissionMode("auto") }
+        _ = await client.waitForModes(1)
+        XCTAssertEqual(session.settings.permissionMode, "default")
+        let second = Task { await session.selectPermissionMode("default") }
+        let requested = await client.waitForModes(2)
+        XCTAssertEqual(requested, ["auto", "default"])
+        await client.resumeMode(.success(()))
+        await client.resumeMode(.success(()))
+        await first.value
+        await second.value
+        await session.close()
+    }
+
+    func testPermissionModeCanChangeThroughoutARequest() async throws {
+        let (session, client) = await controlled()
+        func select(_ mode: String, count: Int) async {
+            let phase = session.phase, approvals = session.approvals
+            let selecting = Task { await session.selectPermissionMode(mode) }
+            let requested = await client.waitForModes(count)
+            XCTAssertEqual(requested.last, mode)
+            await client.resumeMode(.success(()))
+            await selecting.value
+            XCTAssertEqual(session.phase, phase)
+            XCTAssertEqual(session.approvals, approvals)
+        }
+        let sending = Task { await session.send("1") }
+        _ = await client.waitForTurn()
+        XCTAssertEqual(session.phase, .sending)
+        await select("auto", count: 1)
+        await client.resumeTurn(.success("turn"))
+        _ = await sending.value
+        client.emit(.approval(ApprovalRequest(id: .string("a"), kind: .tool, key: ItemKey(thread: "thread", turn: "turn", item: "use"),
+                                              params: .object(["tool_name": .string("Bash"), "input": .object([:])]))))
+        try await waitFor { session.approvals.count == 1 }
+        XCTAssertEqual(session.phase, .running)
+        await select("acceptEdits", count: 2)
+        await session.interrupt()
+        XCTAssertEqual(session.phase, .interrupting)
+        await select("plan", count: 3)
+        XCTAssertEqual(session.approvals.count, 1)
+        await session.close()
+    }
+
+    func testRejectedPermissionModeKeepsTheModeAndShowsTheReason() async throws {
+        let (session, client) = await controlled(permissionMode: "plan")
+        let selecting = Task { await session.selectPermissionMode("auto") }
+        _ = await client.waitForModes(1)
+        await client.resumeMode(.failure(ClaudeCodeFailure("auto mode disabled by settings")))
+        await selecting.value
+        XCTAssertEqual(session.settings.permissionMode, "plan")
+        XCTAssertEqual(session.notice, "auto mode disabled by settings")
+        XCTAssertEqual(session.phase, .ready)
+        let again = Task { await session.selectPermissionMode("default") }
+        _ = await client.waitForModes(2)
+        XCTAssertNil(session.notice)
+        await client.resumeMode(.success(()))
+        await again.value
+        await session.close()
+    }
+
+    func testSendingKeepsThePermissionModeTheCLIChanged() async throws {
+        let (session, client) = await controlled(permissionMode: "plan")
+        client.emit(.permissionMode("acceptEdits"))
+        try await waitFor { session.settings.permissionMode == "acceptEdits" }
+        let sending = Task { await session.send("1") }
+        _ = await client.waitForTurn()
+        await client.resumeTurn(.success("turn"))
+        _ = await sending.value
+        let requested = await client.requestedModes
+        XCTAssertEqual(requested, [])
+        XCTAssertEqual(session.settings.permissionMode, "acceptEdits")
+        await session.close()
+    }
+
+    func testChangingTheModelOrEffortKeepsThePermissionMode() async throws {
+        let (session, _) = await controlled(permissionMode: "plan")
+        session.updateSettings(session.provider.selectingModel("sonnet", in: session.settings))
+        session.updateSettings(ModelSettings(model: "sonnet", effort: "low"))
+        XCTAssertEqual(session.settings, ModelSettings(model: "sonnet", effort: "low", permissionMode: "plan"))
+        session.updateSettings(ModelSettings(model: "sonnet", effort: "low", permissionMode: "auto"))
+        XCTAssertEqual(session.settings.permissionMode, "plan")
+        await session.close()
+    }
+
+    func testCodexIgnoresPermissionModes() async throws {
+        let (session, client) = await controlled(.codex)
+        await session.selectPermissionMode("auto")
+        XCTAssertNil(session.settings.permissionMode)
+        XCTAssertNil(session.notice)
+        await session.closeKeepingRecord()
+        await session.selectPermissionMode("auto")
+        XCTAssertNil(session.settings.permissionMode)
+        let requested = await client.requestedModes
+        XCTAssertEqual(requested, [])
+    }
 }
 
 /// Holds each name proposal until the test returns it with resolve.

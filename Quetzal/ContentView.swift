@@ -365,7 +365,8 @@ struct StartView: View {
                              action: .send(enabled: state.canSend, help: state.unavailableReason ?? "Send", perform: send))
                 SessionStatusLine(
                     provider: provider, providerSelection: $provider, settings: statusSettings,
-                    saved: ModelSettings(model: defaultModel, effort: defaultEffort)
+                    saved: ModelSettings(model: defaultModel, effort: defaultEffort),
+                    permissionMode: provider == .claudeCode ? $claudeDraft.permissionMode : nil
                 )
                 .id(provider)
                 .disabled(state.isStarting)

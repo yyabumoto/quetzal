@@ -7,6 +7,7 @@
 - While starting, a row in the setup screen shows the current step ("Naming the worktree…" and "Creating \<branch\>…" for a new worktree, then "Starting \<provider\>…") and **Cancel**. The composer, status line, and sidebar are disabled and the message stays in the composer. **Cancel** and closing the window stop startup and keep the message. If startup fails, the message stays in the composer and the reason appears in red below the worktree. When a failed or canceled startup had created a branch, the row shows "Removing \<branch\>…" without **Cancel** until Quetzal has [removed it](worktrees.md#clean-up-after-a-failed-or-canceled-start).
 - When the CLI accepts the request, Quetzal saves the session for its launch repository and worktree. If the current list includes that session, it appears at the bottom of its worktree's sessions and is selected, and the chat view shows the first user message. If the same path now belongs to a different listed repository, the window shows that worktree's setup screen.
 - **Settings** saves the default model and effort for each provider. Edits on the setup screen apply to the next session started with that provider. Blank or whitespace-only values defer to the CLI defaults. The model used for naming sessions is set separately in the **Naming** section, and the [folder for new worktrees](worktrees.md#where-new-worktrees-go) in the **Worktrees** section.
+- For Claude Code, the setup screen also offers the [permission mode](#change-the-permission-mode). It has no default in **Settings**: until the user chooses one, the menu shows only **Mode**, and the session starts in the mode the CLI takes from the user's settings.
 
 ## Sessions in the sidebar
 
@@ -19,13 +20,14 @@
 
 ## Save and resume sessions
 
-- Quetzal saves a session index in `~/Library/Application Support/<bundle ID>/Sessions.json`: for each session, the Codex thread ID or Claude Code session ID, the provider, the worktree folder, the local Git repository identity, the name, and its position. The Git identity uses the canonical Git common directory path and its filesystem device and inode numbers. Separate clones have different identities even when they share a remote. It doesn't save messages, the model, the effort, or the CLI executable. The index is written when a session is added, named, or moved.
+- Quetzal saves a session index in `~/Library/Application Support/<bundle ID>/Sessions.json`: for each session, the Codex thread ID or Claude Code session ID, the provider, the worktree folder, the local Git repository identity, the name, and its position. The Git identity uses the canonical Git common directory path and its filesystem device and inode numbers. Separate clones have different identities even when they share a remote. It doesn't save messages, the model, the effort, the permission mode, or the CLI executable. The index is written when a session is added, named, or moved.
 - Entries without a readable Git repository identity stay in the index with their saved metadata and have no worktree row. This includes entries saved before the identity was recorded. The CLI retains their conversation history.
 - If the index can't be read, Quetzal starts with no sessions and leaves the file in place; it moves the file to `Sessions.unreadable.json` the first time it writes a new index. Entries that can't be read are skipped and dropped at the next write. Errors reading or writing the index aren't shown.
 - After Quetzal reopens, saved sessions are closed: their CLI isn't running. Selecting a closed session reads its history from the CLI, showing "Loading history…" meanwhile, without resuming the conversation. For Codex this starts `app-server` only to read. If the history can't be read, the chat shows "History Unavailable" with the reason in place of the messages. **Send** is disabled while the history loads.
 - Sending a message in a closed or disconnected session starts the CLI again on the same conversation in the session's worktree, shows "Resuming…", and then sends the message. The composer and **Send** are disabled while resuming. If Quetzal can't find the CLI it asks for the executable; canceling changes nothing. If resuming fails, the message returns to the composer, the reason appears in red above it, and the session stays closed or disconnected.
 - The result of a [command](#run-commands-from-a-response) resumes the session the same way, but leaves the composer as it is and editable. If Quetzal can't find the CLI, it doesn't ask for the executable: the reason appears in red above the composer, and the result goes with the next message.
 - A restored session starts with the default model and effort from **Settings** for its provider, which can be changed before sending. A session started or resumed while Quetzal runs keeps its own settings.
+- A closed or disconnected Claude Code session resumes in the permission mode the CLI last reported, or in the one chosen since. After Quetzal reopens, no mode is chosen: the CLI decides the mode when the session resumes, and the menu then shows it.
 
 ## Compose messages and read the conversation
 
@@ -36,6 +38,14 @@
 - When the composer is ready, **Send** appears to its right. Click the button or press ⌘Return to send. Blank or whitespace-only messages cannot be sent. If sending fails before the request starts, Quetzal restores the message to the composer.
 - While sending, running, or interrupting a request, **Interrupt** appears in the same position. The button is enabled when a request is running and Quetzal can identify it. The composer is disabled until the request ends, unless the request sends only the results of commands: then the next message can be typed meanwhile and sent once the request ends. Failed and interrupted requests produce a notice in the conversation.
 - A new message, more text in the last one, and an approval scroll the conversation to its end. While its end is in view, the conversation also follows the output of commands as it grows. Scrolling up stops that.
+
+### Change the permission mode
+
+- In Claude Code sessions, the **Mode** menu next to the model and effort shows the permission mode and offers **Default**, **Auto**, **Accept Edits**, and **Plan**. Codex sessions don't have it.
+- The mode can be changed whenever the model and effort can. While the CLI runs, the change is sent at once, also during a request, and applies to that request. The menu shows the new mode once the CLI confirms it. In a closed or disconnected session, the mode applies when the session resumes.
+- The menu follows the CLI when it changes the mode itself, for example when it leaves plan mode or auto isn't available for the model. Quetzal doesn't change it back. A mode the menu doesn't offer, such as **Bypass Permissions** from the user's settings, is shown as the current mode without being added to the choices.
+- If the CLI rejects a change, the mode stays as it was and the reason appears in red above the composer. The session and its request go on.
+- Changing the mode doesn't answer an approval that is waiting. Its card stays until the user answers it or the CLI withdraws it.
 
 ## Run commands from a response
 
