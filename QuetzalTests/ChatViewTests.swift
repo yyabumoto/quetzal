@@ -179,6 +179,167 @@ final class ChatViewTests: XCTestCase {
         XCTAssertLessThan(hiddenHeight(), 2)
     }
 
+    // MARK: Composer
+
+    private struct ComposerView: View {
+        var canSend = true
+        var onSend: () -> Void = {}
+        @State private var text = ""
+
+        var body: some View {
+            VStack {
+                MessageInput(provider: .codex, text: $text, isEditable: true,
+                             action: .send(enabled: canSend, help: "Send", perform: onSend))
+                Spacer()
+            }
+        }
+    }
+
+    private var composerField: NSTextField? {
+        views(NSTextField.self, in: window?.contentView).first(where: \.isEditable)
+    }
+
+    /// Focuses the composer in the window and types text in it.
+    private func editComposer(typing text: String = "") async throws -> NSTextView {
+        try await waitFor { self.composerField != nil }
+        window?.makeFirstResponder(composerField)
+        let editor = try XCTUnwrap(window?.firstResponder as? NSTextView)
+        if !text.isEmpty { editor.insertText(text, replacementRange: none) }
+        try await settle()
+        return editor
+    }
+
+    private func returnKey(_ modifiers: NSEvent.ModifierFlags = [], isKeypad: Bool = false) throws -> NSEvent {
+        let characters = isKeypad ? "\u{3}" : "\r"
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: isKeypad ? modifiers.union(.numericPad) : modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: try XCTUnwrap(window).windowNumber, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: isKeypad ? 76 : 36))
+    }
+
+    func testReturnInsertsANewlineInTheChat() async throws {
+        let (session, _, _) = try await showConversation(exchanges: 1, on: FakeTerminalConnection())
+        let phase = session.phase, messages = session.messages.count
+        let editor = try await editComposer(typing: "hello")
+        XCTAssertTrue(session.canSend)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "he\nllo")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+        XCTAssertEqual(session.draft, "he\nllo")
+        XCTAssertEqual(session.messages.count, messages)
+        XCTAssertEqual(session.phase, phase)
+    }
+
+    func testReturnInsertsANewlineOnTheSetupScreen() async throws {
+        let state = WorktreeSessionStart(namer: .fallbackOnly)
+        host(StartView(state: state, session: ChatSession(namer: .fallbackOnly), isInUseElsewhere: { _ in false },
+                       onWorktreesChanged: { _, _ in }, onStarted: { _, _ in (nil, nil) }))
+        let editor = try await editComposer(typing: "hello")
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "he\nllo")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+        XCTAssertEqual(state.draft, "he\nllo")
+        XCTAssertFalse(state.isStarting)
+    }
+
+    func testReturnReplacesTheSelectedText() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "hello world")
+        editor.setSelectedRange(NSRange(location: 2, length: 5))
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "he\norld")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+    }
+
+    func testReturnWithShiftOrCapsLockAndKeypadEnterInsertANewline() async throws {
+        for (name, modifiers, isKeypad) in [("Shift", NSEvent.ModifierFlags.shift, false), ("Caps Lock", .capsLock, false),
+                                            ("Keypad", [], true)] {
+            host(ComposerView())
+            let editor = try await editComposer(typing: "ab")
+            window?.sendEvent(try returnKey(modifiers, isKeypad: isKeypad))
+            try await settle()
+            XCTAssertEqual(editor.string, "ab\n", name)
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0), name)
+        }
+    }
+
+    func testReturnThatTheInputMethodDoesntUseInsertsANewline() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "see you ")
+        let prediction = NSAttributedString(string: "tomorrow", attributes: [NSAttributedString.Key("NSTextCompletion"): true])
+        editor.setMarkedText(prediction, selectedRange: NSRange(location: 0, length: 0), replacementRange: none)
+        XCTAssertTrue(editor.hasMarkedText())
+        window?.sendEvent(try returnKey())
+        XCTAssertFalse(editor.isFieldEditor, "The input method must get the key before a newline is inserted.")
+        try await settle()
+        XCTAssertEqual(editor.string, "see you \n")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 9, length: 0))
+        XCTAssertTrue(editor.isFieldEditor)
+        XCTAssertTrue(window?.firstResponder === editor)
+    }
+
+    func testConfirmingAConversionInsertsOnlyItsText() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "ab")
+        editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: none)
+        // The state in which an input method that uses Return confirms the conversion.
+        editor.isFieldEditor = false
+        editor.insertText("日本", replacementRange: none)
+        editor.isFieldEditor = true
+        try await settle()
+        XCTAssertEqual(editor.string, "ab日本")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 4, length: 0))
+    }
+
+    func testReturnAfterConfirmingAConversionInsertsANewline() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "ab")
+        editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: none)
+        editor.insertText("日本", replacementRange: none)
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "ab日本\n")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 5, length: 0))
+    }
+
+    func testComposerGrowsToSixLinesAndThenScrolls() async throws {
+        host(ComposerView())
+        let editor = try await editComposer()
+        func height(afterReturns count: Int) async throws -> CGFloat {
+            for _ in 0..<count { window?.sendEvent(try returnKey()) }
+            try await settle()
+            return try XCTUnwrap(composerField).frame.height
+        }
+        let two = try await height(afterReturns: 1)
+        let six = try await height(afterReturns: 4)
+        XCTAssertGreaterThan(six, two)
+        let ten = try await height(afterReturns: 4)
+        XCTAssertEqual(ten, six, accuracy: 1)
+        XCTAssertEqual(editor.string, String(repeating: "\n", count: 9))
+        XCTAssertGreaterThan(editor.bounds.height, editor.visibleRect.height + 1)
+        XCTAssertEqual(editor.visibleRect.maxY, editor.bounds.maxY, accuracy: 2, "The cursor at the end must be in view.")
+    }
+
+    func testOnlyCommandReturnSends() async throws {
+        for canSend in [true, false] {
+            var sent = 0
+            host(ComposerView(canSend: canSend, onSend: { sent += 1 }))
+            let editor = try await editComposer(typing: "hello")
+            _ = window?.performKeyEquivalent(with: try returnKey(.command))
+            try await settle()
+            XCTAssertEqual(sent, canSend ? 1 : 0)
+            XCTAssertEqual(editor.string, "hello")
+            window?.sendEvent(try returnKey())
+            try await settle()
+            XCTAssertEqual(sent, canSend ? 1 : 0, "Return must not send.")
+        }
+    }
+
     // MARK: Scrolling
 
     /// Shows a closed session whose history has the given number of exchanges and then a response that ends with a command.
