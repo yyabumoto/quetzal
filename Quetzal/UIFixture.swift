@@ -51,6 +51,9 @@ struct UIFixture: Equatable {
         case settingsFolderMainWorktree = "settings-folder-main-worktree"
         case newWorktreeFolderChosen = "new-worktree-folder-chosen"
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
+        case folderSelected = "folder-selected"
+        case folderSession = "folder-session"
+        case removeFolder = "remove-folder"
     }
 
     enum Appearance: String, CaseIterable {
@@ -102,6 +105,15 @@ struct UIFixture: Equatable {
     static let site = URL(fileURLWithPath: "/Users/example/Developer/site", isDirectory: true)
     static let notes = URL(fileURLWithPath: "/Users/example/Developer/notes", isDirectory: true)
     static let oldProject = URL(fileURLWithPath: "/Users/example/Developer/old-project", isDirectory: true)
+
+    /// Folders outside Git, in and outside the home folder. Never read, so they don't have to exist.
+    static let homeNotes = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/notes", isDirectory: true)
+    static let research = URL(fileURLWithPath: "/Volumes/Work/research", isDirectory: true)
+    static let researchID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000005")!)
+    static let researchPrompt = "Summarize the interview notes in this folder."
+    static let researchReply = "The folder has notes from three interviews. All three people ask for a faster search."
+    static let researchName = "Summarize interview notes"
 
     /// A repository with only its main worktree.
     nonisolated static func repository(at folder: URL) -> RepositoryWorktrees {
@@ -239,7 +251,7 @@ struct UIFixture: Equatable {
              .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing:
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder:
             return []
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
@@ -372,11 +384,13 @@ struct UIFixture: Equatable {
                                    path: Self.site.path, isExpanded: false)
         let oldProject = SavedRepository(id: RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000004")!),
                                          path: Self.oldProject.path, isExpanded: true)
+        let research = SavedRepository(id: Self.researchID, path: Self.research.path, isExpanded: true)
         switch scenario {
         case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
-        case .reusedWorktreePath: return [quetzal]
+        case .reusedWorktreePath, .folderSelected: return [quetzal]
+        case .folderSession, .removeFolder: return [quetzal, research]
         case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
@@ -409,6 +423,7 @@ struct UIFixture: Equatable {
             Self.defaults.set(try? JSONEncoder().encode(savedRepositories), forKey: RepositoryList.storageKey)
         }
         let quetzal = Self.folder.path, dotfiles = Self.dotfiles.path, others = [Self.site.path, Self.notes.path]
+        let outsideGit = [Self.homeNotes.path, Self.research.path]
         return RepositoryList(store: Self.defaults) { folder in
             switch folder.path {
             case quetzal:
@@ -419,6 +434,8 @@ struct UIFixture: Equatable {
                 return Self.repository(at: folder)
             case _ where others.contains(folder.path):
                 return Self.repository(at: folder)
+            case _ where outsideGit.contains(folder.path):
+                return RepositoryWorktrees(folderOutsideGit: folder)
             default:
                 // The real catalog reports that old-project's folder no longer exists.
                 return try await GitWorktreeCatalog().list(in: folder)
@@ -544,6 +561,24 @@ struct UIFixture: Equatable {
             _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
             return nil
         }
+        if scenario == .folderSelected {
+            _ = await open(Self.homeNotes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
+            worktreeStart.draft = Self.researchPrompt
+            return nil
+        }
+        if [.folderSession, .removeFolder].contains(scenario) {
+            guard let target = repositories.target(for: .worktree(Self.researchID, Self.research)),
+                  let id = await listedSession(Self.researchName, in: Self.research, repository: Self.researchID,
+                                               identity: target.repository.identity, prompts: [Self.researchPrompt],
+                                               turns: [FixtureTurn(reply: Self.researchReply)],
+                                               sessions: sessions, deadline: deadline)
+            else { return nil }
+            _ = await wait(until: deadline) {
+                sessions.session(id)?.phase == .ready && sessions.session(id)?.messages.count == 2
+            }
+            worktreeStart.selectSession(id, in: target)
+            return nil
+        }
         let worktree = scenario == .severalRepositories ? Self.sidebarWorktree : Self.folder
         guard let target = repositories.target(for: .worktree(Self.quetzalID, worktree)) else { return nil }
         worktreeStart.request(target)
@@ -567,6 +602,15 @@ struct UIFixture: Equatable {
     /// The worktree whose Close Terminal the window asks to confirm, in close-terminal.
     var closingTerminal: GitWorktree? {
         scenario == .closeTerminal ? GitWorktree(directory: Self.copyWorktree, isPrunable: false) : nil
+    }
+
+    /// The repository or folder whose removal the window asks to confirm.
+    var removing: RepositoryID? {
+        switch scenario {
+        case .removeRepository: Self.quetzalID
+        case .removeFolder: Self.researchID
+        default: nil
+        }
     }
 
     /// The scenarios that select the closed session.
@@ -725,7 +769,7 @@ struct UIFixture: Equatable {
                  .sessionRestored, .markdownReplyNarrow, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing: true
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval: session.phase == .running && session.approvals.count == 1
@@ -885,6 +929,8 @@ struct UIFixtureRoot: View {
     @State private var closing: SessionID?
     /// The worktree whose Close Terminal asks for confirmation, once prepare has shown its terminal.
     @State private var closingTerminal: GitWorktree?
+    /// The repository or folder whose removal asks for confirmation.
+    @State private var removing: RepositoryID?
 
     init(fixture: UIFixture) {
         self.fixture = fixture
@@ -893,6 +939,8 @@ struct UIFixtureRoot: View {
         _repositories = State(initialValue: fixture.makeRepositories())
         _sessions = State(initialValue: fixture.makeSessions())
         _terminals = State(initialValue: fixture.makeTerminals())
+        // The text about a folder outside Git needs the folder loaded, so remove-folder asks after prepare.
+        _removing = State(initialValue: fixture.scenario == .removeFolder ? nil : fixture.removing)
     }
 
     var body: some View {
@@ -904,12 +952,12 @@ struct UIFixtureRoot: View {
                 .preferredColorScheme(fixture.colorScheme)
         } else {
             ContentView(session: session, makeSession: fixture.makeSession, worktreeStart: worktreeStart,
-                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil, closing: closing,
-                        closingTerminal: closingTerminal)
-                // The confirmation is the window's initial state, so the window is made again once the session or
-                // terminal exists.
+                        removing: removing, closing: closing, closingTerminal: closingTerminal)
+                // The confirmation is the window's initial state, so the window is made again once the session,
+                // terminal, or folder exists.
                 .id(closing)
                 .id(closingTerminal?.id)
+                .id(removing)
                 .environment(repositories)
                 .environment(sessions)
                 .environment(terminals)
@@ -917,6 +965,7 @@ struct UIFixtureRoot: View {
                     closing = await fixture.prepare(session: session, worktreeStart: worktreeStart,
                                                     repositories: repositories, sessions: sessions, terminals: terminals)
                     closingTerminal = fixture.closingTerminal
+                    removing = fixture.removing
                 }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)

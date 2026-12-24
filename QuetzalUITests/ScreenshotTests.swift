@@ -109,6 +109,12 @@ final class ScreenshotTests: XCTestCase {
     func testNewWorktreeFolderChosenDark() { captureNewWorktreeFolderChosen("dark") }
     func testNewWorktreeFolderMissingLight() { captureNewWorktreeFolderMissing("light") }
     func testNewWorktreeFolderMissingDark() { captureNewWorktreeFolderMissing("dark") }
+    func testFolderSelectedLight() { captureFolderSelected("light") }
+    func testFolderSelectedDark() { captureFolderSelected("dark") }
+    func testFolderSessionLight() { captureFolderSession("light") }
+    func testFolderSessionDark() { captureFolderSession("dark") }
+    func testRemoveFolderLight() { captureRemoveFolder("light") }
+    func testRemoveFolderDark() { captureRemoveFolder("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -292,6 +298,28 @@ final class ScreenshotTests: XCTestCase {
     private func captureRemoveRepository(_ appearance: String) {
         capture("remove-repository", appearance) { app in
             [.enabled(app.windows.firstMatch.buttons["Remove"])]
+        }
+    }
+
+    private func captureFolderSelected(_ appearance: String) {
+        capture("folder-selected", appearance) { app in
+            [.exists(app.staticTexts["~/Documents/notes"]), .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureFolderSession(_ appearance: String) {
+        capture("folder-session", appearance) { app in
+            [.exists(app.staticTexts["/Volumes/Work/research"]),
+             .exists(app.staticTexts["The folder has notes from three interviews. All three people ask for a faster search."])]
+        }
+    }
+
+    private func captureRemoveFolder(_ appearance: String) {
+        capture("remove-folder", appearance) { app in
+            [.exists(staticText("A session is running or starting in this folder. Removing it stops those sessions. "
+                                + "They return with their history when you open the folder again before quitting "
+                                + "Quetzal. The folder isn't changed.", in: app)),
+             .enabled(app.windows.firstMatch.buttons["Remove"])]
         }
     }
 
