@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ChatView: View {
@@ -192,10 +193,13 @@ struct MessageInput: View {
     @Binding var text: String
     let isEditable: Bool
     let action: Action
+    @State private var anchor = NSView()
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Message \(provider.rawValue)", text: $text, axis: .vertical)
+                .onKeyPress(keys: [.return, Self.keypadEnter], action: insertNewline)
+                .background(ViewAnchor(view: anchor))
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...6)
                 .disabled(!isEditable)
@@ -215,6 +219,30 @@ struct MessageInput: View {
             }
         }
     }
+
+    private static let keypadEnter = KeyEquivalent("\u{3}")
+
+    private func insertNewline(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isDisjoint(with: [.command, .control, .option]),
+              let editor = anchor.window?.firstResponder as? NSTextView else { return .ignored }
+        if editor.hasMarkedText() {
+            // The input method hasn't seen the key yet and may use it to confirm a conversion. If it doesn't, as with an
+            // inline prediction, Return must not end editing, because that selects all of the text.
+            editor.isFieldEditor = false
+            DispatchQueue.main.async { editor.isFieldEditor = true }
+            return .ignored
+        }
+        editor.insertNewlineIgnoringFieldEditor(nil)
+        return .handled
+    }
+}
+
+/// Puts view in the window that shows it, so that its window can be found.
+private struct ViewAnchor: NSViewRepresentable {
+    let view: NSView
+
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 struct SessionStatusLine: View {
