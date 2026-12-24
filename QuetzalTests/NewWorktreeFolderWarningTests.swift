@@ -133,6 +133,13 @@ final class NewWorktreeFolderWarningTests: XCTestCase {
         XCTAssertNil(list.newWorktreeFolderWarning(for: try folder("elsewhere")))
     }
 
+    func testFolderOutsideGitNeedsNoConfirmation() async throws {
+        let notes = try folder("notes"), inside = try folder("notes/worktrees")
+        let list = try await loaded(RepositoryWorktrees(folderOutsideGit: notes))
+        XCTAssertNil(list.newWorktreeFolderWarning(for: notes))
+        XCTAssertNil(list.newWorktreeFolderWarning(for: inside))
+    }
+
     // MARK: - Several repositories
 
     func testLinkedWorktreeComesBeforeAnotherRepositorysMainWorktree() async throws {

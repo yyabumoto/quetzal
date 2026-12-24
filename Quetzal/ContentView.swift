@@ -77,7 +77,7 @@ struct ContentView: View {
                     Button(terminalToggle.title, systemImage: "terminal", action: terminalToggle.toggle)
                         .labelStyle(.iconOnly)
                         .disabled(!terminalToggle.isAvailable)
-                        .help(terminalToggle.isAvailable ? terminalToggle.title : "Select a worktree to open its terminal.")
+                        .help(terminalToggle.isAvailable ? terminalToggle.title : "Select a worktree or folder to open its terminal.")
                 }
             }
         }
@@ -183,13 +183,13 @@ struct ContentView: View {
         sessions.beginResume(id, in: repository)
     }
 
-    /// Adds the folder to the list and selects its New Worktree once it loads, unless this window chose
-    /// something else in the meantime.
+    /// Adds the folder to the list and, once it loads, selects its New Worktree or, outside Git, the folder, unless
+    /// this window chose something else in the meantime.
     private func open(_ folder: URL) {
         let token = worktreeStart.beginOpening()
         let opening = repositories.open(folder)
         Task {
-            guard let id = await opening.value, let target = repositories.target(for: .newWorktree(id)) else { return }
+            guard let id = await opening.value, let target = repositories.openingTarget(of: id) else { return }
             worktreeStart.finishOpening(token, target: target)
         }
     }
@@ -216,21 +216,31 @@ struct ContentView: View {
     }
 
     private func removeMessage(_ id: RepositoryID) -> String {
-        Self.removeMessage(hasSession: hasSession(in: id), sessionRunsCommand: sessions.hasRunningCommand(in: id),
+        Self.removeMessage(isRepository: isRepository(id), hasSession: hasSession(in: id),
+                           sessionRunsCommand: sessions.hasRunningCommand(in: id),
                            hasTerminals: terminals.hasTerminals(in: id),
                            terminalRunsCommand: terminals.hasRunningCommand(in: id))
     }
 
-    /// What removing a repository stops, for its confirmation.
-    nonisolated static func removeMessage(hasSession: Bool, sessionRunsCommand: Bool, hasTerminals: Bool,
-                                          terminalRunsCommand: Bool) -> String {
+    /// false when id is known to be a folder outside Git.
+    private func isRepository(_ id: RepositoryID) -> Bool {
+        guard case .loaded(let repository) = repositories.entry(id)?.contents else { return true }
+        return repository.isRepository
+    }
+
+    /// What removing a repository or a folder outside Git stops, for its confirmation.
+    nonisolated static func removeMessage(isRepository: Bool, hasSession: Bool, sessionRunsCommand: Bool,
+                                          hasTerminals: Bool, terminalRunsCommand: Bool) -> String {
         if terminalRunsCommand, !hasSession {
-            return "A command is running in a terminal of this repository. Removing it closes its terminals and ends "
-                + "those commands. The folder isn't changed."
+            return "A command is running in a terminal of this \(isRepository ? "repository" : "folder"). Removing it "
+                + "closes its terminals and ends those commands. The folder isn't changed."
         }
-        var message = "A session is running or starting in this repository. Removing it stops those sessions. They return "
-            + "with their history when you open the repository again. The folder isn't changed, except that a startup "
-            + "that is stopped removes the branch and worktree it created."
+        var message = isRepository
+            ? "A session is running or starting in this repository. Removing it stops those sessions. They return "
+                + "with their history when you open the repository again. The folder isn't changed, except that a startup "
+                + "that is stopped removes the branch and worktree it created."
+            : "A session is running or starting in this folder. Removing it stops those sessions. They return with "
+                + "their history when you open the folder again before quitting Quetzal. The folder isn't changed."
         if sessionRunsCommand { message += " Commands running in those sessions are stopped too." }
         if terminalRunsCommand {
             message += " Removing it also closes its terminals and ends the commands running in them."
@@ -377,14 +387,18 @@ struct StartView: View {
     @ViewBuilder
     private var worktree: some View {
         if !state.hasRepository {
-            Text("Open a repository in the sidebar to start a session.").foregroundStyle(.secondary)
+            Text("Open a folder in the sidebar to start a session.").foregroundStyle(.secondary)
         } else {
             switch state.target {
             case nil:
-                Text("Select a worktree in the sidebar.").foregroundStyle(.secondary)
-            case .existing(let selection, _):
+                Text("Select a worktree or folder in the sidebar.").foregroundStyle(.secondary)
+            case .existing(let selection, _) where selection.repository.isRepository:
                 LabeledContent("Worktree") {
                     Text(verbatim: selection.worktree.directory.path).textSelection(.enabled)
+                }
+            case .existing(let selection, _):
+                LabeledContent("Folder") {
+                    Text(verbatim: selection.worktree.directory.abbreviatedPath).textSelection(.enabled)
                 }
             case .newWorktree(let repository, _):
                 LabeledContent("Worktree") { Text("New Worktree") }

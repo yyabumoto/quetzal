@@ -71,7 +71,7 @@ struct TerminalPanel: View {
             ContentUnavailableView {
                 Label("Terminal in Another Window", systemImage: "macwindow.on.rectangle")
             } description: {
-                Text("This worktree's terminal is shown in another window.")
+                Text("This terminal is shown in another window.")
             } actions: {
                 Button("Show Here") { terminals.showHere(worktree, window: window) }
             }

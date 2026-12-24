@@ -502,12 +502,12 @@ struct UIFixture: Equatable {
         }
     }
 
-    /// Opens folder as Open Repository… does, selecting its New Worktree, and returns its ID.
+    /// Opens folder as Open Folder… does, selecting its opening target, and returns its ID.
     private func open(_ folder: URL, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
                       sessions: SessionStore) async -> RepositoryID? {
         let token = worktreeStart.beginOpening()
         guard let id = await repositories.open(folder).value,
-              let opened = repositories.target(for: .newWorktree(id)) else { return nil }
+              let opened = repositories.openingTarget(of: id) else { return nil }
         worktreeStart.repositoriesChanged(repositories, sessions: sessions)
         worktreeStart.finishOpening(token, target: opened)
         return id

@@ -215,7 +215,7 @@ final class WorktreeSessionStartTests: XCTestCase {
     func testUnavailableReasonAndCanSend() throws {
         let state = WorktreeSessionStart(namer: .fallbackOnly)
         state.draft = "Message"
-        XCTAssertEqual(state.unavailableReason, "Open a repository in the sidebar to start a session.")
+        XCTAssertEqual(state.unavailableReason, "Open a folder in the sidebar to start a session.")
         XCTAssertFalse(state.canSend)
 
         for support in [NewWorktreeSupport.bare, .mainUnknown, .noOrigin] {
@@ -746,7 +746,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(setup.state.error, CocoaError(.fileNoSuchFile).localizedDescription)
         XCTAssertFalse(setup.state.isStarting)
         XCTAssertEqual(setup.state.draft, Self.message)
-        XCTAssertEqual(setup.state.unavailableReason, "Select a worktree in the sidebar.")
+        XCTAssertEqual(setup.state.unavailableReason, "Select a worktree or folder in the sidebar.")
     }
 
     func testCanceledValidationResultIsDiscardedByTheNextStart() async throws {
@@ -851,7 +851,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertNil(state.selectedItem)
         XCTAssertNil(state.error)
         XCTAssertTrue(state.hasRepository)
-        XCTAssertEqual(state.unavailableReason, "Select a worktree in the sidebar.")
+        XCTAssertEqual(state.unavailableReason, "Select a worktree or folder in the sidebar.")
 
         state.repositoriesChanged(repositoryList([]), sessions: setup.sessions)
         XCTAssertFalse(state.hasRepository)
@@ -999,7 +999,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         state.repositoriesChanged(sameID, sessions: setup.sessions)
         XCTAssertNil(state.selectedSession)
         XCTAssertNil(state.target)
-        XCTAssertEqual(state.unavailableReason, "Select a worktree in the sidebar.")
+        XCTAssertEqual(state.unavailableReason, "Select a worktree or folder in the sidebar.")
         XCTAssertEqual(setup.session.phase, .running)
         await setup.session.close()
     }
@@ -1508,6 +1508,104 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(setup.fakes.changed.map(\.id), [repositoryID])
         XCTAssertEqual(setup.state.target?.repositoryID, repositoryID)
         await setup.session.close()
+    }
+
+    // MARK: - Folders outside Git
+
+    private var notes: URL { URL(fileURLWithPath: "/temporary/notes", isDirectory: true) }
+
+    /// Reads id again from its folder, with repository as the result.
+    private func readAgain(_ held: HeldLists, _ list: RepositoryList, _ repository: RepositoryWorktrees) async throws {
+        let folder = try XCTUnwrap(list.entry(repositoryID)?.folder)
+        let reopened = list.open(folder)
+        try await waitFor { held.waiting[folder] != nil }
+        held.finish(folder, .success(repository))
+        _ = await reopened.value
+    }
+
+    func testFolderOutsideGitStartsWithoutABranchOrWorktree() async throws {
+        let setup = setup()
+        let resolved = URL(fileURLWithPath: "/temporary/resolved-notes", isDirectory: true)
+        setup.fakes.validate = HeldStep(returning: resolved)
+        let held = HeldLists()
+        let list = try await loadingList(held, [repositoryID])
+        try await finish(held, list, repositoryID, .success(RepositoryWorktrees(folderOutsideGit: notes)))
+        let state = setup.state
+        state.request(try XCTUnwrap(list.openingTarget(of: repositoryID)))
+        XCTAssertNil(state.unavailableReason)
+        let task = try XCTUnwrap(start(setup))
+        XCTAssertEqual(state.step, .starting(.codex))
+        let folder = await setup.fakes.client.waitForStart()
+        XCTAssertEqual(folder, resolved)
+        XCTAssertEqual(state.step, .starting(.codex))
+        await setup.fakes.client.resumeStart(.success("thread"))
+        let text = await setup.fakes.client.waitForTurn()
+        XCTAssertEqual(text, Self.message)
+        await setup.fakes.client.resumeTurn(.success("turn"))
+        await task.value
+
+        XCTAssertEqual(setup.fakes.validate.calls.map(\.worktree.directory), [notes])
+        XCTAssertTrue(setup.fakes.base.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.createBranch.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.addWorktree.calls.isEmpty)
+        XCTAssertTrue(setup.fakes.changed.isEmpty)
+        let id = try XCTUnwrap(state.selectedSession)
+        XCTAssertEqual(state.selectedItem, .session(repositoryID, notes, id))
+        XCTAssertEqual(state.draft, "")
+        await setup.session.close()
+    }
+
+    func testFailedValidationOfAFolderOutsideGitClearsTarget() async throws {
+        let setup = setup()
+        setup.fakes.validate = HeldStep { _ in .failure(CodexFailure("The folder is gone.")) }
+        let state = setup.state
+        state.request(try XCTUnwrap(RepositoryWorktrees(folderOutsideGit: notes).openingTarget(in: repositoryID)))
+        await start(setup)?.value
+        assertReturnedToSetup(setup, error: "The folder is gone.")
+        XCTAssertNil(state.target)
+        XCTAssertEqual(state.unavailableReason, "Select a worktree or folder in the sidebar.")
+    }
+
+    func testNewWorktreeIsClearedWhenTheFolderLeavesGit() async throws {
+        for starting in [false, true] {
+            let setup = setup()
+            setup.fakes.base = .held
+            let state = setup.state
+            let held = HeldLists()
+            let list = try await loadingList(held, [repositoryID])
+            try await finish(held, list, repositoryID, .success(setup.repository))
+            state.repositoriesChanged(list, sessions: setup.sessions)
+            let task = starting ? start(setup) : nil
+            try await readAgain(held, list, RepositoryWorktrees(folderOutsideGit: notes))
+            state.repositoriesChanged(list, sessions: setup.sessions)
+            if starting {
+                XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
+                XCTAssertEqual(state.step, .naming)
+                state.cancel()
+                try await waitFor { setup.fakes.base.calls.count == 1 }
+                setup.fakes.base.resume(.failure(CancellationError()))
+                await task?.value
+            } else {
+                XCTAssertNil(state.target)
+                XCTAssertNil(state.selectedItem)
+                XCTAssertFalse(state.canSend)
+                XCTAssertEqual(state.draft, Self.message)
+            }
+        }
+    }
+
+    func testSelectedFolderBecomesTheRepositorysWorktree() async throws {
+        let setup = setup()
+        let state = setup.state
+        let held = HeldLists()
+        let list = try await loadingList(held, [repositoryID])
+        try await finish(held, list, repositoryID, .success(RepositoryWorktrees(folderOutsideGit: notes)))
+        state.request(try XCTUnwrap(list.openingTarget(of: repositoryID)))
+        try await readAgain(held, list, repository([notes.path]))
+        state.repositoriesChanged(list, sessions: setup.sessions)
+        XCTAssertEqual(state.selectedItem, .worktree(repositoryID, notes))
+        XCTAssertEqual(state.target?.repository.isRepository, true)
+        XCTAssertTrue(state.canSend)
     }
 
     /// A repository list that holds the given IDs, as the sidebar lists them.

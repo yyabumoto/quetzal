@@ -528,6 +528,87 @@ final class RepositoryListTests: XCTestCase {
         XCTAssertFalse(list.isUsing(folder, otherThan: another))
     }
 
+    // MARK: - Folders outside Git
+
+    func testOpeningAFolderOutsideGitSelectsTheFolder() async throws {
+        let list = makeList()
+        let repositoryID = try await opened(list, first)
+        let id = try await opened(list, second, RepositoryWorktrees(folderOutsideGit: second))
+        XCTAssertEqual(list.entries.map(\.id), [repositoryID, id])
+        XCTAssertEqual(list.openingTarget(of: id)?.item, .worktree(id, second))
+        XCTAssertNil(list.target(for: .newWorktree(id)))
+        XCTAssertEqual(list.openingTarget(of: repositoryID)?.item, .newWorktree(repositoryID))
+        XCTAssertNil(list.openingTarget(of: RepositoryID()))
+    }
+
+    func testAFolderOutsideGitIsListedOnce() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        defer { try? manager.removeItem(at: root) }
+        let notes = root.appendingPathComponent("notes", isDirectory: true)
+        let child = notes.appendingPathComponent("child", isDirectory: true)
+        try manager.createDirectory(at: child, withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("link", isDirectory: true)
+        try manager.createSymbolicLink(at: link, withDestinationURL: notes)
+
+        let list = makeList()
+        let id = try await opened(list, notes, RepositoryWorktrees(folderOutsideGit: notes))
+        for again in [notes, link] {
+            list.setExpanded(id, false)
+            let reopened = try await opened(list, again, RepositoryWorktrees(folderOutsideGit: notes))
+            XCTAssertEqual(reopened, id)
+            XCTAssertEqual(list.entries.map(\.id), [id])
+            XCTAssertEqual(list.entries.map(\.isExpanded), [true])
+            XCTAssertEqual(catalog.folders.last, notes)
+        }
+        let other = try await opened(list, child, RepositoryWorktrees(folderOutsideGit: child))
+        XCTAssertEqual(list.entries.map(\.id), [id, other])
+    }
+
+    func testRestorationOfAFolderOutsideGit() async throws {
+        let list = makeList()
+        let id = try await opened(list, first, RepositoryWorktrees(folderOutsideGit: first))
+        guard case .select(let target) = list.restoration(of: SavedSelection(repository: id, worktree: first.path)) else {
+            return XCTFail("The folder must be selected.")
+        }
+        XCTAssertEqual(target.item, .worktree(id, first))
+        guard case .nothing = list.restoration(of: SavedSelection(repository: id, worktree: nil)) else {
+            return XCTFail("A folder outside Git has no New Worktree to select.")
+        }
+    }
+
+    func testReadingAgainFollowsWhetherTheFolderIsARepository() async throws {
+        let list = makeList()
+        let id = try await opened(list, first, RepositoryWorktrees(folderOutsideGit: first))
+        let other = try await opened(list, second)
+        func isRepository() -> Bool? {
+            guard case .loaded(let repository) = list.entry(id)?.contents else { return nil }
+            return repository.isRepository
+        }
+        XCTAssertEqual(isRepository(), false)
+
+        _ = try await opened(list, first)
+        XCTAssertEqual(isRepository(), true)
+        XCTAssertEqual(list.openingTarget(of: id)?.item, .newWorktree(id))
+        XCTAssertEqual(list.entries.map(\.id), [id, other])
+
+        _ = try await opened(list, first, RepositoryWorktrees(folderOutsideGit: first))
+        XCTAssertEqual(isRepository(), false)
+        XCTAssertEqual(list.openingTarget(of: id)?.item, .worktree(id, first))
+        XCTAssertEqual(list.entries.map(\.id), [id, other])
+    }
+
+    func testAFolderOutsideGitIsSavedLikeARepository() async throws {
+        let list = makeList()
+        let id = try await opened(list, first, RepositoryWorktrees(folderOutsideGit: first))
+        let data = try XCTUnwrap(store.data(forKey: RepositoryList.storageKey))
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual(json.map { Set($0.keys) }, [["id", "path", "isExpanded"]])
+        let relaunched = makeList()
+        XCTAssertEqual(relaunched.entries.map(\.id), [id])
+        XCTAssertEqual(relaunched.entries.map(\.folder), [first])
+    }
+
     // MARK: - Restoring selections
 
     func testRestorationOfASavedSelection() async throws {

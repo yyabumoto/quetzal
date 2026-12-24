@@ -342,9 +342,10 @@ final class ChatViewTests: XCTestCase {
     }
 
     func testRemoveMessages() {
-        func message(session: Bool, sessionCommand: Bool = false, terminals: Bool = false, terminalCommand: Bool = false) -> String {
-            ContentView.removeMessage(hasSession: session, sessionRunsCommand: sessionCommand, hasTerminals: terminals,
-                                      terminalRunsCommand: terminalCommand)
+        func message(isRepository: Bool = true, session: Bool, sessionCommand: Bool = false, terminals: Bool = false,
+                     terminalCommand: Bool = false) -> String {
+            ContentView.removeMessage(isRepository: isRepository, hasSession: session, sessionRunsCommand: sessionCommand,
+                                      hasTerminals: terminals, terminalRunsCommand: terminalCommand)
         }
         let session = "A session is running or starting in this repository. Removing it stops those sessions. They return with "
             + "their history when you open the repository again. The folder isn't changed, except that a startup that is "
@@ -357,6 +358,18 @@ final class ChatViewTests: XCTestCase {
                        session + commands + " Removing it also closes its terminals and ends the commands running in them.")
         XCTAssertEqual(message(session: false, terminals: true, terminalCommand: true),
                        "A command is running in a terminal of this repository. Removing it closes its terminals and ends those "
+                       + "commands. The folder isn't changed.")
+
+        let outside = "A session is running or starting in this folder. Removing it stops those sessions. They return with "
+            + "their history when you open the folder again before quitting Quetzal. The folder isn't changed."
+        XCTAssertEqual(message(isRepository: false, session: true), outside)
+        XCTAssertEqual(message(isRepository: false, session: true, terminals: true),
+                       outside + " Removing it also closes its terminals.")
+        XCTAssertEqual(message(isRepository: false, session: true, sessionCommand: true), outside + commands)
+        XCTAssertEqual(message(isRepository: false, session: true, sessionCommand: true, terminals: true, terminalCommand: true),
+                       outside + commands + " Removing it also closes its terminals and ends the commands running in them.")
+        XCTAssertEqual(message(isRepository: false, session: false, terminals: true, terminalCommand: true),
+                       "A command is running in a terminal of this folder. Removing it closes its terminals and ends those "
                        + "commands. The folder isn't changed.")
     }
 }

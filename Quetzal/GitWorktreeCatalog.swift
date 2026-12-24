@@ -13,6 +13,7 @@ nonisolated enum OpenedFolderIdentity: Equatable, Sendable {
     case folder(String)
 }
 
+/// What the sidebar lists for an opened folder: the worktrees of its repository or, outside Git, the folder alone.
 nonisolated struct RepositoryWorktrees: Sendable {
     let openedFolder: URL
     let identity: OpenedFolderIdentity
@@ -20,12 +21,27 @@ nonisolated struct RepositoryWorktrees: Sendable {
     let mainLocation: MainWorktreeLocation
     let newWorktree: NewWorktreeSupport
 
+    /// false for a folder outside Git.
+    var isRepository: Bool {
+        if case .repository = identity { return true }
+        return false
+    }
+
     /// entries[0] when mainLocation is .confirmed or .gitCandidate.
     var mainWorktree: GitWorktree? {
         switch mainLocation {
         case .confirmed, .gitCandidate: entries.first
-        case .bare, .unavailable: nil
+        case .bare, .unavailable, .notGit: nil
         }
+    }
+}
+
+nonisolated extension RepositoryWorktrees {
+    /// A folder outside Git. Its only entry is the folder.
+    init(folderOutsideGit folder: URL) {
+        let entry = GitWorktree(directory: folder, isPrunable: false)
+        self.init(openedFolder: folder, identity: .folder(entry.resolvedDirectory.path), entries: [entry],
+                  mainLocation: .notGit, newWorktree: .notGit)
     }
 }
 
@@ -36,6 +52,7 @@ nonisolated enum NewWorktreeSupport: Equatable, Sendable {
     case bare
     case mainUnknown
     case noOrigin
+    case notGit
 
     /// Why New Worktree can't start a session, shown on the setup screen and as the help of Send. nil when available.
     var unavailableReason: String? {
@@ -49,12 +66,14 @@ nonisolated enum NewWorktreeSupport: Equatable, Sendable {
                 + "Open the main worktree's folder directly, or select an existing worktree."
         case .noOrigin:
             "This repository has no origin remote, so Quetzal can't create a worktree. Select an existing worktree."
+        case .notGit:
+            "This folder isn't in a Git repository, so Quetzal can't create a worktree."
         }
     }
 }
 
 nonisolated enum MainWorktreeLocation: Equatable, Sendable {
-    case bare, confirmed, gitCandidate, unavailable
+    case bare, confirmed, gitCandidate, unavailable, notGit
 }
 
 nonisolated struct GitWorktree: Identifiable, Sendable {
@@ -78,6 +97,12 @@ nonisolated struct GitWorktreeCatalog: Sendable {
     func validate(_ worktree: GitWorktree, in repository: RepositoryWorktrees) async throws -> URL {
         try await runInBackground {
             let directory = worktree.resolvedDirectory
+            guard repository.isRepository else {
+                guard canonical(worktree.directory) == directory, isExistingFolder(directory) else {
+                    throw CatalogError.folderUnavailable
+                }
+                return directory
+            }
             guard !worktree.isPrunable, canonical(worktree.directory) == directory,
                   (try? await gitPath(["--show-toplevel"], in: directory)) == directory else {
                 throw CatalogError.worktreeUnavailable
@@ -113,11 +138,14 @@ nonisolated struct GitWorktreeCatalog: Sendable {
     }
 
     private func listWorktrees(in folder: URL) async throws -> RepositoryWorktrees {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw CatalogError.folderMissing(folder)
+        guard isExistingFolder(folder) else { throw CatalogError.folderMissing(folder) }
+        let identity: GitRepositoryIdentity
+        do {
+            identity = try await repositoryIdentity(in: folder)
+        } catch CatalogError.gitFailed {
+            guard try await isOutsideGit(folder) else { throw CatalogError.gitFailed }
+            return RepositoryWorktrees(folderOutsideGit: folder)
         }
-        let identity = try await repositoryIdentity(in: folder)
         let records = try Self.parse(try await git(["worktree", "list", "--porcelain", "-z"], in: folder))
         let first = records[0]
         var entries = records.dropFirst().map(\.worktree)
@@ -147,6 +175,59 @@ nonisolated struct GitWorktreeCatalog: Sendable {
         }
         return RepositoryWorktrees(openedFolder: folder, identity: .repository(identity), entries: entries,
                                    mainLocation: location, newWorktree: support)
+    }
+
+    private func isExistingFolder(_ folder: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Whether folder is outside any Git repository. Git also says so about a damaged .git, so its files are looked
+    /// for too.
+    private func isOutsideGit(_ folder: URL) async throws -> Bool {
+        let output: GitOutput
+        do {
+            // The message is compared, so it must not be translated.
+            output = try await GitCommand.run(["rev-parse", "--git-dir"], in: folder, environment: ["LC_ALL": "C"])
+        } catch is GitCommandError {
+            throw CatalogError.gitUnavailable
+        }
+        return Self.reportsNoRepository(output) && !Self.hasRepositoryFiles(above: folder)
+    }
+
+    /// Whether Git found no repository. Other lines can come before its message, such as those of xcrun or malloc.
+    static func reportsNoRepository(_ output: GitOutput) -> Bool {
+        output.status == 128 && String(decoding: output.stderr, as: UTF8.self).split(whereSeparator: \.isNewline)
+            .contains { $0.hasPrefix("fatal: not a git repository (or any ") }
+    }
+
+    /// Looks in folder and its parents on the same volume, as Git does. true when a folder can't be checked.
+    private static func hasRepositoryFiles(above folder: URL) -> Bool {
+        var directory = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        do {
+            let device = try status(directory)?.st_dev
+            while true {
+                let path = directory as NSString
+                func find(_ name: String) throws -> stat? { try status(path.appendingPathComponent(name)) }
+                if try find(".git") != nil { return true }
+                // A bare repository that lost one of HEAD, objects, and refs. A folder named Head isn't Git's HEAD.
+                if let head = try find("HEAD"), head.st_mode & S_IFMT != S_IFDIR,
+                   try find("objects") != nil || find("refs") != nil { return true }
+                if try find("objects/pack") != nil, try find("refs/heads") != nil { return true }
+                directory = path.deletingLastPathComponent
+                guard directory != path as String, try status(directory)?.st_dev == device else { return false }
+            }
+        } catch {
+            return true
+        }
+    }
+
+    /// lstat of path, which also finds a broken symbolic link. nil when nothing is there.
+    private static func status(_ path: String) throws -> stat? {
+        var status = stat()
+        if lstat(path, &status) == 0 { return status }
+        if errno == ENOENT || errno == ENOTDIR { return nil }
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
     func hasOrigin(in folder: URL) async throws -> Bool {
@@ -309,7 +390,7 @@ nonisolated struct GitWorktreeCatalog: Sendable {
     }
 
     private enum CatalogError: LocalizedError {
-        case gitUnavailable, gitFailed, unexpectedOutput, repositoryChanged, worktreeUnavailable
+        case gitUnavailable, gitFailed, unexpectedOutput, repositoryChanged, worktreeUnavailable, folderUnavailable
         case folderMissing(URL)
 
         var errorDescription: String? {
@@ -317,13 +398,15 @@ nonisolated struct GitWorktreeCatalog: Sendable {
             case .gitUnavailable:
                 "Could not run Git. Check that Command Line Tools are installed."
             case .gitFailed:
-                "Could not read this Git repository. Choose an accessible local Git folder."
+                "Git couldn't read the repository for this folder. Check the repository, then open the folder again."
             case .unexpectedOutput:
                 "Git returned an unexpected worktree list."
             case .repositoryChanged:
                 "The repository changed while it was open. Open it again to refresh the list."
             case .worktreeUnavailable:
                 "This worktree is no longer available. Open the repository and select a worktree again."
+            case .folderUnavailable:
+                "This folder is no longer available. Open it again to start a session."
             case .folderMissing(let folder):
                 "Couldn't open \(folder.path): the folder no longer exists."
             }

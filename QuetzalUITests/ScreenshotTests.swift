@@ -112,8 +112,8 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
-            [.exists(app.buttons["Open Repository…"]),
-             .exists(app.staticTexts["Open a repository in the sidebar to start a session."]),
+            [.exists(app.buttons["Open Folder…"]),
+             .exists(app.staticTexts["Open a folder in the sidebar to start a session."]),
              .disabled(app.buttons["Send"])]
         }
     }

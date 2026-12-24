@@ -2,6 +2,8 @@
 
 Quetzal launches one CLI child process per session and exchanges newline-delimited JSON over standard input and output. It converts responses, approval requests, and completion messages into the common events used by the [chat session](chat-sessions.md). Canceling startup, Close Session, removing the session's repository from the sidebar, and quitting close the connection and stop its child process. Closing a window doesn't stop sessions that have started. Events from a closed connection cannot change the state of a new or resumed connection.
 
+The CLI's working directory is the selected worktree or, outside Git, the selected folder. Below, "worktree" includes that folder.
+
 ## Codex
 
 - Quetzal launches `codex app-server --stdio`. After initialization, it calls `thread/start` with the selected worktree as `cwd` and verifies that the returned `cwd` matches.

@@ -106,7 +106,7 @@ actor CodexClient {
             guard let path = result["cwd"].text, let thread = result["thread"]["id"].text,
                   URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
                     == worktree.resolvingSymlinksInPath().standardizedFileURL.path else {
-                throw CodexFailure("Codex did not open the selected worktree.")
+                throw CodexFailure("Codex did not open the selected folder.")
             }
             return thread
         } catch {
