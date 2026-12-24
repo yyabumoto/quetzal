@@ -15,6 +15,12 @@ xcodebuild test -project Quetzal.xcodeproj -scheme Quetzal -destination 'platfor
 
 Run the `Quetzal` tests locally before opening a PR. See [CI build and test coverage](design/macos-build.md).
 
+### Taking turns
+
+Sessions in other worktrees may be checking Quetzal at the same time. The `Quetzal` and `QuetzalUITests` schemes wait for a turn after building and before testing, and keep it until `xcodebuild` ends, even if it is killed. UI tests run alone. Unit tests and an app launched for a check can overlap with each other, but not with UI tests.
+
+While it waits, `xcodebuild` prints nothing and does not fail. A full UI test run takes several minutes, so run the test commands in the background or with a long timeout, and don't stop a run because it is quiet. `scripts/check-turn status` prints `in use` while any check has a turn. A worktree whose branch doesn't have `scripts/check-turn` doesn't take turns.
+
 ### UI screenshots
 
 The `QuetzalUITests` scheme launches Quetzal in fixed fixture states (no repository open, worktree selected, New Worktree selected, New Worktree unavailable, starting, startup failed, removing, removal failed, worktree kept, session in progress, pending approval, error notice, Settings, several repositories, repository added, repository unreadable, repository loading, remove repository, a session running among other sessions, new session, session disconnected, session restored, history unavailable, history loading, session resuming, close session, terminal open, terminal exited, terminal failed, terminal in another window, close terminal, command not run, command running, command with long output, command in the terminal, command finished, command result waiting, command stopped, command couldn't start, Settings with a folder chosen, Settings with a folder inside a linked worktree chosen, Settings with the main worktree's folder chosen, New Worktree with a folder chosen, New Worktree with the chosen folder missing) in light and dark appearance. Each state and appearance is its own test, which fails when the state is not reached or the window keeps changing for 5 seconds after it (progress spinners aside), and attaches a PNG of the window named `<scenario>-<appearance>` (for example `pending-approval-dark`). The tests need no agent CLIs. `xcodebuild test -scheme Quetzal` does not run them.
@@ -22,7 +28,7 @@ The `QuetzalUITests` scheme launches Quetzal in fixed fixture states (no reposit
 Run these commands one at a time from the repository root, each exactly as written: no `cd` prefix, `&&` chain, pipe, or redirect. Tools that let the developer allow a command outside the sandbox match the command line as written, and anything added around it stops the match. Replace `<output-dir>` with a path outside the repository that does not exist yet or is an empty directory, for example under `$TMPDIR`.
 
 1. `automationmodetool` must report "DOES NOT REQUIRE user authentication".
-2. `pgrep -x Quetzal` must print nothing.
+2. `pgrep -x Quetzal` must print nothing. If it prints a process ID, run `scripts/check-turn status`: `in use` means that another session is checking Quetzal, so continue, and the next command waits for it.
 3. `xcodebuild test -project Quetzal.xcodeproj -scheme QuetzalUITests -configuration Debug -destination 'platform=macOS' -resultBundlePath <output-dir>/UITests.xcresult -skipPackagePluginValidation`
 4. `xcrun xcresulttool export attachments --path <output-dir>/UITests.xcresult --output-path <output-dir>/screenshots`
 
@@ -33,15 +39,15 @@ Prerequisites:
 - A logged-in macOS GUI session. The UI tests take over the screen, keyboard, and mouse while they run.
 - Run all four commands outside your command sandbox. Inside a sandbox, `automationmodetool` reports that authentication is required even when the Mac is set up, `pgrep` can't see processes the sandbox did not start, and the UI tests can't launch the app. Ask for that permission the way your tool requires; don't change sandbox settings in this repository.
 - Automation Mode enabled without authentication. The developer sets this up once with `sudo automationmodetool enable-automationmode-without-authentication` and can undo it with `sudo automationmodetool disable-automationmode-without-authentication`.
-- Quetzal is not running. Launching the UI test app terminates a running Quetzal. This includes the Quetzal instance an agent session runs in: an agent started from Quetzal can't run the UI tests.
+- Quetzal is not running, other than in another session's check. Its windows can cover the tested window and take its keyboard input. This includes the Quetzal instance an agent session runs in: an agent started from Quetzal can't run the UI tests.
 
-If a prerequisite is not met (`automationmodetool` still reports that authentication is required outside the sandbox, `pgrep` prints a process ID, or xcodebuild cannot launch the app), stop and report it to the developer with the command or action needed. Don't work around it, for example by quitting Quetzal, changing system or sandbox settings yourself, or reporting the UI as checked without screenshots. If xcodebuild reports failed tests, the failing test names the state and appearance that was not reached or did not settle.
+If a prerequisite is not met (`automationmodetool` still reports that authentication is required outside the sandbox, `pgrep` prints a process ID while `scripts/check-turn status` prints `free`, or xcodebuild cannot launch the app), stop and report it to the developer with the command or action needed. Don't work around it, for example by quitting Quetzal, changing system or sandbox settings yourself, or reporting the UI as checked without screenshots. If xcodebuild reports failed tests, the failing test names the state and appearance that was not reached or did not settle.
 
 ### Launching the app for a check
 
-An app you launch yourself stays open until you quit it, and a running Quetzal stops every other session's UI tests. When you launch Quetzal to check something:
+An app you launch yourself stays open until you quit it, and other sessions' UI tests wait until then. When you launch Quetzal to check something:
 
-- Run the built executable in the foreground of a terminal session you can stop, `<build-dir>/Quetzal.app/Contents/MacOS/Quetzal`, where `<build-dir>` is `BUILT_PRODUCTS_DIR` from `xcodebuild -showBuildSettings`. In the Claude desktop app, use a Terminal panel tab; closing the tab quits Quetzal. Don't use `open`: it detaches the app from the session that launched it.
+- Run `scripts/check-turn run <build-dir>/Quetzal.app/Contents/MacOS/Quetzal` in the foreground of a terminal session you can stop, outside your command sandbox, where `<build-dir>` is `BUILT_PRODUCTS_DIR` from `xcodebuild -showBuildSettings`. In the Claude desktop app, use a Terminal panel tab; closing the tab quits Quetzal. It waits while UI tests run. Don't use `open`: it takes no turn and detaches the app from the session that launched it.
 - Stop it as soon as the check is done, also when the check failed or was cut short. If the developer is checking something in it, stop it when they say they are finished.
 - Confirm that the process you launched is gone before you report the check as done.
 - Stop only the Quetzal you launched. This doesn't allow quitting any other one.
