@@ -3,6 +3,16 @@
    <BuildAction parallelizeBuildables = "YES" buildImplicitDependencies = "YES">
    </BuildAction>
    <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv = "YES">
+      <PreActions>
+         <ExecutionAction ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent title = "Wait for a turn" scriptText = "exec &quot;$SRCROOT/scripts/check-turn&quot; hold exclusive&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "D40000000000000000000003" BuildableName = "QuetzalUITests.xctest" BlueprintName = "QuetzalUITests" ReferencedContainer = "container:Quetzal.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
       <Testables>
          <TestableReference skipped = "NO">
             <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "D40000000000000000000003" BuildableName = "QuetzalUITests.xctest" BlueprintName = "QuetzalUITests" ReferencedContainer = "container:Quetzal.xcodeproj">
