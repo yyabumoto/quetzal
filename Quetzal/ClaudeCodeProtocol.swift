@@ -18,6 +18,23 @@ nonisolated enum ClaudeCodeEffort {
     static let levels = ["low", "medium", "high", "xhigh", "max", "ultracode"]
 }
 
+nonisolated enum ClaudePermissionMode {
+    /// The modes Quetzal offers and passes to the CLI. The CLI can report others.
+    static let choices = ["default", "auto", "acceptEdits", "plan"]
+
+    static func name(_ mode: String) -> String {
+        switch mode {
+        case "default": "Default"
+        case "auto": "Auto"
+        case "acceptEdits": "Accept Edits"
+        case "plan": "Plan"
+        case "bypassPermissions": "Bypass Permissions"
+        case "dontAsk": "Don't Ask"
+        default: mode
+        }
+    }
+}
+
 /// How the CLI opens its conversation: a new one with the given ID, or a saved one.
 nonisolated enum ClaudeSessionArgument: Equatable, Sendable {
     case new(String)
@@ -29,6 +46,11 @@ nonisolated enum ClaudeCodeArguments {
         var arguments = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"]
         if let effort = settings.effort { arguments += ["--effort", effort] }
         if let model = settings.model { arguments += ["--model", model] }
+        // Other modes come from the user's settings. Without the argument the CLI reads them again, so a mode removed
+        // from the settings isn't forced on a resumed session.
+        if let mode = settings.permissionMode, ClaudePermissionMode.choices.contains(mode) {
+            arguments += ["--permission-mode", mode]
+        }
         arguments += ["--permission-prompt-tool", "stdio", "--include-partial-messages"]
         switch session {
         case .new(let id): arguments += ["--session-id", id]
@@ -127,7 +149,8 @@ nonisolated enum ClaudeCodeMessage {
     case response(id: String, result: Result<JSON, ClaudeCodeFailure>)
     case request(id: String, request: JSON)
     case cancel(id: String)
-    case initialized(cwd: String?, sessionID: String?)
+    case initialized(cwd: String?, sessionID: String?, permissionMode: String?)
+    case permissionMode(String)
     case hook(id: String, started: Bool)
     case stream(JSON)
     case assistant(JSON)
@@ -158,7 +181,12 @@ nonisolated enum ClaudeCodeMessage {
             self = .cancel(id: id)
         case "system":
             switch message["subtype"].text {
-            case "init": self = .initialized(cwd: message["cwd"].text, sessionID: message["session_id"].text)
+            case "init":
+                self = .initialized(cwd: message["cwd"].text, sessionID: message["session_id"].text,
+                                    permissionMode: message["permissionMode"].text)
+            case "status":
+                guard let mode = message["permissionMode"].text else { self = .ignored; return }
+                self = .permissionMode(mode)
             case "hook_started", "hook_response":
                 guard let id = message["hook_id"].text else { self = .ignored; return }
                 self = .hook(id: id, started: message["subtype"].text == "hook_started")

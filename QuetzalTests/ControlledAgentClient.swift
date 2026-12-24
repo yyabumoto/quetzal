@@ -1,7 +1,7 @@
 import Foundation
 @testable import Quetzal
 
-/// An AgentClient whose start, resume, and startTurn wait until the test resumes them with a result.
+/// An AgentClient whose start, resume, startTurn, and setPermissionMode wait until the test resumes them with a result.
 /// resume is answered with resumeStart, like start.
 actor ControlledAgentClient: AgentClient {
     nonisolated let events: AsyncThrowingStream<AgentEvent, Error>
@@ -13,6 +13,10 @@ actor ControlledAgentClient: AgentClient {
     private(set) var sentTexts: [String] = []
     private var startWaiters: [CheckedContinuation<URL?, Never>] = []
     private var turnWaiters: [CheckedContinuation<String?, Never>] = []
+    /// Every mode setPermissionMode was called with.
+    private(set) var requestedModes: [String] = []
+    private var modeCalls: [CheckedContinuation<Void, Error>] = []
+    private var modeWaiters: [(count: Int, call: CheckedContinuation<[String], Never>)] = []
     private(set) var isClosed = false
     /// The thread resume was called with.
     private(set) var resumedThread: String?
@@ -44,6 +48,15 @@ actor ControlledAgentClient: AgentClient {
         for waiter in turnWaiters { waiter.resume(returning: text) }
         turnWaiters.removeAll()
         return try await withCheckedThrowingContinuation { turnCall = $0 }
+    }
+
+    func setPermissionMode(_ mode: String) async throws {
+        guard !isClosed else { throw CancellationError() }
+        requestedModes.append(mode)
+        let ready = modeWaiters.filter { $0.count <= requestedModes.count }
+        modeWaiters.removeAll { $0.count <= requestedModes.count }
+        for waiter in ready { waiter.call.resume(returning: requestedModes) }
+        try await withCheckedThrowingContinuation { modeCalls.append($0) }
     }
 
     func interrupt(threadID: String, turnID: String) async throws {}
@@ -78,6 +91,18 @@ actor ControlledAgentClient: AgentClient {
         call?.resume(with: result)
     }
 
+    /// Returns requestedModes once it has count modes, or as it is if the client closed first.
+    func waitForModes(_ count: Int) async -> [String] {
+        if requestedModes.count >= count || isClosed { return requestedModes }
+        return await withCheckedContinuation { modeWaiters.append((count, $0)) }
+    }
+
+    /// Returns the setPermissionMode call that has waited longest. Does nothing if none is waiting.
+    func resumeMode(_ result: Result<Void, Error>) {
+        guard !modeCalls.isEmpty else { return }
+        modeCalls.removeFirst().resume(with: result)
+    }
+
     nonisolated func emit(_ event: AgentEvent) {
         stream.yield(event)
     }
@@ -90,6 +115,9 @@ actor ControlledAgentClient: AgentClient {
         isClosed = true
         resumeStart(.failure(CancellationError()))
         resumeTurn(.failure(CancellationError()))
+        while !modeCalls.isEmpty { resumeMode(.failure(CancellationError())) }
+        for waiter in modeWaiters { waiter.call.resume(returning: requestedModes) }
+        modeWaiters.removeAll()
         for waiter in startWaiters { waiter.resume(returning: nil) }
         startWaiters.removeAll()
         for waiter in turnWaiters { waiter.resume(returning: nil) }

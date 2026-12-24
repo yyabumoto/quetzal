@@ -803,6 +803,8 @@ actor FixtureAgentClient: AgentClient {
         return id
     }
 
+    func setPermissionMode(_ mode: String) async throws { continuation.yield(.permissionMode(mode)) }
+
     func interrupt(threadID: String, turnID: String) async throws {}
 
     func answer(_ request: ApprovalRequest, allow: Bool) async throws {}
