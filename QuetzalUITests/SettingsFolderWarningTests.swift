@@ -26,7 +26,9 @@ final class SettingsFolderWarningTests: XCTestCase {
     private func launch() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-fixture", "settings-folder-in-worktree", "-ApplePersistenceIgnoreState", "YES"]
+        app.launchArguments = ["--ui-fixture", "settings-folder-in-worktree",
+                               "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
+                               "-ApplePersistenceIgnoreState", "YES"]
         app.launch()
         XCTAssertTrue(useFolder(app).waitForExistence(timeout: 10))
         return app

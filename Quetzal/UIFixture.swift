@@ -81,6 +81,36 @@ struct UIFixture: Equatable {
         return value
     }
 
+    /// The process ID given with `--ui-test-runner`. nil when `arguments` has none. Stops the app with `fatalError`
+    /// when the value is missing or not a process ID.
+    static func testRunner(in arguments: [String]) -> pid_t? {
+        let option = "--ui-test-runner"
+        guard let index = arguments.firstIndex(of: option) else { return nil }
+        guard index + 1 < arguments.count, let pid = pid_t(arguments[index + 1]), pid > 0 else {
+            fatalError("Missing or invalid \(option) value. Expected a process ID.")
+        }
+        return pid
+    }
+
+    /// Calls `handler` once `process` has ended, also when it ended before this call. Watches until the returned
+    /// source is canceled or released.
+    nonisolated static func onExit(of process: pid_t,
+                                   perform handler: @escaping @Sendable () -> Void) -> any DispatchSourceProcess {
+        let source = DispatchSource.makeProcessSource(identifier: process, eventMask: .exit, queue: .global())
+        source.setEventHandler {
+            source.cancel()
+            handler()
+        }
+        source.setRegistrationHandler {
+            // No exit event arrives for a process that ended before the source was registered.
+            guard !source.isCancelled, kill(process, 0) == -1, errno == ESRCH else { return }
+            source.cancel()
+            handler()
+        }
+        source.activate()
+        return source
+    }
+
     var windowSize: CGSize {
         CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
     }

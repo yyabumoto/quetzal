@@ -37,6 +37,17 @@ Prerequisites:
 
 If a prerequisite is not met (`automationmodetool` still reports that authentication is required outside the sandbox, `pgrep` prints a process ID, or xcodebuild cannot launch the app), stop and report it to the developer with the command or action needed. Don't work around it, for example by quitting Quetzal, changing system or sandbox settings yourself, or reporting the UI as checked without screenshots. If xcodebuild reports failed tests, the failing test names the state and appearance that was not reached or did not settle.
 
+### Launching the app for a check
+
+An app you launch yourself stays open until you quit it, and a running Quetzal stops every other session's UI tests. When you launch Quetzal to check something:
+
+- Run the built executable in the foreground of a terminal session you can stop, `<build-dir>/Quetzal.app/Contents/MacOS/Quetzal`, where `<build-dir>` is `BUILT_PRODUCTS_DIR` from `xcodebuild -showBuildSettings`. In the Claude desktop app, use a Terminal panel tab; closing the tab quits Quetzal. Don't use `open`: it detaches the app from the session that launched it.
+- Stop it as soon as the check is done, also when the check failed or was cut short. If the developer is checking something in it, stop it when they say they are finished.
+- Confirm that the process you launched is gone before you report the check as done.
+- Stop only the Quetzal you launched. This doesn't allow quitting any other one.
+
+UI tests need none of this: the app they launch exits when the test runner ends.
+
 ## Specifications
 
 [design/](design/README.md) records current behavior. When a change alters behavior described there, update the matching page in the same PR. A new feature with no matching page gets a new page, linked from `design/README.md`.
