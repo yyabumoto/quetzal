@@ -638,7 +638,7 @@ final class ClaudeCodeClientTests: XCTestCase {
         _ = try await client.start(worktree: server.folder, settings: settings)
         _ = try await client.startTurn(threadID: "", text: "1", settings: settings)
         let reason = await failure { _ = try await events.next() }
-        XCTAssertEqual(reason, "Claude Code did not open the selected worktree.")
+        XCTAssertEqual(reason, "Claude Code did not open the selected folder.")
         await withinDeadline("Close session") { await client.close() }
     }
 
@@ -783,7 +783,7 @@ final class ClaudeCodeClientTests: XCTestCase {
                 try await expect(&events, "completed 1 completed")
             } else {
                 let reason = await failure { _ = try await events.next() }
-                XCTAssertEqual(reason, "Claude Code did not open the selected worktree.", "\(session) \(cwd ?? "")")
+                XCTAssertEqual(reason, "Claude Code did not open the selected folder.", "\(session) \(cwd ?? "")")
             }
             await withinDeadline("Close session") { await client.close() }
         }

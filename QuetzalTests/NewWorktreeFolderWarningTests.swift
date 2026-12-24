@@ -31,7 +31,7 @@ final class NewWorktreeFolderWarningTests: XCTestCase {
                             mainLocation: MainWorktreeLocation = .confirmed) -> RepositoryWorktrees {
         let common = opened.appendingPathComponent(".git", isDirectory: true)
         return RepositoryWorktrees(openedFolder: opened,
-                                   identity: GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1),
+                                   identity: .repository(GitRepositoryIdentity(commonDirectory: common, device: 1, inode: 1)),
                                    entries: worktrees, mainLocation: mainLocation, newWorktree: .noOrigin)
     }
 
@@ -131,6 +131,13 @@ final class NewWorktreeFolderWarningTests: XCTestCase {
         XCTAssertEqual(list.newWorktreeFolderWarning(for: linked), .insideLinkedWorktree(worktree: "fix-login"))
         XCTAssertEqual(list.newWorktreeFolderWarning(for: main), .mainWorktree(repository: "quetzal"))
         XCTAssertNil(list.newWorktreeFolderWarning(for: try folder("elsewhere")))
+    }
+
+    func testFolderOutsideGitNeedsNoConfirmation() async throws {
+        let notes = try folder("notes"), inside = try folder("notes/worktrees")
+        let list = try await loaded(RepositoryWorktrees(folderOutsideGit: notes))
+        XCTAssertNil(list.newWorktreeFolderWarning(for: notes))
+        XCTAssertNil(list.newWorktreeFolderWarning(for: inside))
     }
 
     // MARK: - Several repositories

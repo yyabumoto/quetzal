@@ -313,7 +313,7 @@ final class CodexClientTests: XCTestCase {
             _ = try await server.client().resume(threadID: "t", worktree: server.folder, settings: ModelSettings(model: nil, effort: nil))
             XCTFail("Unexpected success")
         } catch {
-            XCTAssertEqual(error.localizedDescription, "Codex did not open the selected worktree.")
+            XCTAssertEqual(error.localizedDescription, "Codex did not open the selected folder.")
         }
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertTrue(try server.hasExited())

@@ -327,6 +327,48 @@ final class UIFixtureTests: XCTestCase {
         await models.session.close()
     }
 
+    func testFolderSelected() async throws {
+        let models = await prepared(.folderSelected)
+        XCTAssertEqual(titles(models.repositories), ["quetzal", "notes"])
+        let id = try XCTUnwrap(models.repositories.entries.last?.id)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(id, UIFixture.homeNotes))
+        XCTAssertEqual(models.worktreeStart.target?.repository.isRepository, false)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertEqual(UIFixture.homeNotes.abbreviatedPath, "~/Documents/notes")
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testFolderSession() async throws {
+        let models = await prepared(.folderSession)
+        XCTAssertEqual(titles(models.repositories), ["quetzal", "research"])
+        let target = try XCTUnwrap(models.repositories.openingTarget(of: UIFixture.researchID))
+        guard case .existing(let selection, _) = target else { return XCTFail("The folder must have a row.") }
+        XCTAssertFalse(selection.repository.isRepository)
+        let records = models.sessions.records(in: selection.worktree, repositoryIdentity: selection.repository.identity)
+        XCTAssertEqual(records.map(\.name), [UIFixture.researchName])
+        let id = try XCTUnwrap(records.first?.id)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .session(UIFixture.researchID, UIFixture.research, id))
+        XCTAssertEqual(models.sessions.session(id)?.messages.map(\.text), [UIFixture.researchPrompt, UIFixture.researchReply])
+        XCTAssertEqual(UIFixture.research.abbreviatedPath, "/Volumes/Work/research")
+        XCTAssertNil(fixture(.folderSession).removing)
+        await closeAll(models)
+    }
+
+    func testRemoveFolderAsksAboutTheLoadedFolder() async throws {
+        let models = await prepared(.removeFolder)
+        guard case .loaded(let research) = models.repositories.entry(UIFixture.researchID)?.contents else {
+            return XCTFail("The confirmation needs the folder loaded.")
+        }
+        XCTAssertFalse(research.isRepository)
+        XCTAssertTrue(models.sessions.hasLiveSession(in: UIFixture.researchID))
+        XCTAssertEqual(fixture(.removeFolder).removing, UIFixture.researchID)
+        XCTAssertEqual(fixture(.removeRepository).removing, UIFixture.quetzalID)
+        let id = try XCTUnwrap(models.worktreeStart.selectedSession)
+        let selected = try XCTUnwrap(models.sessions.session(id))
+        XCTAssertFalse(selected === models.session, "Making the window again closes the setup screen's session.")
+        await closeAll(models)
+    }
+
     func testFixtureListIsSavedInTheFixtureStore() async {
         let standard = UserDefaults.standard.data(forKey: RepositoryList.storageKey)
         let models = await prepared(.repositoryAdded)

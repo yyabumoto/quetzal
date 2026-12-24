@@ -38,7 +38,7 @@ extension RepositoryList {
         var innermost: GitWorktree?
         var mainRepository: String?
         for entry in entries {
-            guard case .loaded(let repository) = entry.contents else { continue }
+            guard case .loaded(let repository) = entry.contents, repository.isRepository else { continue }
             let main = repository.mainWorktree
             if let main, mainRepository == nil, Self.relationship(of: main, to: folder) == .same {
                 mainRepository = entry.title

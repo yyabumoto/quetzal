@@ -224,7 +224,7 @@ final class ChatSession {
     }
 
     private static func ignoredSettingsNotice(_ project: ClaudeCodeProject) -> String {
-        var text = "Project settings in this worktree are not applied, except permission deny and ask rules: "
+        var text = "Project settings in this folder are not applied, except permission deny and ask rules: "
             + project.ignoredFiles.joined(separator: ", ") + "."
         if !project.unreadableFiles.isEmpty { text += " Could not read: " + project.unreadableFiles.joined(separator: ", ") + "." }
         return text

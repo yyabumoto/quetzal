@@ -29,9 +29,9 @@ struct WorktreeSidebar: View {
     var body: some View {
         if repositories.entries.isEmpty {
             ContentUnavailableView {
-                Label("No Repository", systemImage: "folder")
+                Label("No Folder", systemImage: "folder")
             } description: {
-                Text("Open a Git repository to list its worktrees.")
+                Text("Open a Git repository to list its worktrees, or any other folder to work in it.")
             } actions: {
                 openButton
             }
@@ -82,7 +82,7 @@ struct WorktreeSidebar: View {
     }
 
     private var openButton: some View {
-        Button("Open Repository…", action: chooseRepository)
+        Button("Open Folder…", action: chooseFolder)
     }
 
     private func header(_ entry: RepositoryEntry) -> some View {
@@ -113,8 +113,10 @@ struct WorktreeSidebar: View {
 
     @ViewBuilder
     private func worktreeRows(_ repository: RepositoryWorktrees, in id: RepositoryID) -> some View {
-        Label("New Worktree", systemImage: "plus")
-            .tag(WorktreeListItem.newWorktree(id))
+        if repository.isRepository {
+            Label("New Worktree", systemImage: "plus")
+                .tag(WorktreeListItem.newWorktree(id))
+        }
         ForEach(repository.entries) { worktree in
             let records = sessions.records(in: worktree, repositoryIdentity: repository.identity)
             if records.isEmpty {
@@ -139,7 +141,7 @@ struct WorktreeSidebar: View {
         case .unavailable:
             Text("Git could not locate the main worktree. To select it, open its folder directly.")
                 .foregroundStyle(.secondary)
-        case .bare, .confirmed:
+        case .bare, .confirmed, .notGit:
             EmptyView()
         }
     }
@@ -148,7 +150,7 @@ struct WorktreeSidebar: View {
         HStack {
             VStack(alignment: .leading) {
                 Text(verbatim: worktree.directory.lastPathComponent)
-                Text(verbatim: worktree.directory.path)
+                Text(verbatim: repository.isRepository ? worktree.directory.path : worktree.directory.abbreviatedPath)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -180,7 +182,7 @@ struct WorktreeSidebar: View {
     }
 
     private func sessionRow(_ record: SessionRecord, worktree: GitWorktree, in id: RepositoryID,
-                            identity: GitRepositoryIdentity) -> some View {
+                            identity: OpenedFolderIdentity) -> some View {
         HStack {
             Text(verbatim: record.name ?? record.provider.rawValue)
                 .lineLimit(1)
@@ -220,7 +222,7 @@ struct WorktreeSidebar: View {
 
     /// Moves a dropped session of the same worktree. Sessions of other worktrees and other text are ignored.
     private func moveSession(_ items: [String], before target: SessionID?, in worktree: GitWorktree,
-                             identity: GitRepositoryIdentity) {
+                             identity: OpenedFolderIdentity) {
         guard let item = items.first, item.hasPrefix(Self.sessionPayload),
               let uuid = UUID(uuidString: String(item.dropFirst(Self.sessionPayload.count))) else { return }
         let id = SessionID(uuid)
@@ -239,9 +241,9 @@ struct WorktreeSidebar: View {
         repositories.move(id, before: target)
     }
 
-    private func chooseRepository() {
+    private func chooseFolder() {
         let panel = NSOpenPanel()
-        panel.prompt = "Open Repository"
+        panel.prompt = "Open Folder"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         guard panel.runModal() == .OK, let folder = panel.url else { return }
