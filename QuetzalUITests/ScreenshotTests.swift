@@ -115,6 +115,14 @@ final class ScreenshotTests: XCTestCase {
     func testFolderSessionDark() { captureFolderSession("dark") }
     func testRemoveFolderLight() { captureRemoveFolder("light") }
     func testRemoveFolderDark() { captureRemoveFolder("dark") }
+    func testTextWidthNarrowLight() { captureTextWidth("narrow", "light") }
+    func testTextWidthNarrowDark() { captureTextWidth("narrow", "dark") }
+    func testTextWidthNormalLight() { captureTextWidth("normal", "light") }
+    func testTextWidthNormalDark() { captureTextWidth("normal", "dark") }
+    func testTextWidthWideLight() { captureTextWidth("wide", "light") }
+    func testTextWidthWideDark() { captureTextWidth("wide", "dark") }
+    func testTextWidthFullLight() { captureTextWidth("full", "light") }
+    func testTextWidthFullDark() { captureTextWidth("full", "dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -234,6 +242,7 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts["Naming"]),
              .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch),
              .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
+             .exists(app.staticTexts["Appearance"]),
              .exists(app.staticTexts["Updates"]), .exists(app.staticTexts["Automatically check for updates"]),
              .enabled(onlyToggle(in: app))]
         }
@@ -514,6 +523,13 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts[
                 "Couldn't run the command: The folder /Users/example/Developer/quetzal no longer exists."]),
              .enabled(app.buttons["Run"])]
+        }
+    }
+
+    private func captureTextWidth(_ width: String, _ appearance: String) {
+        capture("text-width-\(width)", appearance) { app in
+            [.enabled(app.buttons["Allow"]), .enabled(app.buttons["Interrupt"]), .enabled(app.buttons["Run"]),
+             .exists(output("xcodebuild build -scheme Quetzal", in: app))]
         }
     }
 

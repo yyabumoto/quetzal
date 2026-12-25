@@ -16,6 +16,7 @@
 - Checks on the same Mac take turns through [`scripts/check-turn`](../scripts/check-turn), which holds a file lock in `~/Library/Application Support/Quetzal Development`. A test pre-action in each shared scheme waits for the turn and leaves a process that holds it until `xcodebuild` ends: exclusive for `QuetzalUITests`, shared for `Quetzal`. A check that starts later waits behind an exclusive one that is already waiting. Tests started in Xcode take no turn, because nothing marks their end when they are canceled.
 - The [UI Tests workflow](../.github/workflows/ui-tests.yml) runs `QuetzalUITests` on macOS 26 and 27 for every pull request and push to `main`. Each job installs the Metal Toolchain, checks that Automation Mode can run without authentication and that Quetzal is idle, and then runs the screenshot tests serially. Test failures fail the job. Each job uploads its result bundle and available screenshots, including those from failed tests.
 - A screenshot settles when two consecutive frames match. With a visible progress indicator, the comparison masks the indicator and allows up to three 8-bit levels of difference per channel for its reflections in surrounding surfaces. The tests launch the app with a caret that doesn't blink, so a focused text field settles too.
+- The `text-width` scenarios open a window 1400 points wide, so that every width differs. On a narrower screen, as in CI, the part beyond its edge is missing from their screenshots. Capture them on a screen at least 1400 points wide.
 
 ## Releases
 

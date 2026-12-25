@@ -54,6 +54,10 @@ struct UIFixture: Equatable {
         case folderSelected = "folder-selected"
         case folderSession = "folder-session"
         case removeFolder = "remove-folder"
+        case textWidthNarrow = "text-width-narrow"
+        case textWidthNormal = "text-width-normal"
+        case textWidthWide = "text-width-wide"
+        case textWidthFull = "text-width-full"
     }
 
     enum Appearance: String, CaseIterable {
@@ -112,7 +116,20 @@ struct UIFixture: Equatable {
     }
 
     var windowSize: CGSize {
-        CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
+        // In a narrower window, Wide would look the same as Full.
+        if textWidth != nil { return CGSize(width: 1400, height: 640) }
+        return CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
+    }
+
+    /// The text width chosen in Settings. nil when none is saved.
+    var textWidth: ChatTextWidth? {
+        switch scenario {
+        case .textWidthNarrow: .narrow
+        case .textWidthNormal: .normal
+        case .textWidthWide: .wide
+        case .textWidthFull: .full
+        default: nil
+        }
     }
 
     static let folder = URL(fileURLWithPath: "/Users/example/Developer/quetzal", isDirectory: true)
@@ -227,6 +244,15 @@ struct UIFixture: Equatable {
         "reason": .string("Run the unit tests")
     ])
 
+    /// Long enough to wrap at every text width.
+    static let textWidthPrompt = "The lines in the conversation get hard to read when I make the window wide. Please check how "
+        + "the chat view lays out messages, code blocks, and approval cards, and suggest a change that keeps lines short."
+    static let textWidthReply = "The conversation and the composer both fill the pane, so in a wide window a paragraph runs from "
+        + "one edge to the other and the eye loses its place at the end of each line. Limiting both to the same width and "
+        + "centering them keeps the lines short, and the messages stay lined up with the composer below them. In a narrow "
+        + "window nothing changes, because the pane is already smaller than the limit. Build the app to see it:"
+        + "\n\n```bash\nxcodebuild build -scheme Quetzal\n```"
+
     static let loginPrompt = "Fix the login test"
     static let loginReply = "I fixed the redirect in LoginView.swift. The sandbox doesn't let me run the tests, so please run them:"
         + "\n\n```bash\nswift package resolve\nswift test --filter LoginTests\n```"
@@ -289,6 +315,8 @@ struct UIFixture: Equatable {
             return [(Self.markdownPrompt, FixtureTurn(reply: Self.markdownReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
+        case .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
+            return [(Self.textWidthPrompt, FixtureTurn(reply: Self.textWidthReply, approval: Self.approvalParams))]
         case .errorNotice:
             return [first]
         case .commandInTerminal:
@@ -428,12 +456,13 @@ struct UIFixture: Equatable {
              .removalFailed, .worktreeKept, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing: return []
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
+             .textWidthFull: return []
         }
     }
 
-    /// A list saved in the fixture store, which also gets the scenario's folder for new worktrees. The store is reset
-    /// first, so what a scenario made earlier in the same process doesn't leak into this one.
+    /// A list saved in the fixture store, which also gets the scenario's folder for new worktrees and text width. The
+    /// store is reset first, so what a scenario made earlier in the same process doesn't leak into this one.
     func makeRepositories() -> RepositoryList {
         let repository = switch scenario {
         case .newWorktreeUnavailable: Self.repositoryWithoutOrigin
@@ -446,6 +475,11 @@ struct UIFixture: Equatable {
             Self.defaults.set(Self.chosenFolder.path, forKey: NewWorktreeLocation.key)
         } else {
             Self.defaults.removeObject(forKey: NewWorktreeLocation.key)
+        }
+        if let textWidth {
+            Self.defaults.set(textWidth.rawValue, forKey: ChatTextWidth.key)
+        } else {
+            Self.defaults.removeObject(forKey: ChatTextWidth.key)
         }
         if savedRepositories.isEmpty {
             Self.defaults.removeObject(forKey: RepositoryList.storageKey)
@@ -802,7 +836,8 @@ struct UIFixture: Equatable {
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder: true
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
-            case .pendingApproval: session.phase == .running && session.approvals.count == 1
+            case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
+                session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
             case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
                  .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2

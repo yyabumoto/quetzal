@@ -11,6 +11,7 @@ struct ChatView: View {
     @State private var staysAtEnd = false
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
+    @AppStorage(ChatTextWidth.key) private var textWidth = ChatTextWidth.normal
 
     init(session: ChatSession, onResume: @escaping () -> Void = {}, onOpenCommand: @escaping (CommandRun) -> Void = { _ in }) {
         self.session = session
@@ -43,7 +44,7 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .live, .notLoaded:
-                conversation
+                GeometryReader { conversation(paneWidth: $0.size.width) }
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -66,6 +67,8 @@ struct ChatView: View {
                 )
                 .disabled(!session.canEditSettings)
             }
+            .frame(maxWidth: textWidth.maxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding()
         }
         // Selecting a closed session, or closing the one shown, reads its history from the CLI.
@@ -74,7 +77,7 @@ struct ChatView: View {
         }
     }
 
-    private var conversation: some View {
+    private func conversation(paneWidth: CGFloat) -> some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -92,6 +95,10 @@ struct ChatView: View {
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
+                .frame(maxWidth: textWidth.maxWidth, alignment: .leading)
+                // Centers the column in the pane, less the default padding. Centering it in the scroll view's content would
+                // move it away from the composer's column when a scroll bar takes up space.
+                .padding(.leading, max(0, (paneWidth - textWidth.maxWidth) / 2 - 16))
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

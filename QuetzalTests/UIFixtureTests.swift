@@ -205,6 +205,35 @@ final class UIFixtureTests: XCTestCase {
         }
     }
 
+    private static let textWidths: [(scenario: UIFixture.Scenario, width: ChatTextWidth)] = [
+        (.textWidthNarrow, .narrow), (.textWidthNormal, .normal), (.textWidthWide, .wide), (.textWidthFull, .full)
+    ]
+
+    func testTextWidthIsSavedInTheFixtureStore() {
+        let standard = UserDefaults.standard.string(forKey: ChatTextWidth.key)
+        let expected = Self.textWidths.map { ($0.scenario, $0.width.rawValue as String?) }
+            + [(.settings, nil), (.sessionInProgress, nil)]
+        for (scenario, saved) in expected {
+            // Leaves another width behind, which the scenario must replace or clear.
+            UIFixture.defaults.set(saved == "narrow" ? "wide" : "narrow", forKey: ChatTextWidth.key)
+            _ = fixture(scenario).makeRepositories()
+            XCTAssertEqual(UIFixture.defaults.string(forKey: ChatTextWidth.key), saved, "\(scenario)")
+            XCTAssertEqual(UserDefaults.standard.string(forKey: ChatTextWidth.key), standard, "\(scenario)")
+        }
+    }
+
+    func testTextWidthScenariosShowACommandAndAnApproval() async {
+        for (scenario, _) in Self.textWidths {
+            let models = await prepared(scenario)
+            let session = models.session
+            XCTAssertEqual(session.phase, .running, "\(scenario)")
+            XCTAssertEqual(session.approvals.count, 1, "\(scenario)")
+            XCTAssertEqual(session.messages.map(\.text), [UIFixture.textWidthPrompt, UIFixture.textWidthReply], "\(scenario)")
+            if case .command? = session.messages.last?.content?.segments.last {} else { XCTFail("No command: \(scenario)") }
+            await session.close()
+        }
+    }
+
     func testNewWorktreeUnavailable() async {
         let models = await prepared(.newWorktreeUnavailable)
         XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })

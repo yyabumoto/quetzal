@@ -6,11 +6,14 @@ import XCTest
 @MainActor
 final class ChatViewTests: XCTestCase {
     private let none = NSRange(location: NSNotFound, length: 0)
+    private let suite = UUID().uuidString
+    private lazy var store = UserDefaults(suiteName: suite)!
     private var window: NSWindow?
 
     override func tearDown() async throws {
         window?.contentView = nil
         window = nil
+        store.removePersistentDomain(forName: suite)
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
@@ -21,12 +24,12 @@ final class ChatViewTests: XCTestCase {
         }
     }
 
-    /// Puts view in a window that isn't on screen.
-    private func host(_ view: some View) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled],
+    /// Puts view in a window that isn't on screen, with settings of its own.
+    private func host(_ view: some View, width: CGFloat = 700) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: view.frame(width: 700, height: 600))
+        window.contentView = NSHostingView(rootView: view.frame(width: width, height: 600).defaultAppStorage(store))
         self.window = window
     }
 
@@ -337,7 +340,7 @@ final class ChatViewTests: XCTestCase {
     // MARK: Scrolling
 
     /// Shows a closed session whose history has the given number of exchanges and then a response that ends with a command.
-    private func showConversation(exchanges: Int, on connection: FakeTerminalConnection) async throws
+    private func showConversation(exchanges: Int, on connection: FakeTerminalConnection, width: CGFloat = 700) async throws
         -> (session: ChatSession, block: CommandBlock, client: ControlledAgentClient) {
         let client = ControlledAgentClient()
         let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "thread", worktree: "/temporary/work", name: "Name")
@@ -346,7 +349,7 @@ final class ChatViewTests: XCTestCase {
         let session = ChatSession(restoring: record, settings: ModelSettings(model: nil, effort: nil), namer: .fallbackOnly,
                                   connect: { _, _ in client }, readHistory: { _, _, _ in history },
                                   makeCommand: { _ in connection }, findExecutable: { _ in URL(fileURLWithPath: "/usr/bin/false") })
-        host(ChatView(session: session))
+        host(ChatView(session: session), width: width)
         try await waitFor { session.history == .live && self.conversation != nil }
         try await settle()
         guard case .command(let block)? = session.messages.last?.content?.segments.last else { throw CodexFailure("No command") }
@@ -483,6 +486,109 @@ final class ChatViewTests: XCTestCase {
         XCTAssertGreaterThan(offset, 1)
         XCTAssertGreaterThan(roomBelowOutput, 0)
         await session.closeKeepingRecord()
+    }
+
+    // MARK: Text width
+
+    /// Shows a conversation that ends with a command and its two lines of output, at the Full text width.
+    private func showOutput(exchanges: Int, width: CGFloat) async throws -> ChatSession {
+        store.set(ChatTextWidth.full.rawValue, forKey: ChatTextWidth.key)
+        let connection = FakeTerminalConnection()
+        let (session, block, _) = try await showConversation(exchanges: exchanges, on: connection, width: width)
+        session.run(block)
+        connection.write("1\r\n2")
+        try await waitFor { session.commands[block.id]?.output.text == "1\n2" }
+        try await settle()
+        return session
+    }
+
+    private func choose(_ width: ChatTextWidth) async throws {
+        store.set(width.rawValue, forKey: ChatTextWidth.key)
+        try await settle()
+    }
+
+    /// The frames of the last output and the composer's text field in the window, with the end of the conversation in view.
+    private func measure() async throws -> (output: NSRect, composer: NSRect) {
+        try await scrollToEnd()
+        let output = try XCTUnwrap(verticalScrollViews(in: conversation?.documentView).last)
+        let composer = try XCTUnwrap(composerField)
+        return (output.convert(output.bounds, to: nil), composer.convert(composer.bounds, to: nil))
+    }
+
+    func testConversationAndComposerLineUpInTheCenter() async throws {
+        let paneWidth: CGFloat = 1400
+        for exchanges in [0, 30] {
+            for (style, styleName) in [(NSScroller.Style.legacy, "legacy"), (.overlay, "overlay")] {
+                let session = try await showOutput(exchanges: exchanges, width: paneWidth)
+                // The style of the Mac's setting would decide otherwise whether the scroll bar takes up space. The
+                // conversation is only laid out for the new style once the text width changes.
+                conversation?.scrollerStyle = style
+                let full = try await measure()
+                let inset = full.output.minX - full.composer.minX
+                for width in [ChatTextWidth.narrow, .normal, .wide] {
+                    let name = "\(width), \(exchanges) exchanges, \(styleName) scroll bar"
+                    try await choose(width)
+                    let (output, composer) = try await measure()
+                    let left = (paneWidth - width.maxWidth) / 2
+                    XCTAssertEqual(composer.minX, left, accuracy: 1, name)
+                    XCTAssertEqual(output.minX, left + inset, accuracy: 1, name)
+                    XCTAssertEqual(output.maxX, left + width.maxWidth - inset, accuracy: 1, name)
+                    if exchanges > 0, style == .legacy {
+                        XCTAssertLessThan(try XCTUnwrap(conversation).contentView.frame.width, paneWidth - 1,
+                                          "The scroll bar must take up space: \(name)")
+                    }
+                }
+                await session.closeKeepingRecord()
+            }
+        }
+    }
+
+    func testFullFillsThePane() async throws {
+        for paneWidth: CGFloat in [700, 1400] {
+            let session = try await showOutput(exchanges: 0, width: paneWidth)
+            let (output, composer) = try await measure()
+            XCTAssertEqual(composer.minX, Self.padding, accuracy: 1, "\(paneWidth)")
+            XCTAssertEqual(output.minX, paneWidth - output.maxX, accuracy: 1, "\(paneWidth)")
+            await session.closeKeepingRecord()
+        }
+    }
+
+    func testTextWidthDoesntChangeANarrowPane() async throws {
+        for exchanges in [0, 30] {
+            let session = try await showOutput(exchanges: exchanges, width: 640)
+            let full = try await measure()
+            for width in [ChatTextWidth.narrow, .normal, .wide] {
+                try await choose(width)
+                let (output, composer) = try await measure()
+                for (frame, expected) in [(output, full.output), (composer, full.composer)] {
+                    let name = "\(width), \(exchanges) exchanges"
+                    XCTAssertEqual(frame.minX, expected.minX, accuracy: 1, name)
+                    XCTAssertEqual(frame.maxX, expected.maxX, accuracy: 1, name)
+                    XCTAssertEqual(frame.minY, expected.minY, accuracy: 1, name)
+                    XCTAssertEqual(frame.maxY, expected.maxY, accuracy: 1, name)
+                }
+            }
+            await session.closeKeepingRecord()
+        }
+    }
+
+    func testScrollViewSpansThePane() async throws {
+        store.set(ChatTextWidth.narrow.rawValue, forKey: ChatTextWidth.key)
+        _ = try await showConversation(exchanges: 0, on: FakeTerminalConnection(), width: 1400)
+        let conversation = try XCTUnwrap(conversation)
+        XCTAssertEqual(conversation.convert(conversation.bounds, to: nil).width, 1400, accuracy: 1)
+    }
+
+    func testChangingTheTextWidthKeepsTheComposersTextAndFocus() async throws {
+        store.set(ChatTextWidth.full.rawValue, forKey: ChatTextWidth.key)
+        let (session, _, _) = try await showConversation(exchanges: 1, on: FakeTerminalConnection(), width: 1400)
+        let editor = try await editComposer(typing: "hello")
+        let full = try XCTUnwrap(composerField).frame.width
+        try await choose(.narrow)
+        XCTAssertEqual(try XCTUnwrap(composerField).frame.width, full - (1400 - 2 * Self.padding - 640), accuracy: 1)
+        XCTAssertTrue(window?.firstResponder === editor)
+        XCTAssertEqual(editor.string, "hello")
+        XCTAssertEqual(session.draft, "hello")
     }
 
     func testCloseMessages() {
