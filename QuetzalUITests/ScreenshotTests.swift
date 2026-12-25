@@ -234,15 +234,17 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts["Naming"]),
              .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch),
              .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
-             .exists(app.staticTexts["Updates"]), .enabled(toggle("Automatically check for updates", in: app))]
+             .exists(app.staticTexts["Updates"]), .exists(app.staticTexts["Automatically check for updates"]),
+             .enabled(onlyToggle(in: app))]
         }
     }
 
-    /// A toggle can appear as a switch or as a checkbox.
-    private func toggle(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(
-            format: "(elementType == %lu OR elementType == %lu) AND (label == %@ OR title == %@)",
-            XCUIElement.ElementType.switch.rawValue, XCUIElement.ElementType.checkBox.rawValue, name, name)).firstMatch
+    /// The only toggle in Settings. Its name is a separate text, so it can't be found by name. It can appear as a
+    /// switch or as a checkbox.
+    private func onlyToggle(in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any).matching(NSPredicate(
+            format: "elementType == %lu OR elementType == %lu",
+            XCUIElement.ElementType.switch.rawValue, XCUIElement.ElementType.checkBox.rawValue)).firstMatch
     }
 
     private func captureSettingsFolderChosen(_ appearance: String) {
