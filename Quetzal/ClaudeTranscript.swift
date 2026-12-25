@@ -62,7 +62,7 @@ nonisolated enum ClaudeTranscript {
         var entries: [Entry] = []
         var responses: [String: Int] = [:]
         var readLines = 0
-        var hasResponses = false
+        var hasUnreadableResponse = false
         for line in data.split(separator: 10) {
             guard let message = try? JSONDecoder().decode(JSON.self, from: Data(line)),
                   message["isSidechain"] != .bool(true) else { continue }
@@ -82,7 +82,7 @@ nonisolated enum ClaudeTranscript {
             case "assistant":
                 readLines += 1
                 guard body["model"].text != "<synthetic>" else { continue }
-                hasResponses = true
+                if !isReadable(body["content"]) { hasUnreadableResponse = true }
                 let blocks = (body["content"].elements ?? []).filter { $0["type"].text == "text" }
                     .compactMap { $0["text"].text }.map { (index: blockIndex(message["apiBlockIndex"]), text: $0) }
                 if let id = body["id"].text, let position = responses[id] {
@@ -107,7 +107,7 @@ nonisolated enum ClaudeTranscript {
                 return .agent(ordered.map(\.text).joined(separator: "\n\n"))
             }
         }
-        if hasResponses, !history.contains(where: { if case .agent = $0 { true } else { false } }) {
+        if hasUnreadableResponse, !history.contains(where: { if case .agent = $0 { true } else { false } }) {
             throw ClaudeCodeFailure(unreadableResponses)
         }
         return history
@@ -115,5 +115,16 @@ nonisolated enum ClaudeTranscript {
 
     private static func blockIndex(_ value: JSON) -> Int? {
         if case .integer(let index) = value { Int(index) } else { nil }
+    }
+
+    /// The types of response blocks that are known to have no text to show.
+    private static let textlessBlockTypes: Set<String> = ["thinking", "redacted_thinking", "tool_use"]
+
+    private static func isReadable(_ content: JSON) -> Bool {
+        guard let blocks = content.elements, !blocks.isEmpty else { return false }
+        return blocks.allSatisfy { block in
+            guard let type = block["type"].text else { return false }
+            return type == "text" ? block["text"].text != nil : textlessBlockTypes.contains(type)
+        }
     }
 }
