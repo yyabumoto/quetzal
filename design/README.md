@@ -8,6 +8,7 @@
 | [Session, worktree, and branch names](work-naming.md) | Generating names from the first message, Settings for the naming model, fallback names, and avoiding existing names |
 | [CLI integration](agent-clients.md) | Codex and Claude Code connections, protocols, and project settings |
 | [Command registry and keymaps](commands.md) | Command contributions, scene-scoped dispatch, and keyboard event routing |
+| [Updates](updates.md) | Checking for new releases and installing them in the app, the setting for automatic checks, the key that updates are signed with, and what released copies depend on |
 | [macOS support and builds](macos-build.md) | Minimum supported macOS version, Xcode project, and CI build coverage |
 | [UI style guide](styleguide.md) | Controls, text and color, states, actions, and layout for SwiftUI views, and how to review UI against an issue |
 

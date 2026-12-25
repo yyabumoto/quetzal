@@ -233,8 +233,16 @@ final class ScreenshotTests: XCTestCase {
         capture("settings", appearance) { app in
             [.exists(app.staticTexts["Naming"]),
              .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch),
-             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
+             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
+             .exists(app.staticTexts["Updates"]), .enabled(toggle("Automatically check for updates", in: app))]
         }
+    }
+
+    /// A toggle can appear as a switch or as a checkbox.
+    private func toggle(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "(elementType == %lu OR elementType == %lu) AND (label == %@ OR title == %@)",
+            XCUIElement.ElementType.switch.rawValue, XCUIElement.ElementType.checkBox.rawValue, name, name)).firstMatch
     }
 
     private func captureSettingsFolderChosen(_ appearance: String) {
