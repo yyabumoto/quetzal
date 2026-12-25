@@ -14,7 +14,7 @@ Released copies of Quetzal find, download, and install newer releases with [Spar
 ## Install an update
 
 - When the user chooses to install an update, Sparkle downloads it, checks its signature, and then asks Quetzal to quit. This quit is the same as any other: it [asks first](chat-sessions.md#quit) while sessions or commands run, and stops every CLI and shell. Sparkle then replaces the app and opens the new version.
-- **Cancel** in "Quit Quetzal?" keeps Quetzal, its sessions, and its commands running. **Check for Updates…** offers the prepared update again. It is also installed when the user later quits Quetzal.
+- **Cancel** in "Quit Quetzal?" keeps Quetzal, its sessions, and its commands running. **Check for Updates…** offers the prepared update again. If the user quits Quetzal later instead, the update is installed then, and Quetzal reopens as the new version.
 - The user can turn on **Automatically download and install updates** in Sparkle's windows. An automatic check then downloads and prepares an update without showing a window, and never quits Quetzal. The update is installed when the user quits, and Quetzal isn't reopened: the next launch is the new version. **Check for Updates…** offers to install the prepared update at once. If Quetzal isn't quit for about a week, Sparkle shows the update.
 - An update whose signature doesn't match isn't installed, and the current version stays.
 
