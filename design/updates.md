@@ -42,4 +42,82 @@ A released copy keeps the values it was built with. Changing these affects copie
 
 To withdraw a bad release, publish a newer one that fixes it. Deleting a release doesn't bring back the previous version for users who have updated. If the latest remaining release has no `appcast.xml`, the feed can't be found.
 
+## Signing key
+
+The repository's owner keeps the private key in three places: the login keychain of the Mac where it was made, under the account name `quetzal`, a backup in a password manager, and the `SPARKLE_PRIVATE_KEY` secret of the `release-signing` environment on GitHub. Only the **Sign** job of the [Release workflow](macos-build.md#releases) uses that environment, and only `main` can deploy to it. The secret can't be read back from GitHub, so it isn't a backup.
+
+Run the commands below from the repository root, one at a time.
+
+### Get Sparkle's tools
+
+The second command must print `OK`. Use the version and checksum in [`release.yml`](../.github/workflows/release.yml).
+
+```sh
+curl -fL --create-dirs -o "$HOME/Downloads/quetzal-sparkle/Sparkle.zip" https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip
+echo "a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628  $HOME/Downloads/quetzal-sparkle/Sparkle.zip" | shasum -a 256 -c -
+unzip -q "$HOME/Downloads/quetzal-sparkle/Sparkle.zip" -d "$HOME/Downloads/quetzal-sparkle"
+```
+
+### Create the key pair once
+
+`generate_keys` without options shows the key in the login keychain, or makes a new one if there is none. On another Mac, or after the keychain is reset, it would make a different key, and installed copies would reject every update signed with it. Run it only when Quetzal has no key yet, or when [its key is lost](#if-the-private-key-is-lost). Otherwise, [use the backup](#use-the-key-on-another-mac).
+
+```sh
+"$HOME/Downloads/quetzal-sparkle/bin/generate_keys" --account quetzal
+```
+
+Write the public key to `Quetzal/Info.plist`. The public key isn't a secret. With `-p`, `generate_keys` never makes a key.
+
+```sh
+plutil -replace SUPublicEDKey -string "$("$HOME/Downloads/quetzal-sparkle/bin/generate_keys" --account quetzal -p)" Quetzal/Info.plist
+```
+
+### Set the GitHub secret
+
+Create the environment, and let only `main` use it:
+
+```sh
+gh api --method PUT repos/yyabumoto/quetzal/environments/release-signing -F "deployment_branch_policy[protected_branches]=false" -F "deployment_branch_policy[custom_branch_policies]=true"
+gh api --method POST repos/yyabumoto/quetzal/environments/release-signing/deployment-branch-policies -f name=main -f type=branch
+```
+
+Export the private key and set the secret:
+
+```sh
+"$HOME/Downloads/quetzal-sparkle/bin/generate_keys" --account quetzal -x "$HOME/Downloads/quetzal-sparkle/private-key"
+gh secret set SPARKLE_PRIVATE_KEY --repo yyabumoto/quetzal --env release-signing < "$HOME/Downloads/quetzal-sparkle/private-key"
+gh secret list --repo yyabumoto/quetzal --env release-signing
+```
+
+### Back up the private key
+
+1. Attach `Downloads/quetzal-sparkle/private-key` to an item in a password manager. Don't copy its contents to the clipboard.
+2. Download the attachment as `Downloads/quetzal-sparkle/private-key-restored`, and compare it with the original. The command prints nothing when they are the same:
+
+   ```sh
+   cmp "$HOME/Downloads/quetzal-sparkle/private-key" "$HOME/Downloads/quetzal-sparkle/private-key-restored"
+   ```
+
+3. When they are the same, delete both files:
+
+   ```sh
+   rm "$HOME/Downloads/quetzal-sparkle/private-key" "$HOME/Downloads/quetzal-sparkle/private-key-restored"
+   ```
+
+### Use the key on another Mac
+
+[Get Sparkle's tools](#get-sparkles-tools), save the backup as `Downloads/quetzal-sparkle/private-key`, and import it:
+
+```sh
+"$HOME/Downloads/quetzal-sparkle/bin/generate_keys" --account quetzal -f "$HOME/Downloads/quetzal-sparkle/private-key"
+"$HOME/Downloads/quetzal-sparkle/bin/generate_keys" --account quetzal -p
+rm "$HOME/Downloads/quetzal-sparkle/private-key"
+```
+
+The second command must print the `SUPublicEDKey` in `Quetzal/Info.plist`. If it prints another key, don't use it.
+
+### If the private key is lost
+
+While the app is signed ad hoc, copies that are already installed can't be updated without the key. Create a new key pair, publish a release with it, and ask users to install that release by hand.
+
 See [AppUpdates.swift](../Quetzal/AppUpdates.swift), [UpdateSettings.swift](../Quetzal/UpdateSettings.swift), and [Info.plist](../Quetzal/Info.plist).

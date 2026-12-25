@@ -121,12 +121,21 @@ jobs:
           [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION" ]
           [ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD" ]
           [ "$(readlink "$RUNNER_TEMP/mount/Applications")" = /Applications ]
+          codesign -d --entitlements - --xml "$app" | plutil -extract 'com\.apple\.security\.cs\.disable-library-validation' raw - | grep -Fxq true
+          if [ "$(plutil -extract SUPublicEDKey raw "$app/Contents/Info.plist" | base64 -D | wc -c | tr -d ' ')" != 32 ]; then
+            echo "::error::SUPublicEDKey in Quetzal/Info.plist isn't an Ed25519 public key. See design/updates.md."
+            exit 1
+          fi
           find "$app" -type f -print0 | while IFS= read -r -d '' file; do
             case "$(file -b "$file")" in
               *Mach-O*)
                 archs=$(lipo -archs "$file")
                 echo "$file: $archs"
-                [ "$archs" = arm64 ]
+                case "$file" in
+                  # Sparkle ships universal binaries.
+                  "$app/Contents/Frameworks/Sparkle.framework/"*) lipo "$file" -verify_arch arm64 ;;
+                  *) [ "$archs" = arm64 ] ;;
+                esac
                 ;;
             esac
           done
@@ -139,9 +148,77 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  sign:
+    name: Sign
+    needs: [plan, build]
+    runs-on: macos-26
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # The only job that can read the update signing key. It doesn't build the app.
+    environment:
+      name: release-signing
+      deployment: false
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      VERSION: ${{ needs.plan.outputs.version }}
+      SPARKLE_VERSION: 2.11.1
+      # The checksum in Sparkle's Package.swift for this version.
+      SPARKLE_SHA256: a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628
+    outputs:
+      signature: ${{ steps.sign.outputs.signature }}
+      minimum-system-version: ${{ steps.verify.outputs.minimum-system-version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dmg
+          path: ${{ runner.temp }}/dmg
+
+      - name: Download sign_update
+        run: |
+          zip="$RUNNER_TEMP/Sparkle.zip"
+          curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$zip" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-for-Swift-Package-Manager.zip"
+          echo "$SPARKLE_SHA256  $zip" | shasum -a 256 -c -
+          unzip -q "$zip" bin/sign_update -d "$RUNNER_TEMP/sparkle"
+
+      - name: Sign the DMG
+        id: sign
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            echo "::error::The release-signing environment has no SPARKLE_PRIVATE_KEY secret. See design/updates.md."
+            exit 1
+          fi
+          # sign_update can print the key in its error message, so its output isn't shown.
+          if ! signature=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file - -p "$RUNNER_TEMP/dmg/Quetzal-$VERSION.dmg"); then
+            echo "::error::sign_update couldn't sign the DMG. Check the SPARKLE_PRIVATE_KEY secret. See design/updates.md."
+            exit 1
+          fi
+          echo "signature=$signature" >> "$GITHUB_OUTPUT"
+
+      - name: Check the signature with the app's public key
+        id: verify
+        env:
+          SIGNATURE: ${{ steps.sign.outputs.signature }}
+        run: |
+          dmg="$RUNNER_TEMP/dmg/Quetzal-$VERSION.dmg"
+          mkdir "$RUNNER_TEMP/mount"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mount"
+          app="$RUNNER_TEMP/mount/Quetzal.app"
+          xcrun swift .github/scripts/verify-update-signature.swift "$dmg" "$SIGNATURE" "$app"
+          minimum=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
+          echo "minimum-system-version=$minimum" >> "$GITHUB_OUTPUT"
+
   publish:
     name: Publish
-    needs: [plan, build]
+    needs: [plan, build, sign]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -149,7 +226,10 @@ jobs:
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
       PREVIOUS: ${{ needs.plan.outputs.previous }}
+      SIGNATURE: ${{ needs.sign.outputs.signature }}
+      MINIMUM_SYSTEM_VERSION: ${{ needs.sign.outputs.minimum-system-version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -169,16 +249,35 @@ jobs:
             exit 1
           fi
 
+      - name: Write the appcast
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          fields=(-f "tag_name=$TAG" -f "target_commitish=$COMMIT")
+          if [ -n "$PREVIOUS" ]; then
+            fields+=(-f "previous_tag_name=$PREVIOUS")
+          fi
+          gh api "repos/$GH_REPO/releases/generate-notes" "${fields[@]}" > "$RUNNER_TEMP/notes.json"
+          jq -er .body "$RUNNER_TEMP/notes.json" > "$RUNNER_TEMP/notes.md"
+          dmg="$RUNNER_TEMP/dmg/Quetzal-$VERSION.dmg"
+          python3 .github/scripts/write_appcast.py \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --minimum-system-version "$MINIMUM_SYSTEM_VERSION" \
+            --url "https://github.com/$GH_REPO/releases/download/$TAG/Quetzal-$VERSION.dmg" \
+            --length "$(stat -c %s "$dmg")" \
+            --signature "$SIGNATURE" \
+            --notes-file "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/appcast.xml"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          notes=(--generate-notes)
-          if [ -n "$PREVIOUS" ]; then
-            notes+=(--notes-start-tag "$PREVIOUS")
-          fi
-          if ! gh release create "$TAG" "$RUNNER_TEMP/dmg/Quetzal-$VERSION.dmg" --target "$COMMIT" "${notes[@]}"; then
+          title=$(jq -er .name "$RUNNER_TEMP/notes.json")
+          if ! gh release create "$TAG" "$RUNNER_TEMP/dmg/Quetzal-$VERSION.dmg" "$RUNNER_TEMP/appcast.xml" \
+            --target "$COMMIT" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"; then
             echo "::error::Publishing $TAG failed. Before re-running, check the releases and tags: if the tag $TAG exists without a release, delete the tag and re-run all jobs. If neither exists, re-run the failed jobs. See Releases in design/macos-build.md."
             exit 1
           fi
