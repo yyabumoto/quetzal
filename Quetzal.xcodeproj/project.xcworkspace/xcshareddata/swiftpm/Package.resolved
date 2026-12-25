@@ -1,6 +1,15 @@
 {
-  "originHash" : "9c5b0924316856f298dc2a030be5046f85a7e574af407f91763a782db584148f",
+  "originHash" : "1aba1ca480f5d5f74060fe2601ef9d4483840fd6821f7895d5653e7138974ca3",
   "pins" : [
+    {
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle",
+      "state" : {
+        "revision" : "7653e0fd5fedeac1951de8059ca891396f8b808c",
+        "version" : "2.11.1"
+      }
+    },
     {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",
