@@ -65,10 +65,10 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertEqual(UserDefaults.standard.object(forKey: "SUEnableAutomaticChecks") as? Bool, saved)
     }
 
-    func testPublicKeyIsSet() throws {
-        let encoded = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String)
-        XCTAssertEqual(Data(base64Encoded: encoded)?.count, 32,
-                       "SUPublicEDKey in Quetzal/Info.plist isn't an Ed25519 public key.")
+    /// Installed copies reject updates signed with another key. See design/updates.md before changing it.
+    func testPublicKeyIsUnchanged() {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+                       "waew8ihpH5NM32n79q9Mr7hz59XSpDRWzeyILlIaOuA=")
     }
 
     func testFeedSettings() {

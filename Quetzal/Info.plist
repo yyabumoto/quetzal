@@ -5,7 +5,7 @@
 	<key>SUFeedURL</key>
 	<string>https://github.com/yyabumoto/quetzal/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>REPLACE_WITH_PUBLIC_KEY</string>
+	<string>waew8ihpH5NM32n79q9Mr7hz59XSpDRWzeyILlIaOuA=</string>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
 </dict>
