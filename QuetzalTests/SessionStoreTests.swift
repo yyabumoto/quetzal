@@ -59,6 +59,12 @@ final class SessionStoreTests: XCTestCase {
         GitWorktree(directory: url, isPrunable: prunable)
     }
 
+    /// What the sidebar lists for the given worktrees of a repository, or for a folder outside Git.
+    private func repository(_ worktrees: [GitWorktree], identity: OpenedFolderIdentity? = nil) -> RepositoryWorktrees {
+        RepositoryWorktrees(openedFolder: folder, identity: identity ?? repositoryIdentity, entries: worktrees,
+                            mainLocation: .confirmed, newWorktree: .noOrigin)
+    }
+
     func testReusedWorktreePathDoesNotListOtherRepositorySessions() async throws {
         try await checkWorktreePathReuse(clone: false)
     }
@@ -87,7 +93,7 @@ final class SessionStoreTests: XCTestCase {
         let session = try await running(in: worktreeA)
         let currentID = try XCTUnwrap(store.adopt(session, in: RepositoryID(), repositoryIdentity: repositoryIdentity))
         let reopened = self.store(index: index)
-        XCTAssertEqual(reopened.records.map(\.id), [legacyID, currentID])
+        XCTAssertEqual(reopened.records.map(\.id), [currentID, legacyID])
         XCTAssertEqual(reopened.record(legacyID), legacy)
         XCTAssertEqual(reopened.records(in: target, repositoryIdentity: repositoryIdentity).map(\.id), [currentID])
         await store.closeAll()
@@ -139,7 +145,7 @@ final class SessionStoreTests: XCTestCase {
         guard result.status == 0 else { throw CodexFailure(result.errorLine ?? "Git command failed.") }
     }
 
-    func testAdoptAddsAtTheBottomOfTheWorktreeAndSaves() async throws {
+    func testAdoptAddsAtTheTopOfTheRepositoryAndSaves() async throws {
         let probe = NamingProbe()
         let store = store(index: index)
         let repository = RepositoryID()
@@ -150,8 +156,11 @@ final class SessionStoreTests: XCTestCase {
         let first = try XCTUnwrap(store.adopt(sessions[0], in: repository, repositoryIdentity: repositoryIdentity))
         let other = try XCTUnwrap(store.adopt(sessions[1], in: repository, repositoryIdentity: repositoryIdentity))
         let second = try XCTUnwrap(store.adopt(sessions[2], in: repository, repositoryIdentity: repositoryIdentity))
-        XCTAssertEqual(store.records(in: worktree(worktreeA), repositoryIdentity: repositoryIdentity).map(\.id), [first, second])
+        XCTAssertEqual(store.records(in: worktree(worktreeA), repositoryIdentity: repositoryIdentity).map(\.id), [second, first])
         XCTAssertEqual(store.records(in: worktree(worktreeB), repositoryIdentity: repositoryIdentity).map(\.id), [other])
+        let listed = store.listed(in: self.repository([worktree(worktreeA), worktree(worktreeB)]))
+        XCTAssertEqual(listed.map(\.id), [second, other, first])
+        XCTAssertEqual(listed.map(\.worktree.directory), [worktreeA, worktreeB, worktreeA])
         XCTAssertEqual(store.record(first)?.cliSessionID, "1")
         XCTAssertEqual(store.record(first)?.name, "Name")
         XCTAssertNil(store.record(second)?.name)
@@ -181,23 +190,52 @@ final class SessionStoreTests: XCTestCase {
         await session.close()
     }
 
-    func testMoveStaysInsideTheWorktree() async throws {
+    func testMoveChangesOnlyThePositionInTheRepository() async throws {
         let store = store(index: index)
-        let repository = RepositoryID()
+        let foreign = OpenedFolderIdentity.repository(GitRepositoryIdentity(
+            commonDirectory: folder.appendingPathComponent("other.git", isDirectory: true), device: 1, inode: 2))
         var ids: [SessionID] = []
-        for (number, url) in [(1, worktreeA), (2, worktreeA), (3, worktreeB), (4, worktreeA)] {
+        for (number, url, identity) in [(1, worktreeB, foreign), (2, worktreeA, repositoryIdentity),
+                                        (3, worktreeB, repositoryIdentity), (4, worktreeA, repositoryIdentity)] {
             let session = try await running(in: url, thread: "\(number)")
-            ids.append(try XCTUnwrap(store.adopt(session, in: repository, repositoryIdentity: repositoryIdentity)))
+            ids.append(try XCTUnwrap(store.adopt(session, in: RepositoryID(), repositoryIdentity: identity)))
         }
-        store.move(ids[3], before: ids[0])
-        XCTAssertEqual(store.records(in: worktree(worktreeA), repositoryIdentity: repositoryIdentity).map(\.id), [ids[3], ids[0], ids[1]])
-        store.move(ids[3], before: nil)
-        XCTAssertEqual(store.records(in: worktree(worktreeA), repositoryIdentity: repositoryIdentity).map(\.id), [ids[0], ids[1], ids[3]])
-        store.move(ids[0], before: ids[2])
-        XCTAssertEqual(store.records(in: worktree(worktreeA), repositoryIdentity: repositoryIdentity).map(\.id), [ids[0], ids[1], ids[3]])
-        XCTAssertEqual(store.records(in: worktree(worktreeB), repositoryIdentity: repositoryIdentity).map(\.id), [ids[2]])
+        let (other, a1, b, a2) = (ids[0], ids[1], ids[2], ids[3])
+        let repository = repository([worktree(worktreeA), worktree(worktreeB)])
+        func listed() -> [SessionID] { store.listed(in: repository).map(\.id) }
+        XCTAssertEqual(listed(), [a2, b, a1])
+
+        store.move(a1, before: b, in: repository)
+        XCTAssertEqual(listed(), [a2, a1, b])
+        XCTAssertEqual(store.record(a1)?.worktree, worktreeA.resolvingSymlinksInPath().standardizedFileURL.path)
+        store.move(b, before: a2, in: repository)
+        XCTAssertEqual(listed(), [b, a2, a1])
+        store.move(b, before: nil, in: repository)
+        XCTAssertEqual(listed(), [a2, a1, b])
+        store.move(b, before: nil, in: repository)
+        XCTAssertEqual(listed(), [a2, a1, b], "The last session stays last.")
+
+        let records = store.records
+        store.move(a1, before: other, in: repository)
+        store.move(other, before: a1, in: repository)
+        store.move(other, before: nil, in: repository)
+        XCTAssertEqual(store.records, records, "Sessions of another repository can't be moved or be a destination.")
+        XCTAssertEqual(store.listed(in: self.repository([worktree(worktreeB)], identity: foreign)).map(\.id), [other])
         XCTAssertEqual(index.load(), .loaded(store.records))
+        let reopened = self.store(index: index)
+        XCTAssertEqual(reopened.listed(in: repository).map(\.id), [a2, a1, b])
         for id in ids { await store.session(id)?.close() }
+    }
+
+    func testListedSkipsUnavailableAndMissingWorktrees() async throws {
+        let store = store()
+        for (thread, url) in [("1", worktreeA), ("2", worktreeB)] {
+            store.adopt(try await running(in: url, thread: thread), in: RepositoryID(), repositoryIdentity: repositoryIdentity)
+        }
+        let onlyB = store.listed(in: repository([worktree(worktreeA, prunable: true), worktree(worktreeB)]))
+        XCTAssertEqual(onlyB.map(\.record.cliSessionID), ["2"])
+        XCTAssertEqual(store.listed(in: repository([worktree(worktreeA)])).map(\.record.cliSessionID), ["1"])
+        await store.closeAll()
     }
 
     func testRecordsMatchResolvedPathsAndSkipUnavailableWorktrees() async throws {
@@ -435,7 +473,7 @@ final class SessionStoreTests: XCTestCase {
         .folder(url.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
-    /// Adds two sessions outside Git in worktreeA, names the second, and moves it before the first.
+    /// Adds two sessions outside Git in worktreeA, names the second, and moves the first before it.
     private func changeSessionsOutsideGit(in store: SessionStore) async throws -> [SessionID] {
         let probe = NamingProbe()
         let identity = folderIdentity(worktreeA), repository = RepositoryID()
@@ -446,8 +484,10 @@ final class SessionStoreTests: XCTestCase {
         try await waitFor { probe.messages.count == 1 }
         probe.resolve(0, title: "Decided")
         try await waitFor { store.record(ids[1])?.name == "Decided" }
-        store.move(ids[1], before: ids[0])
-        XCTAssertEqual(store.records(in: worktree(worktreeA), repositoryIdentity: identity).map(\.id), [ids[1], ids[0]])
+        let list = self.repository([worktree(worktreeA)], identity: identity)
+        XCTAssertEqual(store.listed(in: list).map(\.id), [ids[1], ids[0]])
+        store.move(ids[0], before: ids[1], in: list)
+        XCTAssertEqual(store.listed(in: list).map(\.id), ids)
         return ids
     }
 
@@ -473,20 +513,21 @@ final class SessionStoreTests: XCTestCase {
         var ids: [SessionID] = []
         for thread in ["1", "2", "3"] {
             let session = try await running(in: worktreeA, thread: thread)
-            ids.append(try XCTUnwrap(store.adopt(session, in: repository, repositoryIdentity: identity)))
+            ids.insert(try XCTUnwrap(store.adopt(session, in: repository, repositoryIdentity: identity)), at: 0)
         }
         let other = try await running(in: worktreeB, thread: "4")
         let otherID = try XCTUnwrap(store.adopt(other, in: RepositoryID(), repositoryIdentity: folderIdentity(worktreeB)))
         let row = worktree(worktreeA)
+        let list = self.repository([row], identity: identity)
         XCTAssertEqual(store.records(in: row, repositoryIdentity: identity).map(\.id), ids)
         XCTAssertEqual(store.records(in: worktree(worktreeB), repositoryIdentity: folderIdentity(worktreeB)).map(\.id), [otherID])
         XCTAssertNil(store.record(ids[0])?.repositoryIdentity)
 
-        store.move(ids[2], before: ids[0])
+        store.move(ids[2], before: ids[0], in: list)
         XCTAssertEqual(store.records(in: row, repositoryIdentity: identity).map(\.id), [ids[2], ids[0], ids[1]])
-        store.move(ids[2], before: nil)
+        store.move(ids[2], before: nil, in: list)
         XCTAssertEqual(store.records(in: row, repositoryIdentity: identity).map(\.id), ids)
-        store.move(ids[0], before: otherID)
+        store.move(ids[0], before: otherID, in: list)
         XCTAssertEqual(store.records(in: row, repositoryIdentity: identity).map(\.id), ids)
 
         XCTAssertTrue(store.isUsing(worktreeA))
@@ -522,8 +563,8 @@ final class SessionStoreTests: XCTestCase {
         let session = try await running(in: worktreeA, thread: "git")
         let added = try XCTUnwrap(store.adopt(session, in: RepositoryID(), repositoryIdentity: repositoryIdentity))
         guard case .loaded(let records) = index.load() else { return XCTFail("The index must be readable.") }
-        XCTAssertEqual(records.map(\.id), saved + [added])
-        XCTAssertEqual(Array(records.prefix(3)), before)
+        XCTAssertEqual(records.map(\.id), [added] + saved)
+        XCTAssertEqual(Array(records.suffix(3)), before)
         await store.closeAll()
     }
 
@@ -548,41 +589,31 @@ final class SessionStoreTests: XCTestCase {
 
     func testSessionsOutsideGitStayListedWhenTheFolderBecomesARepository() async throws {
         let store = store(index: index)
-        let row = worktree(worktreeA)
+        let repository = repository([worktree(worktreeA)])
+        func listed() -> [SessionID] { store.listed(in: repository).map(\.id) }
+        func saved() throws -> [SessionID] {
+            guard case .loaded(let records) = index.load() else { throw CodexFailure("The index must be readable.") }
+            return records.map(\.id)
+        }
         let outside = try await changeSessionsOutsideGit(in: store)
-        XCTAssertEqual(store.records(in: row, repositoryIdentity: repositoryIdentity).map(\.id), [outside[1], outside[0]])
+        XCTAssertEqual(listed(), outside)
         var git: [SessionID] = []
         for thread in ["1", "2"] {
             let session = try await running(in: worktreeA, thread: thread)
             git.append(try XCTUnwrap(store.adopt(session, in: RepositoryID(), repositoryIdentity: repositoryIdentity)))
         }
+        XCTAssertEqual(listed(), [git[1], git[0], outside[0], outside[1]])
 
-        store.move(git[1], before: outside[0])
-        XCTAssertEqual(store.records(in: row, repositoryIdentity: repositoryIdentity).map(\.id),
-                       [outside[1], git[1], outside[0], git[0]])
-        guard case .loaded(let records) = index.load() else { return XCTFail("The index must be readable.") }
-        XCTAssertEqual(records.map(\.id), [git[1], git[0]])
+        store.move(git[1], before: outside[1], in: repository)
+        XCTAssertEqual(listed(), [git[0], outside[0], git[1], outside[1]])
+        XCTAssertEqual(try saved(), git)
 
-        store.move(outside[1], before: git[0])
-        XCTAssertEqual(store.records(in: row, repositoryIdentity: repositoryIdentity).map(\.id),
-                       [git[1], outside[0], outside[1], git[0]])
-        store.move(git[1], before: nil)
-        XCTAssertEqual(store.records(in: row, repositoryIdentity: repositoryIdentity).map(\.id),
-                       [outside[0], outside[1], git[0], git[1]])
-        guard case .loaded(let moved) = index.load() else { return XCTFail("The index must be readable.") }
-        XCTAssertEqual(moved.map(\.id), git)
+        store.move(outside[1], before: git[0], in: repository)
+        XCTAssertEqual(listed(), [outside[1], git[0], outside[0], git[1]])
+        store.move(git[0], before: nil, in: repository)
+        XCTAssertEqual(listed(), [outside[1], outside[0], git[1], git[0]])
+        XCTAssertEqual(try saved(), [git[1], git[0]])
         await store.closeAll()
-    }
-
-    func testWorktreeRowsStartExpandedAndShareTheirState() {
-        let store = store()
-        let row = worktree(worktreeA)
-        XCTAssertTrue(store.isExpanded(row))
-        store.setExpanded(row, false)
-        XCTAssertFalse(store.isExpanded(worktree(worktreeA)), "Every window reads the same state.")
-        XCTAssertTrue(store.isExpanded(worktree(worktreeB)))
-        store.setExpanded(row, true)
-        XCTAssertTrue(store.isExpanded(row))
     }
 
     func testFixturesAndTestHostsUseNoIndex() throws {

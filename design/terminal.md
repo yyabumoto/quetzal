@@ -5,7 +5,7 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 ## Open, hide, and close
 
 - The terminal appears in a panel below the chat or setup screen. Drag the divider to change the panel's height, which isn't saved. The panel is at least 200 points high and opens at that height, or higher in a window that opens with a terminal already shown. Selecting another session of the worktree doesn't move the divider. The window's minimum height is 22 points larger while the panel is shown, so that both panes fit, and a smaller window grows when the panel opens.
-- A terminal can be opened while a worktree, a folder outside Git, or one of its sessions is selected in the sidebar. With **New Worktree** or nothing selected, the toolbar button and menu item are disabled, and the button's help text says "Select a worktree or folder to open its terminal."
+- A terminal can be opened while a session is selected, or while a worktree or a folder outside Git is chosen on the [setup screen](worktrees.md#choose-a-worktree). With **New Worktree** or nothing chosen, the toolbar button and menu item are disabled, and the button's help text says "Select a worktree or folder to open its terminal."
 - **Show Terminal** is a toolbar button and an item in the **View** menu with the shortcut ⌃`. It starts a shell if the worktree has no terminal, and shows the panel. While the panel is visible, the same controls are named **Hide Terminal**, which hides the panel and keeps the shell running.
 - Whether a worktree's terminal is shown belongs to the worktree. It is shared by every window and isn't saved. Selecting a worktree whose terminal isn't shown hides the panel; selecting the first worktree again brings its terminal back as it was.
 - **Close Terminal** in the panel's header ends the shell, discards the terminal and its output, and closes the panel. Quetzal asks "Close the terminal for “\<folder name\>”?" first only while a command is running in the terminal.
@@ -14,7 +14,7 @@ Each worktree can have one terminal: an interactive shell in the worktree's fold
 ## The shell
 
 - Quetzal starts the account's login shell. If that isn't an executable file, it uses the `SHELL` environment variable, then `/bin/zsh`. The shell runs as a login shell, so `PATH` includes what the user's profile adds, such as Homebrew.
-- The shell starts in the worktree's folder, as listed in the sidebar.
+- The shell starts in the worktree's folder, as listed in the worktree menu.
 - It inherits Quetzal's environment with these changes: `TERM` is `xterm-256color`, `COLORTERM` is `truecolor`, `TERM_PROGRAM` is `Quetzal`, `TERM_PROGRAM_VERSION` is Quetzal's version, and `PWD` is the worktree's folder. `OLDPWD`, `SHLVL`, and `TERM_SESSION_ID` are removed. `LANG` is set to `en_US.UTF-8` when none of `LANG`, `LC_ALL`, and `LC_CTYPE` is set.
 - The shell doesn't inherit Quetzal's open files, such as its connections to the agent CLIs and other terminals. A file that another thread opens at the moment the shell starts can still be inherited.
 

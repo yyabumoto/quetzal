@@ -3,7 +3,7 @@ import SwiftUI
 nonisolated enum WorktreeListItem: Hashable, Sendable {
     case worktree(RepositoryID, URL)
     case newWorktree(RepositoryID)
-    /// A session row. The URL is its worktree row's GitWorktree.id.
+    /// A session. The URL is its worktree's GitWorktree.id.
     case session(RepositoryID, URL, SessionID)
 
     var repository: RepositoryID {
@@ -19,13 +19,13 @@ struct WorktreeSidebar: View {
     let selectedItem: WorktreeListItem?
     /// The New Session row at the top.
     let onStartNew: () -> Void
-    let onSelect: (WorkTarget) -> Void
     let onSelectSession: (SessionID, WorkTarget) -> Void
-    /// The + button of a worktree row.
+    /// The + button of a header.
     let onNewSession: (WorkTarget) -> Void
     let onCloseSession: (SessionID) -> Void
     let onOpen: (URL) -> Void
     let onRemove: (RepositoryID) -> Void
+    @State private var width: CGFloat = 0
 
     var body: some View {
         if repositories.entries.isEmpty {
@@ -38,12 +38,8 @@ struct WorktreeSidebar: View {
             }
         } else {
             List(selection: selection) {
-                Button(action: onStartNew) {
-                    Label("New Session", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Label("New Session", systemImage: "square.and.pencil")
+                    .tag(Row.newSession)
                 ForEach(repositories.entries) { entry in
                     Section(isExpanded: isExpanded(entry)) {
                         contents(of: entry)
@@ -53,6 +49,7 @@ struct WorktreeSidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
             .safeAreaInset(edge: .bottom) {
                 openButton
                     .padding()
@@ -63,19 +60,31 @@ struct WorktreeSidebar: View {
         }
     }
 
+    private enum Row: Hashable {
+        /// Selected while the setup screen is shown.
+        case newSession
+        case session(WorktreeListItem)
+    }
+
     // List が選択を nil にする操作（⌘ クリックなど）は渡さず、作業先を残す。
-    private var selection: Binding<WorktreeListItem?> {
+    private var selection: Binding<Row?> {
         Binding(
-            get: { selectedItem },
-            set: { item in
-                guard let item, let target = repositories.target(for: item) else { return }
-                if case .session(_, _, let id) = item {
-                    guard case .existing(let selection, _) = target,
+            get: {
+                if let selectedItem, case .session = selectedItem { return .session(selectedItem) }
+                return .newSession
+            },
+            set: { row in
+                switch row {
+                case .newSession:
+                    onStartNew()
+                case .session(let item):
+                    guard case .session(_, _, let id) = item, let target = repositories.target(for: item),
+                          case .existing(let selection, _) = target,
                           sessions.records(in: selection.worktree, repositoryIdentity: selection.repository.identity)
                               .contains(where: { $0.id == id }) else { return }
                     onSelectSession(id, target)
-                } else {
-                    onSelect(target)
+                case nil:
+                    return
                 }
             }
         )
@@ -93,14 +102,32 @@ struct WorktreeSidebar: View {
     }
 
     private func header(_ entry: RepositoryEntry) -> some View {
-        Text(verbatim: entry.title)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .draggable(entry.id.rawValue.uuidString)
-            .dropDestination(for: String.self) { items, _ in move(items, before: entry.id) }
-            .contextMenu {
-                Button("Remove from Sidebar") { onRemove(entry.id) }
+        let opening = repositories.openingTarget(of: entry.id)
+        return SidebarHeader(title: entry.title, sidebarWidth: width) {
+            Button("New Session", systemImage: "plus") {
+                guard let opening else { return }
+                repositories.setExpanded(entry.id, true)
+                onNewSession(opening)
             }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .disabled(opening == nil)
+            .help(newSessionHelp(entry))
+        }
+        .contentShape(Rectangle())
+        .draggable(entry.id.rawValue.uuidString)
+        .dropDestination(for: String.self) { items, _ in drop(items, on: entry) }
+        .contextMenu {
+            Button("Remove from Sidebar") { onRemove(entry.id) }
+        }
+    }
+
+    private func newSessionHelp(_ entry: RepositoryEntry) -> LocalizedStringKey {
+        switch entry.contents {
+        case .loading: "Wait until the worktrees are loaded to start a session."
+        case .failed: "This folder can't be read, so a session can't start in it."
+        case .loaded: "New Session"
+        }
     }
 
     @ViewBuilder
@@ -114,88 +141,25 @@ struct WorktreeSidebar: View {
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
         case .loaded(let repository):
-            worktreeRows(repository, in: entry.id)
+            ForEach(sessions.listed(in: repository)) { sessionRow($0, in: repository, id: entry.id) }
         }
     }
 
-    @ViewBuilder
-    private func worktreeRows(_ repository: RepositoryWorktrees, in id: RepositoryID) -> some View {
-        if repository.isRepository {
-            Label("New Worktree", systemImage: "plus")
-                .tag(WorktreeListItem.newWorktree(id))
-        }
-        ForEach(repository.entries) { worktree in
-            let records = sessions.records(in: worktree, repositoryIdentity: repository.identity)
-            if records.isEmpty {
-                worktreeRow(worktree, in: repository, id: id)
-            } else {
-                DisclosureGroup(isExpanded: isExpanded(worktree)) {
-                    ForEach(records, id: \.id) { record in
-                        sessionRow(record, worktree: worktree, in: id, identity: repository.identity)
-                    }
-                } label: {
-                    worktreeRow(worktree, in: repository, id: id)
-                }
-            }
-        }
-        if !repository.entries.contains(where: { !$0.isPrunable }) {
-            Text("This repository has no available worktrees.").foregroundStyle(.secondary)
-        }
-        switch repository.mainLocation {
-        case .gitCandidate:
-            Text("The list uses the main path reported by Git. If the main checkout is elsewhere, open that folder directly.")
-                .foregroundStyle(.secondary)
-        case .unavailable:
-            Text("Git could not locate the main worktree. To select it, open its folder directly.")
-                .foregroundStyle(.secondary)
-        case .bare, .confirmed, .notGit:
-            EmptyView()
-        }
-    }
-
-    private func worktreeRow(_ worktree: GitWorktree, in repository: RepositoryWorktrees, id: RepositoryID) -> some View {
+    private func sessionRow(_ session: ListedSession, in repository: RepositoryWorktrees, id: RepositoryID) -> some View {
         HStack {
             VStack(alignment: .leading) {
-                Text(verbatim: worktree.directory.lastPathComponent)
-                Text(verbatim: repository.isRepository ? worktree.directory.path : worktree.directory.abbreviatedPath)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if worktree.isPrunable {
-                    Text("Unavailable").font(.caption)
+                Text(verbatim: session.record.name ?? session.record.provider.rawValue)
+                    .truncationMode(.tail)
+                if repository.isRepository {
+                    Text(verbatim: session.worktree.directory.lastPathComponent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .truncationMode(.middle)
                 }
             }
+            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !worktree.isPrunable {
-                Button("New Session", systemImage: "plus") {
-                    guard let target = repository.target(for: .worktree(id, worktree.id), in: id) else { return }
-                    sessions.setExpanded(worktree, true)
-                    onNewSession(target)
-                }
-                .labelStyle(.iconOnly)
-                .help("New Session")
-                .buttonStyle(.borderless)
-            }
-        }
-        .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
-        .help(worktree.directory.path)
-        .contentShape(Rectangle())
-        .dropDestination(for: String.self) { items, _ in
-            moveSession(items, before: nil, in: worktree, identity: repository.identity)
-        }
-        .tag(WorktreeListItem.worktree(id, worktree.id))
-        .selectionDisabled(worktree.isPrunable)
-    }
-
-    private func sessionRow(_ record: SessionRecord, worktree: GitWorktree, in id: RepositoryID,
-                            identity: OpenedFolderIdentity) -> some View {
-        HStack {
-            Text(verbatim: record.name ?? record.provider.rawValue)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            switch sessions.rowState(record.id) {
+            switch sessions.rowState(session.id) {
             case .running:
                 ProgressView().controlSize(.small).accessibilityLabel("Running")
             case .waitingForApproval:
@@ -207,36 +171,32 @@ struct WorktreeSidebar: View {
             }
         }
         .contentShape(Rectangle())
-        .draggable(Self.sessionPayload + record.id.rawValue.uuidString)
-        .dropDestination(for: String.self) { items, _ in
-            moveSession(items, before: record.id, in: worktree, identity: identity)
-        }
+        .draggable(Self.sessionPayload + session.id.rawValue.uuidString)
+        .dropDestination(for: String.self) { items, _ in moveSession(items, before: session.id, in: repository) }
         .contextMenu {
-            Button("Close Session") { onCloseSession(record.id) }
-                .disabled(!sessions.canClose(record.id))
+            Button("Close Session") { onCloseSession(session.id) }
+                .disabled(!sessions.canClose(session.id))
         }
-        .tag(WorktreeListItem.session(id, worktree.id, record.id))
-    }
-
-    private func isExpanded(_ worktree: GitWorktree) -> Binding<Bool> {
-        Binding(
-            get: { sessions.isExpanded(worktree) },
-            set: { sessions.setExpanded(worktree, $0) }
-        )
+        .tag(Row.session(.session(id, session.worktree.id, session.id)))
     }
 
     private static let sessionPayload = "session:"
 
-    /// Moves a dropped session of the same worktree. Sessions of other worktrees and other text are ignored.
-    private func moveSession(_ items: [String], before target: SessionID?, in worktree: GitWorktree,
-                             identity: OpenedFolderIdentity) {
+    /// Moves a dropped session of the same list. Sessions of other lists and other text are ignored.
+    private func moveSession(_ items: [String], before target: SessionID?, in repository: RepositoryWorktrees) {
         guard let item = items.first, item.hasPrefix(Self.sessionPayload),
               let uuid = UUID(uuidString: String(item.dropFirst(Self.sessionPayload.count))) else { return }
-        let id = SessionID(uuid)
-        let records = sessions.records(in: worktree, repositoryIdentity: identity)
-        guard records.contains(where: { $0.id == id }) else { return }
-        if let target, !records.contains(where: { $0.id == target }) { return }
-        sessions.move(id, before: target)
+        sessions.move(SessionID(uuid), before: target, in: repository)
+    }
+
+    /// Dropping one of the entry's sessions on its header moves the session to the bottom. Dropping another header
+    /// moves that repository before the entry.
+    private func drop(_ items: [String], on entry: RepositoryEntry) {
+        if items.first?.hasPrefix(Self.sessionPayload) == true {
+            if case .loaded(let repository) = entry.contents { moveSession(items, before: nil, in: repository) }
+        } else {
+            move(items, before: entry.id)
+        }
     }
 
     /// Moves the dropped repository. Only IDs of listed repositories are accepted, so text dropped from
@@ -250,5 +210,32 @@ struct WorktreeSidebar: View {
 
     private func chooseFolder() {
         if let folder = FolderPanel.choose() { onOpen(folder) }
+    }
+}
+
+/// A section header with a button near its trailing edge.
+private struct SidebarHeader<Button: View>: View {
+    let title: String
+    let sidebarWidth: CGFloat
+    @ViewBuilder let button: Button
+    @State private var width: CGFloat = 0
+
+    /// From the button to the sidebar's trailing edge. Fits the disclosure control that the List shows there on hover.
+    private static var buttonInset: CGFloat { 30 }
+    /// From the header to the sidebar's leading edge.
+    private static var leadingInset: CGFloat { 14 }
+
+    var body: some View {
+        HStack {
+            Text(verbatim: title)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            button
+        }
+        // The List makes the header narrower while it shows the disclosure control. The button must not move away from
+        // the pointer then.
+        .padding(.trailing, max(0, Self.leadingInset + width - (sidebarWidth - Self.buttonInset)))
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
     }
 }

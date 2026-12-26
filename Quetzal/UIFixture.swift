@@ -9,6 +9,7 @@ struct UIFixture: Equatable {
         case newWorktree = "new-worktree"
         case newWorktreeUnavailable = "new-worktree-unavailable"
         case worktreeMenu = "worktree-menu"
+        case mainWorktreeUnknown = "main-worktree-unknown"
         case folderMenu = "folder-menu"
         case starting
         case startupFailed = "startup-failed"
@@ -184,6 +185,13 @@ struct UIFixture: Equatable {
         mainLocation: repository.mainLocation, newWorktree: .noOrigin
     )
 
+    /// quetzal when Git can't locate its main worktree.
+    static let repositoryWithUnknownMain = RepositoryWorktrees(
+        openedFolder: sidebarWorktree, identity: repository.identity,
+        entries: [GitWorktree(directory: sidebarWorktree, isPrunable: false)],
+        mainLocation: .unavailable, newWorktree: .mainUnknown
+    )
+
     /// quetzal with a worktree whose folder is gone.
     static let repositoryWithUnavailableWorktree = RepositoryWorktrees(
         openedFolder: repository.openedFolder, identity: repository.identity,
@@ -314,8 +322,8 @@ struct UIFixture: Equatable {
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .folderMenu, .starting,
-             .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown, .folderMenu,
+             .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
              .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow,
              .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
@@ -469,8 +477,8 @@ struct UIFixture: Equatable {
         case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .starting, .startupFailed,
-             .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown,
+             .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
@@ -484,6 +492,7 @@ struct UIFixture: Equatable {
         let repository = switch scenario {
         case .newWorktreeUnavailable: Self.repositoryWithoutOrigin
         case .worktreeMenu: Self.repositoryWithUnavailableWorktree
+        case .mainWorktreeUnknown: Self.repositoryWithUnknownMain
         case _ where listsSessions: Self.repositoryWithSessions
         default: Self.repository
         }
@@ -563,9 +572,10 @@ struct UIFixture: Equatable {
         default:
             break
         }
-        guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return nil }
+        let worktree = scenario == .mainWorktreeUnknown ? Self.sidebarWorktree : Self.folder
+        guard let target = repositories.target(for: .worktree(id, worktree)) else { return nil }
         worktreeStart.request(target)
-        guard scenario != .worktreeSelected else {
+        guard ![.worktreeSelected, .mainWorktreeUnknown].contains(scenario) else {
             worktreeStart.draft = Self.message
             return nil
         }
@@ -676,7 +686,7 @@ struct UIFixture: Equatable {
         return nil
     }
 
-    /// The scenarios that list sessions under the worktrees of quetzal and dotfiles, as in the issue's mockups.
+    /// The scenarios that list sessions in quetzal and dotfiles, as in the issue's mockups.
     var listsSessions: Bool {
         showsTerminal || [.sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable,
                           .historyLoading, .sessionResuming, .closeSession].contains(scenario)
@@ -772,31 +782,31 @@ struct UIFixture: Equatable {
         guard let copy = repositories.target(for: .worktree(Self.quetzalID, Self.copyWorktree)),
               let main = repositories.target(for: .worktree(Self.quetzalID, Self.folder)),
               case .existing(let dotfiles, _)? = repositories.target(for: .worktree(Self.dotfilesID, Self.dotfiles)),
+              // New sessions go to the top, so these are in reverse order.
               let closed = await listedSession(scenario == .markdownReplyNarrow ? Self.markdownName : Self.closedName,
                                                in: Self.folder, repository: Self.quetzalID,
                                                identity: main.repository.identity,
                                                prompts: [Self.firstPrompt], turns: [FixtureTurn(reply: Self.firstReply)],
                                                sessions: sessions, deadline: deadline),
-              let running = await listedSession(Self.runningName, in: Self.copyWorktree, repository: Self.quetzalID,
-                                                identity: copy.repository.identity,
-                                                prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply, holds: true)],
-                                                sessions: sessions, deadline: deadline),
-              let approval = await listedSession(Self.approvalName, in: Self.copyWorktree, repository: Self.quetzalID,
-                                                 identity: copy.repository.identity,
-                                                 prompts: [Self.reviewPrompt],
-                                                 turns: [FixtureTurn(reply: Self.reviewReply, approval: Self.approvalParams)],
-                                                 sessions: sessions, deadline: deadline),
               let disconnected = await listedSession(Self.disconnectedName, in: Self.copyWorktree, repository: Self.quetzalID,
                                                      identity: copy.repository.identity,
                                                      prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply)],
                                                      disconnect: CodexFailure.disconnected.message,
                                                      sessions: sessions, deadline: deadline),
+              let approval = await listedSession(Self.approvalName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                 identity: copy.repository.identity,
+                                                 prompts: [Self.reviewPrompt],
+                                                 turns: [FixtureTurn(reply: Self.reviewReply, approval: Self.approvalParams)],
+                                                 sessions: sessions, deadline: deadline),
+              let running = await listedSession(Self.runningName, in: Self.copyWorktree, repository: Self.quetzalID,
+                                                identity: copy.repository.identity,
+                                                prompts: [Self.message], turns: [FixtureTurn(reply: Self.copyReply, holds: true)],
+                                                sessions: sessions, deadline: deadline),
               let hidden = await listedSession(Self.dotfilesName, in: Self.dotfiles, repository: Self.dotfilesID,
                                                identity: dotfiles.repository.identity,
                                                prompts: [], turns: [], sessions: sessions, deadline: deadline)
         else { return nil }
         await sessions.close(hidden)
-        sessions.setExpanded(dotfiles.worktree, false)
         _ = await wait(until: deadline) {
             sessions.rowState(running) == .running && sessions.rowState(approval) == .waitingForApproval
                 && sessions.rowState(disconnected) == .disconnected && sessions.session(closed)?.phase == .ready
@@ -811,7 +821,6 @@ struct UIFixture: Equatable {
         case .sessionDisconnected:
             worktreeStart.selectSession(disconnected, in: copy)
         case .newSession:
-            if case .existing(let selection, _) = copy { sessions.setExpanded(selection.worktree, true) }
             worktreeStart.request(copy)
             worktreeStart.draft = Self.reviewPrompt
         case _ where selectsClosedSession:
@@ -851,8 +860,8 @@ struct UIFixture: Equatable {
         }
         _ = await wait(until: deadline) {
             switch scenario {
-            case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .folderMenu,
-                 .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .settings, .severalRepositories, .repositoryAdded,
+            case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown,
+                 .folderMenu, .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .settings, .severalRepositories, .repositoryAdded,
                  .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected,
                  .sessionRestored, .markdownReplyNarrow, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
