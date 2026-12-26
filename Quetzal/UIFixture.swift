@@ -990,6 +990,7 @@ struct UIFixtureRoot: View {
     @State private var repositories: RepositoryList
     @State private var sessions: SessionStore
     @State private var terminals: TerminalStore
+    @State private var updates = AppUpdates(fixtureChecksAutomatically: true)
     /// The session whose Close Session asks for confirmation, once prepare has started it.
     @State private var closing: SessionID?
     /// The worktree whose Close Terminal asks for confirmation, once prepare has shown its terminal.
@@ -1013,6 +1014,7 @@ struct UIFixtureRoot: View {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
             SettingsView(pendingFolder: fixture.pendingFolder)
                 .environment(repositories)
+                .environment(updates)
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
