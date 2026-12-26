@@ -133,7 +133,6 @@ final class WorktreeSessionStart {
         let session: ChatSession
         /// The repository startup began in.
         let repository: RepositoryID
-        let location: NewWorktreeLocation
         /// Set once the CLI is being started, so canceling also closes the session.
         var launched = false
         /// Set right before createBranch is called. From then on, canceling leaves removal to run.
@@ -177,9 +176,6 @@ final class WorktreeSessionStart {
     }
 
     var isStarting: Bool { step != nil }
-    /// The location the startup in progress uses, even if the setting changes meanwhile. nil when not starting.
-    // attempt isn't observed, but it is set and cleared together with step, and its location never changes.
-    var startingLocation: NewWorktreeLocation? { step == nil ? nil : attempt?.location }
     var selectedItem: WorktreeListItem? {
         if let selectedSession, case .existing(let selection, let id) = target {
             return .session(id, selection.worktree.id, selectedSession)
@@ -189,8 +185,8 @@ final class WorktreeSessionStart {
 
     /// Why Send is unavailable, other than a blank message. nil when it can send.
     var unavailableReason: String? {
-        guard hasRepository else { return "Open a folder in the sidebar to start a session." }
-        guard let target else { return "Select a worktree or folder in the sidebar." }
+        guard hasRepository else { return "Open a folder to start a session." }
+        guard let target else { return "Choose a folder to start a session." }
         if case .newWorktree(let repository, _) = target { return repository.newWorktree.unavailableReason }
         return nil
     }
@@ -206,6 +202,14 @@ final class WorktreeSessionStart {
         restoration = .ended
         selectedSession = nil
         select(next)
+    }
+
+    /// Shows the setup screen for New Worktree of the selection's repository, or for its folder outside Git. When
+    /// nothing is selected, uses the first repository or folder that is loaded.
+    func requestNewSession(in repositories: RepositoryList) {
+        let next = target.flatMap { $0.repository.openingTarget(in: $0.repositoryID) }
+            ?? repositories.entries.lazy.compactMap { repositories.openingTarget(of: $0.id) }.first
+        if let next { request(next) }
     }
 
     /// Selects a session row. target is the row's worktree.
@@ -360,7 +364,7 @@ final class WorktreeSessionStart {
             error = "Choose a file with execute permission."
             return nil
         }
-        var next = Attempt(session: session, repository: target.repositoryID, location: launch.location)
+        var next = Attempt(session: session, repository: target.repositoryID)
         if case .existing(let selection, _) = target { next.worktree = selection.worktree.directory }
         attempt = next
         let message = draft

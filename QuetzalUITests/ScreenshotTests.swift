@@ -23,6 +23,10 @@ final class ScreenshotTests: XCTestCase {
     func testNewWorktreeDark() { captureNewWorktree("dark") }
     func testNewWorktreeUnavailableLight() { captureNewWorktreeUnavailable("light") }
     func testNewWorktreeUnavailableDark() { captureNewWorktreeUnavailable("dark") }
+    func testWorktreeMenuLight() { captureWorktreeMenu("light") }
+    func testWorktreeMenuDark() { captureWorktreeMenu("dark") }
+    func testFolderMenuLight() { captureFolderMenu("light") }
+    func testFolderMenuDark() { captureFolderMenu("dark") }
     func testStartingLight() { captureStarting("light") }
     func testStartingDark() { captureStarting("dark") }
     func testStartupFailedLight() { captureStartupFailed("light") }
@@ -33,6 +37,8 @@ final class ScreenshotTests: XCTestCase {
     func testRemovalFailedDark() { captureRemovalFailed("dark") }
     func testWorktreeKeptLight() { captureWorktreeKept("light") }
     func testWorktreeKeptDark() { captureWorktreeKept("dark") }
+    func testSetupSmallWindowLight() { captureSetupSmallWindow("light") }
+    func testSetupSmallWindowDark() { captureSetupSmallWindow("dark") }
     func testSessionInProgressLight() { captureSessionInProgress("light") }
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
@@ -127,7 +133,7 @@ final class ScreenshotTests: XCTestCase {
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
             [.exists(app.buttons["Open Folder…"]),
-             .exists(app.staticTexts["Open a folder in the sidebar to start a session."]),
+             .exists(app.staticTexts["Open a folder to start a session."]),
              .disabled(app.buttons["Send"])]
         }
     }
@@ -168,6 +174,27 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts[
                 "This repository has no origin remote, so Quetzal can't create a worktree. Select an existing worktree."]),
              .disabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureWorktreeMenu(_ appearance: String) {
+        capture("worktree-menu", appearance, opening: "New Worktree") { app in
+            [.enabled(app.menuItems["quetzal-sidebar"]), .disabled(app.menuItems["quetzal-old-experiment"])]
+        }
+    }
+
+    private func captureFolderMenu(_ appearance: String) {
+        capture("folder-menu", appearance, opening: "quetzal") { app in
+            [.enabled(app.menuItems["research"]), .disabled(app.menuItems["dotfiles"]),
+             .disabled(app.menuItems["old-project"]), .enabled(app.menuItems["Open Folder…"])]
+        }
+    }
+
+    /// The setup screen with its longest text in a window at its minimum size.
+    private func captureSetupSmallWindow(_ appearance: String) {
+        capture("setup-small-window", appearance) { app in
+            [.exists(app.staticTexts[Self.launchFailure]), .enabled(app.buttons["Send"]),
+             Condition { app.windows.firstMatch.frame.contains(app.buttons["Send"].frame) }]
         }
     }
 
@@ -367,11 +394,12 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureSessionDisconnected(_ appearance: String) {
         capture("session-disconnected", appearance) { app in
-            // The List folds each worktree row into one accessibility element, so the row's +
-            // button isn't exposed and any New Session button found would be the chat header's.
+            // The List folds each worktree row into one accessibility element, so the row's + button isn't exposed.
+            // The only New Session button is the sidebar's, not one in the chat header.
             [.exists(app.staticTexts["The CLI disconnected. Sending a message resumes this session."]),
              .enabled(composer(app)), .exists(app.buttons["Send"]),
-             .absent(app.windows.firstMatch.buttons["New Session"])]
+             
+             Condition { app.windows.firstMatch.buttons.matching(identifier: "New Session").count == 1 }]
         }
     }
 
@@ -548,7 +576,8 @@ final class ScreenshotTests: XCTestCase {
     private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
                                       "-NSTextInsertionPointBlinkPeriodOff", "0"]
 
-    private func capture(_ scenario: String, _ appearance: String,
+    /// menu is the title of a pop-up menu to open before waiting for the conditions.
+    private func capture(_ scenario: String, _ appearance: String, opening menu: String? = nil,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -556,6 +585,11 @@ final class ScreenshotTests: XCTestCase {
                                "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
                                "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
         app.launch()
+        if let menu {
+            let button = app.windows.firstMatch.menuButtons[menu]
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "\(scenario)-\(appearance) has no \(menu) menu")
+            button.click()
+        }
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(scenario)-\(appearance) did not reach its final state")
         let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
