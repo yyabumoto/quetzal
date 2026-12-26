@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 nonisolated enum WorktreeListItem: Hashable, Sendable {
@@ -18,6 +17,8 @@ struct WorktreeSidebar: View {
     let repositories: RepositoryList
     let sessions: SessionStore
     let selectedItem: WorktreeListItem?
+    /// The New Session row at the top.
+    let onStartNew: () -> Void
     let onSelect: (WorkTarget) -> Void
     let onSelectSession: (SessionID, WorkTarget) -> Void
     /// The + button of a worktree row.
@@ -37,6 +38,12 @@ struct WorktreeSidebar: View {
             }
         } else {
             List(selection: selection) {
+                Button(action: onStartNew) {
+                    Label("New Session", systemImage: "square.and.pencil")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 ForEach(repositories.entries) { entry in
                     Section(isExpanded: isExpanded(entry)) {
                         contents(of: entry)
@@ -242,11 +249,6 @@ struct WorktreeSidebar: View {
     }
 
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.prompt = "Open Folder"
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        onOpen(folder)
+        if let folder = FolderPanel.choose() { onOpen(folder) }
     }
 }

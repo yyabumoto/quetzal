@@ -186,7 +186,6 @@ final class WorktreeSessionStartTests: XCTestCase {
     private func assertReturnedToSetup(_ setup: Setup, error: String?, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(setup.state.isStarting, file: file, line: line)
         XCTAssertNil(setup.state.step, file: file, line: line)
-        XCTAssertNil(setup.state.startingLocation, file: file, line: line)
         XCTAssertEqual(setup.session.phase, .setup, file: file, line: line)
         XCTAssertEqual(setup.state.error, error, file: file, line: line)
         XCTAssertEqual(setup.state.draft, Self.message, file: file, line: line)
@@ -215,7 +214,7 @@ final class WorktreeSessionStartTests: XCTestCase {
     func testUnavailableReasonAndCanSend() throws {
         let state = WorktreeSessionStart(namer: .fallbackOnly)
         state.draft = "Message"
-        XCTAssertEqual(state.unavailableReason, "Open a folder in the sidebar to start a session.")
+        XCTAssertEqual(state.unavailableReason, "Open a folder to start a session.")
         XCTAssertFalse(state.canSend)
 
         for support in [NewWorktreeSupport.bare, .mainUnknown, .noOrigin] {
@@ -256,13 +255,11 @@ final class WorktreeSessionStartTests: XCTestCase {
         setup.fakes.base = .held
         setup.fakes.fetch = .held
         let state = setup.state
-        XCTAssertNil(state.startingLocation)
         let task = try XCTUnwrap(state.start(launch, session: setup.session, executable: { .found(executable) },
                                              isInUseElsewhere: setup.fakes.isInUseElsewhere,
                                              onWorktreesChanged: setup.fakes.onWorktreesChanged,
                                              onStarted: setup.onStarted))
         XCTAssertEqual(state.step, .naming)
-        XCTAssertEqual(state.startingLocation, launch.location)
         XCTAssertTrue(state.isStarting)
         XCTAssertFalse(state.canSend)
         try await waitFor { setup.fakes.base.calls.count == 1 }
@@ -289,7 +286,6 @@ final class WorktreeSessionStartTests: XCTestCase {
         await task.value
 
         XCTAssertFalse(state.isStarting)
-        XCTAssertNil(state.startingLocation)
         XCTAssertNil(state.error)
         XCTAssertEqual(state.draft, "")
         XCTAssertEqual(setup.session.phase, .running)
@@ -522,7 +518,6 @@ final class WorktreeSessionStartTests: XCTestCase {
 
         XCTAssertEqual(state.step, .removing(branch: "feat/x"))
         XCTAssertEqual(state.step?.canCancel, false)
-        XCTAssertEqual(state.startingLocation, launch.location)
         XCTAssertTrue(state.isStarting)
         XCTAssertFalse(state.canSend)
         XCTAssertNotNil(state.sessionPlace(), "Removing the repository asks first while removing.")
@@ -746,7 +741,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertEqual(setup.state.error, CocoaError(.fileNoSuchFile).localizedDescription)
         XCTAssertFalse(setup.state.isStarting)
         XCTAssertEqual(setup.state.draft, Self.message)
-        XCTAssertEqual(setup.state.unavailableReason, "Select a worktree or folder in the sidebar.")
+        XCTAssertEqual(setup.state.unavailableReason, "Choose a folder to start a session.")
     }
 
     func testCanceledValidationResultIsDiscardedByTheNextStart() async throws {
@@ -807,6 +802,54 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertTrue(setup.state.canSend)
     }
 
+    func testNewSessionSelectsNewWorktreeOfTheSelectedRepository() async throws {
+        let setup = setup()
+        try await startSession(setup)
+        let state = setup.state
+        let list = repositoryList([repositoryID])
+        let id = try XCTUnwrap(state.selectedSession)
+        state.draft = "Keep me"
+
+        state.requestNewSession(in: list)
+        XCTAssertNil(state.selectedSession)
+        XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
+        XCTAssertEqual(setup.session.phase, .running, "Leaving a session keeps it running.")
+        XCTAssertNotNil(setup.sessions.session(id))
+
+        state.request(try target("/temporary/feature", in: setup.repository))
+        state.requestNewSession(in: list)
+        XCTAssertEqual(state.selectedItem, .newWorktree(repositoryID))
+        XCTAssertEqual(state.draft, "Keep me")
+        await setup.session.close()
+    }
+
+    func testNewSessionSelectsTheFolderOutsideGitOfTheSelection() throws {
+        let state = WorktreeSessionStart(namer: .fallbackOnly)
+        let folder = RepositoryWorktrees(folderOutsideGit: URL(fileURLWithPath: "/temporary/notes", isDirectory: true))
+        let list = repositoryList([repositoryID])
+        state.repositoriesChanged(list, sessions: sessionStore())
+        let target = try XCTUnwrap(folder.openingTarget(in: repositoryID))
+        state.selectSession(SessionID(), in: target)
+        state.requestNewSession(in: list)
+        XCTAssertNil(state.selectedSession)
+        XCTAssertEqual(state.selectedItem, target.item)
+    }
+
+    func testNewSessionWithoutASelectionUsesTheFirstLoadedRepository() async throws {
+        let held = HeldLists()
+        let ids = [RepositoryID(), RepositoryID(), RepositoryID()]
+        let list = try await loadingList(held, ids)
+        let state = WorktreeSessionStart(namer: .fallbackOnly)
+        state.requestNewSession(in: list)
+        XCTAssertNil(state.target)
+
+        try await finish(held, list, ids[2], .success(repository(["/temporary/third"])))
+        try await finish(held, list, ids[1], .success(repository(["/temporary/second"])))
+        state.requestNewSession(in: list)
+        XCTAssertEqual(state.selectedItem, .newWorktree(ids[1]))
+        try await finish(held, list, ids[0], .failure(CocoaError(.fileNoSuchFile)))
+    }
+
     func testSwitchingBetweenSessionsAndWorktreesNeverAsks() async throws {
         let setup = setup()
         try await startSession(setup)
@@ -851,7 +894,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertNil(state.selectedItem)
         XCTAssertNil(state.error)
         XCTAssertTrue(state.hasRepository)
-        XCTAssertEqual(state.unavailableReason, "Select a worktree or folder in the sidebar.")
+        XCTAssertEqual(state.unavailableReason, "Choose a folder to start a session.")
 
         state.repositoriesChanged(repositoryList([]), sessions: setup.sessions)
         XCTAssertFalse(state.hasRepository)
@@ -999,7 +1042,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         state.repositoriesChanged(sameID, sessions: setup.sessions)
         XCTAssertNil(state.selectedSession)
         XCTAssertNil(state.target)
-        XCTAssertEqual(state.unavailableReason, "Select a worktree or folder in the sidebar.")
+        XCTAssertEqual(state.unavailableReason, "Choose a folder to start a session.")
         XCTAssertEqual(setup.session.phase, .running)
         await setup.session.close()
     }
@@ -1563,7 +1606,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         await start(setup)?.value
         assertReturnedToSetup(setup, error: "The folder is gone.")
         XCTAssertNil(state.target)
-        XCTAssertEqual(state.unavailableReason, "Select a worktree or folder in the sidebar.")
+        XCTAssertEqual(state.unavailableReason, "Choose a folder to start a session.")
     }
 
     func testNewWorktreeIsClearedWhenTheFolderLeavesGit() async throws {

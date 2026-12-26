@@ -8,11 +8,14 @@ struct UIFixture: Equatable {
         case worktreeSelected = "worktree-selected"
         case newWorktree = "new-worktree"
         case newWorktreeUnavailable = "new-worktree-unavailable"
+        case worktreeMenu = "worktree-menu"
+        case folderMenu = "folder-menu"
         case starting
         case startupFailed = "startup-failed"
         case removing
         case removalFailed = "removal-failed"
         case worktreeKept = "worktree-kept"
+        case setupSmallWindow = "setup-small-window"
         case sessionInProgress = "session-in-progress"
         case markdownReply = "markdown-reply"
         case markdownReplyNarrow = "markdown-reply-narrow"
@@ -118,6 +121,8 @@ struct UIFixture: Equatable {
     var windowSize: CGSize {
         // In a narrower window, Wide would look the same as Full.
         if textWidth != nil { return CGSize(width: 1400, height: 640) }
+        // The minimum size of the window's content: the sidebar next to the setup screen without a terminal.
+        if scenario == .setupSmallWindow { return CGSize(width: 720, height: 380) }
         return CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
     }
 
@@ -177,6 +182,14 @@ struct UIFixture: Equatable {
     static let repositoryWithoutOrigin = RepositoryWorktrees(
         openedFolder: repository.openedFolder, identity: repository.identity, entries: repository.entries,
         mainLocation: repository.mainLocation, newWorktree: .noOrigin
+    )
+
+    /// quetzal with a worktree whose folder is gone.
+    static let repositoryWithUnavailableWorktree = RepositoryWorktrees(
+        openedFolder: repository.openedFolder, identity: repository.identity,
+        entries: repository.entries + [GitWorktree(
+            directory: URL(fileURLWithPath: "/Users/example/Developer/quetzal-old-experiment", isDirectory: true), isPrunable: true)],
+        mainLocation: repository.mainLocation, newWorktree: repository.newWorktree
     )
 
     /// `@AppStorage` store for fixture windows, so screenshots show the same saved model and effort
@@ -301,8 +314,8 @@ struct UIFixture: Equatable {
     private var exchanges: [(prompt: String, turn: FixtureTurn)] {
         let first = (Self.firstPrompt, FixtureTurn(reply: Self.firstReply))
         switch scenario {
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
-             .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .folderMenu, .starting,
+             .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .settings, .severalRepositories, .repositoryAdded, .repositoryUnreadable,
              .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow,
              .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
@@ -336,7 +349,7 @@ struct UIFixture: Equatable {
 
     /// The scenarios where startup creates the worktree, the CLI fails to start, and startup removes what it created.
     private var removesCreated: Bool {
-        [.removing, .removalFailed, .worktreeKept].contains(scenario)
+        [.removing, .removalFailed, .worktreeKept, .setupSmallWindow].contains(scenario)
     }
 
     /// The scenarios that show the content of the Settings window.
@@ -422,7 +435,7 @@ struct UIFixture: Equatable {
                     // Keeps the removing scenario on "Removing <branch>…" until the window closes.
                     try? await Task.sleep(for: .seconds(3600))
                     return .removed
-                case .removalFailed: return .failed(removalFailure)
+                case .removalFailed, .setupSmallWindow: return .failed(removalFailure)
                 case .worktreeKept: return .kept(keptReason)
                 default: return .removed
                 }
@@ -432,6 +445,9 @@ struct UIFixture: Equatable {
         )
         return WorktreeSessionStart(namer: namer, services: services)
     }
+
+    /// The scenarios where dotfiles keeps loading.
+    private var holdsDotfiles: Bool { [.repositoryLoading, .folderMenu].contains(scenario) }
 
     /// The repositories saved before the window opens, for scenarios with several repositories.
     var savedRepositories: [SavedRepository] {
@@ -447,13 +463,14 @@ struct UIFixture: Equatable {
         case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
+        case .folderMenu: return [quetzal, dotfiles, oldProject, research]
         case .reusedWorktreePath, .folderSelected: return [quetzal]
         case .folderSession, .removeFolder: return [quetzal, research]
         case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
-        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed, .removing,
-             .removalFailed, .worktreeKept, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
+        case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .starting, .startupFailed,
+             .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
@@ -466,10 +483,11 @@ struct UIFixture: Equatable {
     func makeRepositories() -> RepositoryList {
         let repository = switch scenario {
         case .newWorktreeUnavailable: Self.repositoryWithoutOrigin
+        case .worktreeMenu: Self.repositoryWithUnavailableWorktree
         case _ where listsSessions: Self.repositoryWithSessions
         default: Self.repository
         }
-        let holdsDotfiles = scenario == .repositoryLoading
+        let holdsDotfiles = holdsDotfiles
         Self.defaults.removeObject(forKey: RepositoryList.lastSelectionKey)
         if choosesFolder {
             Self.defaults.set(Self.chosenFolder.path, forKey: NewWorktreeLocation.key)
@@ -493,7 +511,7 @@ struct UIFixture: Equatable {
             case quetzal:
                 return repository
             case dotfiles:
-                // Keeps the loading scenario's dotfiles section loading until the window closes.
+                // Keeps dotfiles loading in the scenarios that show it until the window closes.
                 if holdsDotfiles { try await Task.sleep(for: .seconds(3600)) }
                 return Self.repository(at: folder)
             case _ where others.contains(folder.path):
@@ -521,10 +539,12 @@ struct UIFixture: Equatable {
         guard let id = await open(Self.folder, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
         else { return nil }
         switch scenario {
+        case .worktreeMenu:
+            return nil
         case .newWorktree, .newWorktreeUnavailable, .newWorktreeFolderChosen:
             worktreeStart.draft = Self.message
             return nil
-        case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .newWorktreeFolderMissing:
+        case .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .newWorktreeFolderMissing:
             worktreeStart.draft = Self.message
             let location = NewWorktreeLocation(saved: Self.defaults.string(forKey: NewWorktreeLocation.key) ?? "")
             worktreeStart.start(SessionLaunch(provider: .codex, settings: Self.settings, location: location), session: session,
@@ -535,7 +555,7 @@ struct UIFixture: Equatable {
                 switch scenario {
                 case .starting: worktreeStart.step == .creating(branch: "feat/copy-agent-message")
                 case .removing: worktreeStart.step == .removing(branch: "feat/copy-agent-message")
-                case .removalFailed, .worktreeKept: worktreeStart.removal != nil
+                case .removalFailed, .worktreeKept, .setupSmallWindow: worktreeStart.removal != nil
                 default: worktreeStart.error != nil
                 }
             }
@@ -601,7 +621,7 @@ struct UIFixture: Equatable {
         _ = await wait(until: deadline) {
             repositories.entries.allSatisfy { entry in
                 guard case .loading = entry.contents else { return true }
-                return scenario == .repositoryLoading && entry.folder == Self.dotfiles
+                return holdsDotfiles && entry.folder == Self.dotfiles
             }
         }
         worktreeStart.repositoriesChanged(repositories, sessions: sessions)
@@ -641,6 +661,10 @@ struct UIFixture: Equatable {
                 sessions.session(id)?.phase == .ready && sessions.session(id)?.messages.count == 2
             }
             worktreeStart.selectSession(id, in: target)
+            return nil
+        }
+        if scenario == .folderMenu {
+            if let target = repositories.openingTarget(of: Self.quetzalID) { worktreeStart.request(target) }
             return nil
         }
         let worktree = scenario == .severalRepositories ? Self.sidebarWorktree : Self.folder
@@ -827,8 +851,8 @@ struct UIFixture: Equatable {
         }
         _ = await wait(until: deadline) {
             switch scenario {
-            case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .starting, .startupFailed,
-                 .removing, .removalFailed, .worktreeKept, .settings, .severalRepositories, .repositoryAdded,
+            case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .folderMenu,
+                 .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .settings, .severalRepositories, .repositoryAdded,
                  .repositoryUnreadable, .repositoryLoading, .sessionRunning, .newSession, .sessionDisconnected,
                  .sessionRestored, .markdownReplyNarrow, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
