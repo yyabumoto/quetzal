@@ -231,7 +231,9 @@ final class ChatViewTests: XCTestCase {
 
     func testReturnInsertsANewlineOnTheSetupScreen() async throws {
         let state = WorktreeSessionStart(namer: .fallbackOnly)
-        host(StartView(state: state, session: ChatSession(namer: .fallbackOnly), isInUseElsewhere: { _ in false },
+        host(StartView(state: state, session: ChatSession(namer: .fallbackOnly),
+                       repositories: UIFixture(arguments: ["--ui-fixture", "no-repository"])!.makeRepositories(),
+                       onOpen: { _ in }, isInUseElsewhere: { _ in false },
                        onWorktreesChanged: { _, _ in }, onStarted: { _, _ in (nil, nil) }))
         let editor = try await editComposer(typing: "hello")
         editor.setSelectedRange(NSRange(location: 2, length: 0))

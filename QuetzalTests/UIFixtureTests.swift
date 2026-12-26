@@ -241,6 +241,22 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.worktreeStart.unavailableReason, NewWorktreeSupport.noOrigin.unavailableReason)
     }
 
+    func testWorktreeMenu() async {
+        let models = await prepared(.worktreeMenu)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
+        XCTAssertEqual(models.worktreeStart.target?.repository.entries.map(\.isPrunable), [false, false, true])
+        XCTAssertEqual(models.worktreeStart.draft, "")
+    }
+
+    func testFolderMenu() async {
+        let models = await prepared(.folderMenu)
+        let repositories = models.repositories
+        XCTAssertEqual(titles(repositories), ["quetzal", "dotfiles", "old-project", "research"])
+        XCTAssertEqual(repositories.entries.map { repositories.openingTarget(of: $0.id) != nil }, [true, false, false, true])
+        XCTAssertEqual(models.worktreeStart.selectedItem, .newWorktree(UIFixture.quetzalID))
+        repositories.remove(repositories.entries[1].id)
+    }
+
     func testStarting() async {
         let models = await prepared(.starting)
         XCTAssertEqual(models.worktreeStart.step, .creating(branch: "feat/copy-agent-message"))
@@ -269,14 +285,16 @@ final class UIFixtureTests: XCTestCase {
     }
 
     func testRemovalFailed() async {
-        let models = await prepared(.removalFailed)
-        XCTAssertFalse(models.worktreeStart.isStarting)
-        XCTAssertEqual(models.worktreeStart.error, UIFixture.launchFailure)
-        XCTAssertEqual(models.worktreeStart.removal, .failed(UIFixture.removalFailure))
-        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
-        XCTAssertTrue(models.worktreeStart.canSend)
-        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
-        XCTAssertEqual(models.session.phase, .setup)
+        for scenario in [UIFixture.Scenario.removalFailed, .setupSmallWindow] {
+            let models = await prepared(scenario)
+            XCTAssertFalse(models.worktreeStart.isStarting, "\(scenario)")
+            XCTAssertEqual(models.worktreeStart.error, UIFixture.launchFailure, "\(scenario)")
+            XCTAssertEqual(models.worktreeStart.removal, .failed(UIFixture.removalFailure), "\(scenario)")
+            XCTAssertEqual(models.worktreeStart.draft, UIFixture.message, "\(scenario)")
+            XCTAssertTrue(models.worktreeStart.canSend, "\(scenario)")
+            XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) }, "\(scenario)")
+            XCTAssertEqual(models.session.phase, .setup, "\(scenario)")
+        }
     }
 
     func testWorktreeKept() async {

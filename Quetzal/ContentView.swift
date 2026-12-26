@@ -42,6 +42,7 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             WorktreeSidebar(repositories: repositories, sessions: sessions, selectedItem: worktreeStart.selectedItem,
+                            onStartNew: { worktreeStart.requestNewSession(in: repositories) },
                             onSelect: { worktreeStart.request($0) },
                             onSelectSession: { worktreeStart.selectSession($0, in: $1) },
                             onNewSession: { worktreeStart.request($0) },
@@ -59,6 +60,7 @@ struct ContentView: View {
                             .id(id)
                     } else {
                         StartView(state: worktreeStart, session: session, startProvider: startProvider,
+                                  repositories: repositories, onOpen: open,
                                   isInUseElsewhere: { repositories.isUsing($0, otherThan: windowID) || sessions.isUsing($0) },
                                   onWorktreesChanged: { repositories.show($1, in: $0) },
                                   onStarted: started)
@@ -343,6 +345,9 @@ struct ContentView: View {
 struct StartView: View {
     @Bindable var state: WorktreeSessionStart
     let session: ChatSession
+    let repositories: RepositoryList
+    /// Open Folder… in the folder menu.
+    let onOpen: (URL) -> Void
     let isInUseElsewhere: (URL) -> Bool
     let onWorktreesChanged: (RepositoryID, RepositoryWorktrees) -> Void
     let onStarted: (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)
@@ -351,11 +356,14 @@ struct StartView: View {
     @State private var claudeDraft = SessionSettingsDraft()
 
     init(state: WorktreeSessionStart, session: ChatSession, startProvider: Provider = .codex,
+         repositories: RepositoryList, onOpen: @escaping (URL) -> Void,
          isInUseElsewhere: @escaping (URL) -> Bool,
          onWorktreesChanged: @escaping (RepositoryID, RepositoryWorktrees) -> Void,
          onStarted: @escaping (ChatSession, WorkTarget) -> (target: WorkTarget?, session: SessionID?)) {
         self.state = state
         self.session = session
+        self.repositories = repositories
+        self.onOpen = onOpen
         self.isInUseElsewhere = isInUseElsewhere
         self.onWorktreesChanged = onWorktreesChanged
         self.onStarted = onStarted
@@ -363,75 +371,67 @@ struct StartView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                worktree
-                if let step = state.step {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(step.label)
-                        Spacer()
-                        if step.canCancel { Button("Cancel", action: state.cancel) }
-                    }
-                } else {
-                    if let error = state.error {
-                        Text(error).foregroundStyle(.red)
-                    }
-                    switch state.removal {
-                    case .failed(let reason): Text(reason).foregroundStyle(.red)
-                    case .kept(let reason): Text(reason).foregroundStyle(.secondary)
-                    case .removed, nil: EmptyView()
+        GeometryReader { pane in
+            // Scrolls when the pane is too short, as in a small window with a terminal.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    WorkTargetMenus(repositories: repositories, target: state.target, onSelect: state.request, onOpen: onOpen)
+                        .disabled(state.isStarting)
+                    MessageInput(provider: provider, text: $state.draft, isEditable: !state.isStarting,
+                                 action: .send(enabled: state.canSend, help: state.unavailableReason ?? "Send", perform: send))
+                    SessionStatusLine(
+                        provider: provider, providerSelection: $provider, settings: statusSettings,
+                        saved: ModelSettings(model: defaultModel, effort: defaultEffort),
+                        permissionMode: provider == .claudeCode ? $claudeDraft.permissionMode : nil
+                    )
+                    .id(provider)
+                    .disabled(state.isStarting)
+                    if let step = state.step {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(step.label)
+                            Spacer()
+                            if step.canCancel { Button("Cancel", action: state.cancel) }
+                        }
+                    } else {
+                        if let error = state.error {
+                            Text(error).foregroundStyle(.red)
+                        }
+                        switch state.removal {
+                        case .failed(let reason): Text(reason).foregroundStyle(.red)
+                        case .kept(let reason): Text(reason).foregroundStyle(.secondary)
+                        case .removed, nil: EmptyView()
+                        }
+                        targetDescription.foregroundStyle(.secondary)
                     }
                 }
+                .padding()
+                .frame(maxWidth: .infinity, minHeight: pane.size.height)
             }
-            .formStyle(.grouped)
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                MessageInput(provider: provider, text: $state.draft, isEditable: !state.isStarting,
-                             action: .send(enabled: state.canSend, help: state.unavailableReason ?? "Send", perform: send))
-                SessionStatusLine(
-                    provider: provider, providerSelection: $provider, settings: statusSettings,
-                    saved: ModelSettings(model: defaultModel, effort: defaultEffort),
-                    permissionMode: provider == .claudeCode ? $claudeDraft.permissionMode : nil
-                )
-                .id(provider)
-                .disabled(state.isStarting)
-            }
-            .padding()
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
+    /// Where sending starts the session, or why it can't.
     @ViewBuilder
-    private var worktree: some View {
-        if !state.hasRepository {
-            Text("Open a folder in the sidebar to start a session.").foregroundStyle(.secondary)
+    private var targetDescription: some View {
+        if let reason = state.unavailableReason {
+            Text(reason)
         } else {
             switch state.target {
             case nil:
-                Text("Select a worktree or folder in the sidebar.").foregroundStyle(.secondary)
-            case .existing(let selection, _) where selection.repository.isRepository:
-                LabeledContent("Worktree") {
-                    Text(verbatim: selection.worktree.directory.path).textSelection(.enabled)
-                }
+                EmptyView()
             case .existing(let selection, _):
-                LabeledContent("Folder") {
-                    Text(verbatim: selection.worktree.directory.abbreviatedPath).textSelection(.enabled)
-                }
+                let directory = selection.worktree.directory
+                Text(verbatim: selection.repository.isRepository ? directory.path : directory.abbreviatedPath)
+                    .textSelection(.enabled)
             case .newWorktree(let repository, _):
-                LabeledContent("Worktree") { Text("New Worktree") }
+                Text(newWorktreeDescription(repository.newWorktree))
                 if case .available(_, let path) = repository.newWorktree {
-                    // LabeledContent would move a path that doesn't fit below its label.
-                    HStack {
-                        Text("Location")
-                        Spacer()
-                        Text(verbatim: (state.startingLocation ?? location).folder(for: path).abbreviatedPath)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
+                    Text(verbatim: location.folder(for: path).abbreviatedPath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                Text(repository.newWorktree.unavailableReason ?? newWorktreeDescription(repository.newWorktree))
-                    .foregroundStyle(.secondary)
             }
         }
     }
