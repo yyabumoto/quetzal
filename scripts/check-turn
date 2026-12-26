@@ -1,0 +1,82 @@
+#!/usr/bin/perl
+# Keeps checks of Quetzal that run on the same Mac from disturbing each other, whichever worktree they run in.
+#
+#   check-turn hold exclusive|shared   Wait for a turn, then keep it until the calling xcodebuild ends.
+#                                      The schemes' test pre-actions run this with exec, so that xcodebuild, not the
+#                                      pre-action's shell, is the caller.
+#   check-turn run <command> [<arg>…]  Wait for a shared turn, then become the command and keep the turn until it ends.
+#   check-turn status                  Print "free" or "in use".
+#
+# An exclusive turn (UI tests) overlaps with nothing. Shared turns (unit tests, a launched app) overlap with each other.
+# A turn is a flock on a file, so the system ends it when the process holding it dies, however it dies.
+use strict;
+use warnings;
+use Fcntl qw(:DEFAULT :flock F_GETFD F_SETFD FD_CLOEXEC);
+use File::Path qw(make_path);
+use POSIX ();
+
+my $folder = $ENV{QUETZAL_CHECK_TURN_DIR} || (getpwuid($<))[7] . "/Library/Application Support/Quetzal Development";
+
+sub usage { die "usage: check-turn hold exclusive|shared | run <command> [<arg>...] | status\n" }
+
+sub lock_file {
+    my ($name) = @_;
+    sysopen(my $file, "$folder/$name", O_RDWR | O_CREAT, 0600) or die "check-turn: $folder/$name: $!\n";
+    return $file;
+}
+
+# Waits for the lock. Gives up when $continue returns false.
+sub wait_for {
+    my ($file, $mode, $continue) = @_;
+    until (flock($file, $mode | LOCK_NB)) {
+        die "check-turn: flock: $!\n" unless $!{EWOULDBLOCK};
+        exit 1 unless $continue->();
+        select(undef, undef, undef, 0.2);
+    }
+}
+
+# A check waits at the gate only while it waits for its turn, so shared turns that start later can't keep passing a
+# waiting exclusive one.
+sub take_turn {
+    my ($mode, $continue) = @_;
+    make_path($folder);
+    my $gate = lock_file("check-turn.gate");
+    my $turn = lock_file("check-turn.lock");
+    wait_for($gate, LOCK_EX, $continue);
+    wait_for($turn, $mode, $continue);
+    close($gate);
+    return $turn;
+}
+
+my $action = shift @ARGV // usage();
+if ($action eq "hold") {
+    my %modes = (exclusive => LOCK_EX, shared => LOCK_SH);
+    my $mode = $modes{shift @ARGV // ""} // usage();
+    my $parent = getppid();
+    # Xcode stays open after its tests end, so a turn tied to it would never end.
+    my $command = `/bin/ps -o comm= -p $parent`;
+    exit 0 unless $command =~ m{(^|/)xcodebuild\s*$};
+    my $turn = take_turn($mode, sub { getppid() == $parent });
+    defined(my $holder = fork()) or die "check-turn: fork: $!\n";
+    exit 0 if $holder;
+    POSIX::setsid();
+    # xcodebuild waits until the pre-action's output is closed.
+    open(STDIN, "<", "/dev/null");
+    open(STDOUT, ">", "/dev/null");
+    open(STDERR, ">", "/dev/null");
+    select(undef, undef, undef, 0.2) while kill(0, $parent);
+    # The app that a killed run launched needs a moment to exit.
+    sleep 1;
+} elsif ($action eq "run") {
+    usage() unless @ARGV;
+    my $turn = take_turn(LOCK_SH, sub { 1 });
+    fcntl($turn, F_SETFD, fcntl($turn, F_GETFD, 0) & ~FD_CLOEXEC) or die "check-turn: fcntl: $!\n";
+    exec { $ARGV[0] } @ARGV or die "check-turn: $ARGV[0]: $!\n";
+} elsif ($action eq "status") {
+    # Opens the file read-only, so this also works in a sandbox that can't write there.
+    my $exists = sysopen(my $file, "$folder/check-turn.lock", O_RDONLY);
+    die "check-turn: $folder/check-turn.lock: $!\n" unless $exists || $!{ENOENT};
+    print !$exists || flock($file, LOCK_EX | LOCK_NB) ? "free\n" : "in use\n";
+} else {
+    usage();
+}

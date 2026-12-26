@@ -35,7 +35,14 @@ final class ClaudeTranscriptTests: XCTestCase {
         return line.merging(extra) { $1 }
     }
 
+    private func assistant(_ id: String, content: Any) -> [String: Any] {
+        ["type": "assistant", "uuid": UUID().uuidString,
+         "message": ["id": id, "role": "assistant", "model": "claude-test", "content": content]]
+    }
+
     private func text(_ text: String) -> [String: Any] { ["type": "text", "text": text] }
+
+    private let toolUse: [String: Any] = ["type": "tool_use", "id": "t", "name": "Bash", "input": [String: Any]()]
 
     private func write(_ data: Data, folder: String, session: String) throws {
         let directory = home.appendingPathComponent("projects/\(folder)", isDirectory: true)
@@ -143,13 +150,49 @@ final class ClaudeTranscriptTests: XCTestCase {
         XCTAssertThrowsError(try ClaudeTranscript.parse(Data("not json\n".utf8)))
     }
 
-    func testResponsesWithoutTextFailButAConversationWithoutResponsesReads() throws {
-        XCTAssertThrowsError(try ClaudeTranscript.parse(lines([
-            user("question"),
-            assistant("m", ["type": "tool_use", "id": "t", "name": "Bash", "input": [:]])
-        ]))) {
-            XCTAssertEqual($0.localizedDescription, ClaudeTranscript.unreadableResponses)
+    func testResponsesWithOnlyKnownTextlessBlocksShowTheUserMessages() throws {
+        let thinking: [String: Any] = ["type": "thinking", "thinking": "hidden", "signature": "s"]
+        let cases: [(name: String, responses: [[String: Any]])] = [
+            ("tool use", [assistant("m", toolUse)]),
+            ("thinking", [assistant("m", thinking)]),
+            ("redacted thinking", [assistant("m", ["type": "redacted_thinking", "data": "d"])]),
+            ("thinking and tool use", [assistant("m", thinking, index: 0), assistant("m", toolUse, index: 1)])
+        ]
+        for (name, responses) in cases {
+            XCTAssertEqual(try ClaudeTranscript.parse(lines([user("question")] + responses)), [.user("question")], name)
         }
+    }
+
+    func testResponsesInAnUnknownFormatFail() throws {
+        let unknown: [String: Any] = ["type": "unknown", "text": "answer"]
+        let cases: [(name: String, responses: [[String: Any]])] = [
+            ("string content", [assistant("m", content: "answer")]),
+            ("null content", [assistant("m", content: NSNull())]),
+            ("empty content", [assistant("m", content: [Any]())]),
+            ("block without a type", [assistant("m", ["text": "answer"])]),
+            ("string block", [assistant("m", content: ["answer"])]),
+            ("unknown type", [assistant("m", unknown)]),
+            ("text that isn't a string", [assistant("m", ["type": "text", "text": ["value": "answer"]])]),
+            ("tool use and unknown type in one line", [assistant("m", content: [toolUse, unknown])]),
+            ("tool use and unknown type in two lines", [assistant("m", toolUse), assistant("m", unknown)])
+        ]
+        for (name, responses) in cases {
+            XCTAssertThrowsError(try ClaudeTranscript.parse(lines([user("question")] + responses)), name) {
+                XCTAssertEqual($0.localizedDescription, ClaudeTranscript.unreadableResponses, name)
+            }
+        }
+    }
+
+    func testAConversationWithoutResponsesReads() throws {
         XCTAssertEqual(try ClaudeTranscript.parse(lines([user("only a question")])), [.user("only a question")])
+    }
+
+    func testAnUnknownBlockBesideTextKeepsTheConversation() throws {
+        let history = try ClaudeTranscript.parse(lines([
+            user("question"),
+            assistant("m1", text("answer")),
+            assistant("m2", ["type": "unknown"])
+        ]))
+        XCTAssertEqual(history, [.user("question"), .agent("answer")])
     }
 }

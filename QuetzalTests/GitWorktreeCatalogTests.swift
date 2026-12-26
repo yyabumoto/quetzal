@@ -266,6 +266,200 @@ final class GitWorktreeCatalogTests: XCTestCase {
         XCTAssertNil(repository.mainWorktree)
     }
 
+    // MARK: - Outside Git
+
+    private static let unreadable =
+        "Git couldn't read the repository for this folder. Check the repository, then open the folder again."
+
+    private func assertOutsideGit(_ folder: URL, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let opened = try await catalog.list(in: folder)
+        XCTAssertFalse(opened.isRepository, folder.path, file: file, line: line)
+        XCTAssertEqual(opened.identity, .folder(canonical(folder).path), file: file, line: line)
+        XCTAssertEqual(opened.openedFolder, folder, file: file, line: line)
+        XCTAssertEqual(opened.entries.map(\.directory), [folder], file: file, line: line)
+        XCTAssertEqual(opened.entries.map(\.isPrunable), [false], file: file, line: line)
+        XCTAssertEqual(opened.mainLocation, .notGit, file: file, line: line)
+        XCTAssertEqual(opened.newWorktree, .notGit, file: file, line: line)
+        XCTAssertNil(opened.mainWorktree, file: file, line: line)
+    }
+
+    private func createFolder(_ path: String, in root: URL) throws -> URL {
+        let folder = root.appendingPathComponent(path, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private func hasGit(_ folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path)
+    }
+
+    func testFolderOutsideGitListsOnlyItself() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let notes = try createFolder("notes", in: root)
+        try await assertOutsideGit(notes)
+        XCTAssertFalse(hasGit(notes))
+    }
+
+    func testOtherFoldersOutsideGit() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await assertOutsideGit(try createFolder("notes/2026", in: root))
+        // On another volume than its parent, where Git stops looking with another message.
+        try await assertOutsideGit(URL(fileURLWithPath: "/dev", isDirectory: true))
+
+        for name in ["Head", "Objects", "Refs"] { _ = try createFolder("assets/\(name)", in: root) }
+        try await assertOutsideGit(root.appendingPathComponent("assets", isDirectory: true))
+        let files = try createFolder("files", in: root)
+        for name in ["objects", "refs"] { try Data().write(to: files.appendingPathComponent(name)) }
+        try await assertOutsideGit(files)
+    }
+
+    func testSubfolderOfTheMainWorktreeListsTheRepository() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = root.appendingPathComponent("main", isDirectory: true)
+        let linked = root.appendingPathComponent("linked", isDirectory: true)
+        try initialize(main, under: root)
+        try git(["worktree", "add", "--quiet", "--detach", linked.path], in: main)
+        let repository = try await catalog.list(in: try createFolder("docs/notes", in: main))
+        XCTAssertTrue(repository.isRepository)
+        XCTAssertEqual(repository.entries.map { canonical($0.directory) }, [canonical(main), canonical(linked)])
+        XCTAssertEqual(repository.mainLocation, .confirmed)
+    }
+
+    func testDamagedRepositoriesAreNotFoldersOutsideGit() async throws {
+        let manager = FileManager.default
+        let root = try temporaryFolder()
+        defer { try? manager.removeItem(at: root) }
+        var folders: [URL] = []
+
+        _ = try createFolder("empty/.git", in: root)
+        folders.append(root.appendingPathComponent("empty", isDirectory: true))
+        for (name, contents) in [("missing", "gitdir: /nonexistent\n"), ("invalid", "not a gitfile\n")] {
+            let folder = try createFolder(name, in: root)
+            try Data(contents.utf8).write(to: folder.appendingPathComponent(".git"))
+            folders.append(folder)
+        }
+        let broken = try createFolder("broken-link", in: root)
+        try manager.createSymbolicLink(atPath: broken.appendingPathComponent(".git").path, withDestinationPath: "/nonexistent")
+        folders.append(broken)
+
+        let head = root.appendingPathComponent("head", isDirectory: true)
+        try initialize(head, under: root)
+        try Data("damaged\n".utf8).write(to: head.appendingPathComponent(".git/HEAD"))
+        folders += [head, try createFolder("child", in: head)]
+        let config = root.appendingPathComponent("config", isDirectory: true)
+        try initialize(config, under: root)
+        try Data("[damaged\n".utf8).write(to: config.appendingPathComponent(".git/config"))
+        folders.append(config)
+
+        let bareHead = root.appendingPathComponent("bare-head", isDirectory: true)
+        try git(["init", "--quiet", "--bare", bareHead.path], in: root)
+        try Data("damaged\n".utf8).write(to: bareHead.appendingPathComponent("HEAD"))
+        folders.append(bareHead)
+        for name in ["HEAD", "objects", "refs"] {
+            let bare = root.appendingPathComponent("bare-without-\(name)", isDirectory: true)
+            try git(["init", "--quiet", "--bare", bare.path], in: root)
+            try manager.removeItem(at: bare.appendingPathComponent(name))
+            folders.append(bare)
+        }
+
+        for folder in folders {
+            do {
+                let opened = try await catalog.list(in: folder)
+                XCTFail("\(folder.lastPathComponent) must fail; isRepository is \(opened.isRepository).")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, Self.unreadable, folder.lastPathComponent)
+            }
+        }
+    }
+
+    func testOnlyGitsMessageThatItFoundNoRepositoryCounts() {
+        func reports(_ stderr: String, status: Int32 = 128) -> Bool {
+            GitWorktreeCatalog.reportsNoRepository(GitOutput(status: status, stdout: Data(), stderr: Data(stderr.utf8)))
+        }
+        let parents = "fatal: not a git repository (or any of the parent directories): .git\n"
+        let mount = "fatal: not a git repository (or any parent up to mount point /)\n"
+            + "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
+        XCTAssertTrue(reports(parents))
+        XCTAssertTrue(reports(mount))
+        for line in ["git(123) MallocStackLogging: could not tag MSL-related memory as no_footprint\n",
+                     "git: error: couldn't create cache file '/tmp/xcrun_db'\n", "error: something else\n"] {
+            XCTAssertTrue(reports(line + parents), line)
+        }
+
+        for other in ["fatal: detected dubious ownership in repository at '/w'\n", "fatal: bad config line 1 in file /w/.git/config\n",
+                      "fatal: not a git repository: (null)\n", "fatal: invalid gitfile format: /w/.git\n",
+                      "fatal: Expected git repo version <= 1, found 99\n",
+                      "fatal: cannot use bare repository '/w' (safe.bareRepository is 'explicit')\n",
+                      "fatal: cannot change to '/w': Permission denied\n", ""] {
+            XCTAssertFalse(reports(other), other)
+        }
+        for status: Int32 in [0, 1, 129] { XCTAssertFalse(reports(parents, status: status), "\(status)") }
+    }
+
+    func testFolderOutsideGitStaysValidAfterGitInit() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let notes = try createFolder("notes", in: root)
+        let link = root.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: notes)
+        let opened = try await catalog.list(in: link)
+        let row = try XCTUnwrap(opened.entries.first)
+        let valid = try await catalog.validate(row, in: opened)
+        XCTAssertEqual(valid, canonical(notes))
+        XCTAssertFalse(hasGit(notes))
+
+        try git(["init", "--quiet"], in: notes)
+        let initialized = try await catalog.validate(row, in: opened)
+        XCTAssertEqual(initialized, canonical(notes))
+    }
+
+    func testChangedFolderOutsideGitCannotStart() async throws {
+        let manager = FileManager.default
+        let root = try temporaryFolder()
+        defer { try? manager.removeItem(at: root) }
+        let removed = try createFolder("removed", in: root), replaced = try createFolder("replaced", in: root)
+        let first = try createFolder("first", in: root), second = try createFolder("second", in: root)
+        let link = root.appendingPathComponent("link", isDirectory: true)
+        try manager.createSymbolicLink(at: link, withDestinationURL: first)
+        var opened: [RepositoryWorktrees] = []
+        for folder in [removed, replaced, link] { opened.append(try await catalog.list(in: folder)) }
+
+        try manager.removeItem(at: removed)
+        try manager.removeItem(at: replaced)
+        try Data().write(to: URL(fileURLWithPath: replaced.path))
+        try manager.removeItem(at: URL(fileURLWithPath: link.path))
+        try manager.createSymbolicLink(at: link, withDestinationURL: second)
+        for repository in opened {
+            do {
+                _ = try await catalog.validate(repository.entries[0], in: repository)
+                XCTFail("\(repository.openedFolder.lastPathComponent) must be rejected.")
+            } catch {
+                XCTAssertEqual(error.localizedDescription,
+                               "This folder is no longer available. Open it again to start a session.",
+                               repository.openedFolder.lastPathComponent)
+            }
+        }
+    }
+
+    func testRepositoryThatLostGitCannotStart() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = root.appendingPathComponent("main", isDirectory: true)
+        try initialize(main, under: root)
+        let repository = try await catalog.list(in: main)
+        try FileManager.default.removeItem(at: main.appendingPathComponent(".git"))
+        do {
+            _ = try await catalog.validate(repository.entries[0], in: repository)
+            XCTFail("A repository must not pass as a folder outside Git.")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                           "This worktree is no longer available. Open the repository and select a worktree again.")
+        }
+    }
+
     @MainActor
     func testSelectedWorktreeStartsCodexInItsOwnDirectory() async throws {
         let root = try temporaryFolder()

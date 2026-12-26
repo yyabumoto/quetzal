@@ -53,6 +53,13 @@ struct UIFixture: Equatable {
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
         case claudeCodeSetup = "claude-code-setup"
         case claudeCodeRunning = "claude-code-running"
+        case folderSelected = "folder-selected"
+        case folderSession = "folder-session"
+        case removeFolder = "remove-folder"
+        case textWidthNarrow = "text-width-narrow"
+        case textWidthNormal = "text-width-normal"
+        case textWidthWide = "text-width-wide"
+        case textWidthFull = "text-width-full"
     }
 
     enum Appearance: String, CaseIterable {
@@ -80,8 +87,51 @@ struct UIFixture: Equatable {
         return value
     }
 
+    /// The process ID given with `--ui-test-runner`. nil when `arguments` has none. Stops the app with `fatalError`
+    /// when the value is missing or not a process ID.
+    static func testRunner(in arguments: [String]) -> pid_t? {
+        let option = "--ui-test-runner"
+        guard let index = arguments.firstIndex(of: option) else { return nil }
+        guard index + 1 < arguments.count, let pid = pid_t(arguments[index + 1]), pid > 0 else {
+            fatalError("Missing or invalid \(option) value. Expected a process ID.")
+        }
+        return pid
+    }
+
+    /// Calls `handler` once `process` has ended, also when it ended before this call. Watches until the returned
+    /// source is canceled or released.
+    nonisolated static func onExit(of process: pid_t,
+                                   perform handler: @escaping @Sendable () -> Void) -> any DispatchSourceProcess {
+        let source = DispatchSource.makeProcessSource(identifier: process, eventMask: .exit, queue: .global())
+        source.setEventHandler {
+            source.cancel()
+            handler()
+        }
+        source.setRegistrationHandler {
+            // No exit event arrives for a process that ended before the source was registered.
+            guard !source.isCancelled, kill(process, 0) == -1, errno == ESRCH else { return }
+            source.cancel()
+            handler()
+        }
+        source.activate()
+        return source
+    }
+
     var windowSize: CGSize {
-        CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
+        // In a narrower window, Wide would look the same as Full.
+        if textWidth != nil { return CGSize(width: 1400, height: 640) }
+        return CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
+    }
+
+    /// The text width chosen in Settings. nil when none is saved.
+    var textWidth: ChatTextWidth? {
+        switch scenario {
+        case .textWidthNarrow: .narrow
+        case .textWidthNormal: .normal
+        case .textWidthWide: .wide
+        case .textWidthFull: .full
+        default: nil
+        }
     }
 
     static let folder = URL(fileURLWithPath: "/Users/example/Developer/quetzal", isDirectory: true)
@@ -91,8 +141,8 @@ struct UIFixture: Equatable {
 
     static let repository = RepositoryWorktrees(
         openedFolder: folder,
-        identity: GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
-                                        device: 1, inode: 1),
+        identity: .repository(GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
+                                                    device: 1, inode: 1)),
         entries: [GitWorktree(directory: folder, isPrunable: false),
                   GitWorktree(directory: sidebarWorktree, isPrunable: false)],
         mainLocation: .confirmed,
@@ -106,12 +156,21 @@ struct UIFixture: Equatable {
     static let notes = URL(fileURLWithPath: "/Users/example/Developer/notes", isDirectory: true)
     static let oldProject = URL(fileURLWithPath: "/Users/example/Developer/old-project", isDirectory: true)
 
+    /// Folders outside Git, in and outside the home folder. Never read, so they don't have to exist.
+    static let homeNotes = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/notes", isDirectory: true)
+    static let research = URL(fileURLWithPath: "/Volumes/Work/research", isDirectory: true)
+    static let researchID = RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000005")!)
+    static let researchPrompt = "Summarize the interview notes in this folder."
+    static let researchReply = "The folder has notes from three interviews. All three people ask for a faster search."
+    static let researchName = "Summarize interview notes"
+
     /// A repository with only its main worktree.
     nonisolated static func repository(at folder: URL) -> RepositoryWorktrees {
         RepositoryWorktrees(
             openedFolder: folder,
-            identity: GitRepositoryIdentity(commonDirectory: folder.appendingPathComponent(".git", isDirectory: true),
-                                            device: 1, inode: 1),
+            identity: .repository(GitRepositoryIdentity(
+                commonDirectory: folder.appendingPathComponent(".git", isDirectory: true), device: 1, inode: 1)),
             entries: [GitWorktree(directory: folder, isPrunable: false)],
             mainLocation: .confirmed,
             newWorktree: .available(defaultBranch: "main", repositoryPath: "github.com/example/\(folder.lastPathComponent)")
@@ -188,6 +247,15 @@ struct UIFixture: Equatable {
         "reason": .string("Run the unit tests")
     ])
 
+    /// Long enough to wrap at every text width.
+    static let textWidthPrompt = "The lines in the conversation get hard to read when I make the window wide. Please check how "
+        + "the chat view lays out messages, code blocks, and approval cards, and suggest a change that keeps lines short."
+    static let textWidthReply = "The conversation and the composer both fill the pane, so in a wide window a paragraph runs from "
+        + "one edge to the other and the eye loses its place at the end of each line. Limiting both to the same width and "
+        + "centering them keeps the lines short, and the messages stay lined up with the composer below them. In a narrow "
+        + "window nothing changes, because the pane is already smaller than the limit. Build the app to see it:"
+        + "\n\n```bash\nxcodebuild build -scheme Quetzal\n```"
+
     static let loginPrompt = "Fix the login test"
     static let loginReply = "I fixed the redirect in LoginView.swift. The sandbox doesn't let me run the tests, so please run them:"
         + "\n\n```bash\nswift package resolve\nswift test --filter LoginTests\n```"
@@ -242,7 +310,8 @@ struct UIFixture: Equatable {
              .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .claudeCodeSetup:
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
+             .claudeCodeSetup:
             return []
         case .claudeCodeRunning:
             return [(Self.message, FixtureTurn(reply: Self.copyReply, holds: true))]
@@ -252,6 +321,8 @@ struct UIFixture: Equatable {
             return [(Self.markdownPrompt, FixtureTurn(reply: Self.markdownReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
+        case .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
+            return [(Self.textWidthPrompt, FixtureTurn(reply: Self.textWidthReply, approval: Self.approvalParams))]
         case .errorNotice:
             return [first]
         case .commandInTerminal:
@@ -380,11 +451,13 @@ struct UIFixture: Equatable {
                                    path: Self.site.path, isExpanded: false)
         let oldProject = SavedRepository(id: RepositoryID(UUID(uuidString: "00000000-0000-0000-0000-000000000004")!),
                                          path: Self.oldProject.path, isExpanded: true)
+        let research = SavedRepository(id: Self.researchID, path: Self.research.path, isExpanded: true)
         switch scenario {
         case .severalRepositories, .repositoryAdded, .removeRepository: return [quetzal, dotfiles, site]
         case .repositoryUnreadable: return [quetzal, oldProject, site]
         case .repositoryLoading: return [quetzal, dotfiles]
-        case .reusedWorktreePath: return [quetzal]
+        case .reusedWorktreePath, .folderSelected: return [quetzal]
+        case .folderSession, .removeFolder: return [quetzal, research]
         case .sessionRunning, .newSession, .sessionDisconnected, .sessionRestored, .markdownReplyNarrow, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal: return [quetzal, dotfiles]
@@ -392,12 +465,13 @@ struct UIFixture: Equatable {
              .removalFailed, .worktreeKept, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .claudeCodeSetup, .claudeCodeRunning: return []
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
+             .textWidthFull, .claudeCodeSetup, .claudeCodeRunning: return []
         }
     }
 
-    /// A list saved in the fixture store, which also gets the scenario's folder for new worktrees. The store is reset
-    /// first, so what a scenario made earlier in the same process doesn't leak into this one.
+    /// A list saved in the fixture store, which also gets the scenario's folder for new worktrees and text width. The
+    /// store is reset first, so what a scenario made earlier in the same process doesn't leak into this one.
     func makeRepositories() -> RepositoryList {
         let repository = switch scenario {
         case .newWorktreeUnavailable: Self.repositoryWithoutOrigin
@@ -411,12 +485,18 @@ struct UIFixture: Equatable {
         } else {
             Self.defaults.removeObject(forKey: NewWorktreeLocation.key)
         }
+        if let textWidth {
+            Self.defaults.set(textWidth.rawValue, forKey: ChatTextWidth.key)
+        } else {
+            Self.defaults.removeObject(forKey: ChatTextWidth.key)
+        }
         if savedRepositories.isEmpty {
             Self.defaults.removeObject(forKey: RepositoryList.storageKey)
         } else {
             Self.defaults.set(try? JSONEncoder().encode(savedRepositories), forKey: RepositoryList.storageKey)
         }
         let quetzal = Self.folder.path, dotfiles = Self.dotfiles.path, others = [Self.site.path, Self.notes.path]
+        let outsideGit = [Self.homeNotes.path, Self.research.path]
         return RepositoryList(store: Self.defaults) { folder in
             switch folder.path {
             case quetzal:
@@ -427,6 +507,8 @@ struct UIFixture: Equatable {
                 return Self.repository(at: folder)
             case _ where others.contains(folder.path):
                 return Self.repository(at: folder)
+            case _ where outsideGit.contains(folder.path):
+                return RepositoryWorktrees(folderOutsideGit: folder)
             default:
                 // The real catalog reports that old-project's folder no longer exists.
                 return try await GitWorktreeCatalog().list(in: folder)
@@ -510,12 +592,12 @@ struct UIFixture: Equatable {
         }
     }
 
-    /// Opens folder as Open Repository… does, selecting its New Worktree, and returns its ID.
+    /// Opens folder as Open Folder… does, selecting its opening target, and returns its ID.
     private func open(_ folder: URL, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
                       sessions: SessionStore) async -> RepositoryID? {
         let token = worktreeStart.beginOpening()
         guard let id = await repositories.open(folder).value,
-              let opened = repositories.target(for: .newWorktree(id)) else { return nil }
+              let opened = repositories.openingTarget(of: id) else { return nil }
         worktreeStart.repositoriesChanged(repositories, sessions: sessions)
         worktreeStart.finishOpening(token, target: opened)
         return id
@@ -552,6 +634,24 @@ struct UIFixture: Equatable {
             _ = await open(Self.notes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
             return nil
         }
+        if scenario == .folderSelected {
+            _ = await open(Self.homeNotes, worktreeStart: worktreeStart, repositories: repositories, sessions: sessions)
+            worktreeStart.draft = Self.researchPrompt
+            return nil
+        }
+        if [.folderSession, .removeFolder].contains(scenario) {
+            guard let target = repositories.target(for: .worktree(Self.researchID, Self.research)),
+                  let id = await listedSession(Self.researchName, in: Self.research, repository: Self.researchID,
+                                               identity: target.repository.identity, prompts: [Self.researchPrompt],
+                                               turns: [FixtureTurn(reply: Self.researchReply)],
+                                               sessions: sessions, deadline: deadline)
+            else { return nil }
+            _ = await wait(until: deadline) {
+                sessions.session(id)?.phase == .ready && sessions.session(id)?.messages.count == 2
+            }
+            worktreeStart.selectSession(id, in: target)
+            return nil
+        }
         let worktree = scenario == .severalRepositories ? Self.sidebarWorktree : Self.folder
         guard let target = repositories.target(for: .worktree(Self.quetzalID, worktree)) else { return nil }
         worktreeStart.request(target)
@@ -575,6 +675,15 @@ struct UIFixture: Equatable {
     /// The worktree whose Close Terminal the window asks to confirm, in close-terminal.
     var closingTerminal: GitWorktree? {
         scenario == .closeTerminal ? GitWorktree(directory: Self.copyWorktree, isPrunable: false) : nil
+    }
+
+    /// The repository or folder whose removal the window asks to confirm.
+    var removing: RepositoryID? {
+        switch scenario {
+        case .removeRepository: Self.quetzalID
+        case .removeFolder: Self.researchID
+        default: nil
+        }
     }
 
     /// The scenarios that select the closed session.
@@ -604,7 +713,7 @@ struct UIFixture: Equatable {
 
     /// Starts a session named name in worktree, sends prompts, and hands it to the store as an accepted first request does.
     private func listedSession(_ name: String, in worktree: URL, repository: RepositoryID,
-                               identity: GitRepositoryIdentity, prompts: [String],
+                               identity: OpenedFolderIdentity, prompts: [String],
                                turns: [FixtureTurn], disconnect: String? = nil, sessions: SessionStore,
                                deadline: ContinuousClock.Instant) async -> SessionID? {
         let scenario = scenario
@@ -734,11 +843,13 @@ struct UIFixture: Equatable {
                  .sessionRestored, .markdownReplyNarrow, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .claudeCodeSetup: true
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
+             .claudeCodeSetup: true
             case .claudeCodeRunning: session.phase == .running && session.messages.count == 2
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
-            case .pendingApproval: session.phase == .running && session.approvals.count == 1
+            case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
+                session.phase == .running && session.approvals.count == 1
             case .errorNotice: session.phase == .disconnected
             case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
                  .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2
@@ -893,10 +1004,13 @@ struct UIFixtureRoot: View {
     @State private var repositories: RepositoryList
     @State private var sessions: SessionStore
     @State private var terminals: TerminalStore
+    @State private var updates = AppUpdates(fixtureChecksAutomatically: true)
     /// The session whose Close Session asks for confirmation, once prepare has started it.
     @State private var closing: SessionID?
     /// The worktree whose Close Terminal asks for confirmation, once prepare has shown its terminal.
     @State private var closingTerminal: GitWorktree?
+    /// The repository or folder whose removal asks for confirmation.
+    @State private var removing: RepositoryID?
 
     init(fixture: UIFixture) {
         self.fixture = fixture
@@ -905,6 +1019,8 @@ struct UIFixtureRoot: View {
         _repositories = State(initialValue: fixture.makeRepositories())
         _sessions = State(initialValue: fixture.makeSessions())
         _terminals = State(initialValue: fixture.makeTerminals())
+        // The text about a folder outside Git needs the folder loaded, so remove-folder asks after prepare.
+        _removing = State(initialValue: fixture.scenario == .removeFolder ? nil : fixture.removing)
     }
 
     var body: some View {
@@ -912,16 +1028,18 @@ struct UIFixtureRoot: View {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
             SettingsView(pendingFolder: fixture.pendingFolder)
                 .environment(repositories)
+                .environment(updates)
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)
         } else {
             ContentView(session: session, makeSession: fixture.makeSession, worktreeStart: worktreeStart,
-                        removing: fixture.scenario == .removeRepository ? UIFixture.quetzalID : nil, closing: closing,
-                        closingTerminal: closingTerminal, startProvider: fixture.startProvider)
-                // The confirmation is the window's initial state, so the window is made again once the session or
-                // terminal exists.
+                        removing: removing, closing: closing, closingTerminal: closingTerminal,
+                        startProvider: fixture.startProvider)
+                // The confirmation is the window's initial state, so the window is made again once the session,
+                // terminal, or folder exists.
                 .id(closing)
                 .id(closingTerminal?.id)
+                .id(removing)
                 .environment(repositories)
                 .environment(sessions)
                 .environment(terminals)
@@ -929,6 +1047,7 @@ struct UIFixtureRoot: View {
                     closing = await fixture.prepare(session: session, worktreeStart: worktreeStart,
                                                     repositories: repositories, sessions: sessions, terminals: terminals)
                     closingTerminal = fixture.closingTerminal
+                    removing = fixture.removing
                 }
                 .defaultAppStorage(UIFixture.defaults)
                 .preferredColorScheme(fixture.colorScheme)

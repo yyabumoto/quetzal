@@ -6,11 +6,14 @@ import XCTest
 @MainActor
 final class ChatViewTests: XCTestCase {
     private let none = NSRange(location: NSNotFound, length: 0)
+    private let suite = UUID().uuidString
+    private lazy var store = UserDefaults(suiteName: suite)!
     private var window: NSWindow?
 
     override func tearDown() async throws {
         window?.contentView = nil
         window = nil
+        store.removePersistentDomain(forName: suite)
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
@@ -21,12 +24,12 @@ final class ChatViewTests: XCTestCase {
         }
     }
 
-    /// Puts view in a window that isn't on screen.
-    private func host(_ view: some View) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled],
+    /// Puts view in a window that isn't on screen, with settings of its own.
+    private func host(_ view: some View, width: CGFloat = 700) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: view.frame(width: 700, height: 600))
+        window.contentView = NSHostingView(rootView: view.frame(width: width, height: 600).defaultAppStorage(store))
         self.window = window
     }
 
@@ -129,14 +132,8 @@ final class ChatViewTests: XCTestCase {
             guard let scroll = scroll(), let document = scroll.documentView else { return .infinity }
             return document.frame.height - scroll.contentView.bounds.maxY
         }
-        /// Turns the scroll wheel up by lines.
-        func scrollUp(lines: Int32) async throws {
-            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines,
-                                              wheel2: 0, wheel3: 0))
-            try XCTUnwrap(scroll()).scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-            try await settle()
-        }
-        /// Moves the visible part as dragging the scroller's knob does.
+        /// Moves the visible part as dragging the scroller's knob does. A scroll wheel event would only scroll in the next
+        /// frame, which may not come while the display is off.
         func drag(to offset: CGFloat) async throws {
             let scroll = try XCTUnwrap(scroll())
             scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
@@ -154,7 +151,7 @@ final class ChatViewTests: XCTestCase {
         try await write(40)
         XCTAssertLessThan(hiddenHeight(), 2)
 
-        try await scrollUp(lines: 6)
+        try await drag(to: offset() - 60)
         let scrolledUp = offset()
         XCTAssertGreaterThan(hiddenHeight(), 30)
         try await write(5)
@@ -179,10 +176,171 @@ final class ChatViewTests: XCTestCase {
         XCTAssertLessThan(hiddenHeight(), 2)
     }
 
+    // MARK: Composer
+
+    private struct ComposerView: View {
+        var canSend = true
+        var onSend: () -> Void = {}
+        @State private var text = ""
+
+        var body: some View {
+            VStack {
+                MessageInput(provider: .codex, text: $text, isEditable: true,
+                             action: .send(enabled: canSend, help: "Send", perform: onSend))
+                Spacer()
+            }
+        }
+    }
+
+    private var composerField: NSTextField? {
+        views(NSTextField.self, in: window?.contentView).first(where: \.isEditable)
+    }
+
+    /// Focuses the composer in the window and types text in it.
+    private func editComposer(typing text: String = "") async throws -> NSTextView {
+        try await waitFor { self.composerField != nil }
+        window?.makeFirstResponder(composerField)
+        let editor = try XCTUnwrap(window?.firstResponder as? NSTextView)
+        if !text.isEmpty { editor.insertText(text, replacementRange: none) }
+        try await settle()
+        return editor
+    }
+
+    private func returnKey(_ modifiers: NSEvent.ModifierFlags = [], isKeypad: Bool = false) throws -> NSEvent {
+        let characters = isKeypad ? "\u{3}" : "\r"
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: isKeypad ? modifiers.union(.numericPad) : modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: try XCTUnwrap(window).windowNumber, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: isKeypad ? 76 : 36))
+    }
+
+    func testReturnInsertsANewlineInTheChat() async throws {
+        let (session, _, _) = try await showConversation(exchanges: 1, on: FakeTerminalConnection())
+        let phase = session.phase, messages = session.messages.count
+        let editor = try await editComposer(typing: "hello")
+        XCTAssertTrue(session.canSend)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "he\nllo")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+        XCTAssertEqual(session.draft, "he\nllo")
+        XCTAssertEqual(session.messages.count, messages)
+        XCTAssertEqual(session.phase, phase)
+    }
+
+    func testReturnInsertsANewlineOnTheSetupScreen() async throws {
+        let state = WorktreeSessionStart(namer: .fallbackOnly)
+        host(StartView(state: state, session: ChatSession(namer: .fallbackOnly), isInUseElsewhere: { _ in false },
+                       onWorktreesChanged: { _, _ in }, onStarted: { _, _ in (nil, nil) }))
+        let editor = try await editComposer(typing: "hello")
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "he\nllo")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+        XCTAssertEqual(state.draft, "he\nllo")
+        XCTAssertFalse(state.isStarting)
+    }
+
+    func testReturnReplacesTheSelectedText() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "hello world")
+        editor.setSelectedRange(NSRange(location: 2, length: 5))
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "he\norld")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+    }
+
+    func testReturnWithShiftOrCapsLockAndKeypadEnterInsertANewline() async throws {
+        for (name, modifiers, isKeypad) in [("Shift", NSEvent.ModifierFlags.shift, false), ("Caps Lock", .capsLock, false),
+                                            ("Keypad", [], true)] {
+            host(ComposerView())
+            let editor = try await editComposer(typing: "ab")
+            window?.sendEvent(try returnKey(modifiers, isKeypad: isKeypad))
+            try await settle()
+            XCTAssertEqual(editor.string, "ab\n", name)
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0), name)
+        }
+    }
+
+    func testReturnThatTheInputMethodDoesntUseInsertsANewline() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "see you ")
+        let prediction = NSAttributedString(string: "tomorrow", attributes: [NSAttributedString.Key("NSTextCompletion"): true])
+        editor.setMarkedText(prediction, selectedRange: NSRange(location: 0, length: 0), replacementRange: none)
+        XCTAssertTrue(editor.hasMarkedText())
+        window?.sendEvent(try returnKey())
+        XCTAssertFalse(editor.isFieldEditor, "The input method must get the key before a newline is inserted.")
+        try await settle()
+        XCTAssertEqual(editor.string, "see you \n")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 9, length: 0))
+        XCTAssertTrue(editor.isFieldEditor)
+        XCTAssertTrue(window?.firstResponder === editor)
+    }
+
+    func testConfirmingAConversionInsertsOnlyItsText() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "ab")
+        editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: none)
+        // The state in which an input method that uses Return confirms the conversion.
+        editor.isFieldEditor = false
+        editor.insertText("日本", replacementRange: none)
+        editor.isFieldEditor = true
+        try await settle()
+        XCTAssertEqual(editor.string, "ab日本")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 4, length: 0))
+    }
+
+    func testReturnAfterConfirmingAConversionInsertsANewline() async throws {
+        host(ComposerView())
+        let editor = try await editComposer(typing: "ab")
+        editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: none)
+        editor.insertText("日本", replacementRange: none)
+        window?.sendEvent(try returnKey())
+        try await settle()
+        XCTAssertEqual(editor.string, "ab日本\n")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 5, length: 0))
+    }
+
+    func testComposerGrowsToSixLinesAndThenScrolls() async throws {
+        host(ComposerView())
+        let editor = try await editComposer()
+        func height(afterReturns count: Int) async throws -> CGFloat {
+            for _ in 0..<count { window?.sendEvent(try returnKey()) }
+            try await settle()
+            return try XCTUnwrap(composerField).frame.height
+        }
+        let two = try await height(afterReturns: 1)
+        let six = try await height(afterReturns: 4)
+        XCTAssertGreaterThan(six, two)
+        let ten = try await height(afterReturns: 4)
+        XCTAssertEqual(ten, six, accuracy: 1)
+        XCTAssertEqual(editor.string, String(repeating: "\n", count: 9))
+        XCTAssertGreaterThan(editor.bounds.height, editor.visibleRect.height + 1)
+        XCTAssertEqual(editor.visibleRect.maxY, editor.bounds.maxY, accuracy: 2, "The cursor at the end must be in view.")
+    }
+
+    func testOnlyCommandReturnSends() async throws {
+        for canSend in [true, false] {
+            var sent = 0
+            host(ComposerView(canSend: canSend, onSend: { sent += 1 }))
+            let editor = try await editComposer(typing: "hello")
+            _ = window?.performKeyEquivalent(with: try returnKey(.command))
+            try await settle()
+            XCTAssertEqual(sent, canSend ? 1 : 0)
+            XCTAssertEqual(editor.string, "hello")
+            window?.sendEvent(try returnKey())
+            try await settle()
+            XCTAssertEqual(sent, canSend ? 1 : 0, "Return must not send.")
+        }
+    }
+
     // MARK: Scrolling
 
     /// Shows a closed session whose history has the given number of exchanges and then a response that ends with a command.
-    private func showConversation(exchanges: Int, on connection: FakeTerminalConnection) async throws
+    private func showConversation(exchanges: Int, on connection: FakeTerminalConnection, width: CGFloat = 700) async throws
         -> (session: ChatSession, block: CommandBlock, client: ControlledAgentClient) {
         let client = ControlledAgentClient()
         let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "thread", worktree: "/temporary/work", name: "Name")
@@ -191,7 +349,7 @@ final class ChatViewTests: XCTestCase {
         let session = ChatSession(restoring: record, settings: ModelSettings(model: nil, effort: nil), namer: .fallbackOnly,
                                   connect: { _, _ in client }, readHistory: { _, _, _ in history },
                                   makeCommand: { _ in connection }, findExecutable: { _ in URL(fileURLWithPath: "/usr/bin/false") })
-        host(ChatView(session: session))
+        host(ChatView(session: session), width: width)
         try await waitFor { session.history == .live && self.conversation != nil }
         try await settle()
         guard case .command(let block)? = session.messages.last?.content?.segments.last else { throw CodexFailure("No command") }
@@ -330,6 +488,109 @@ final class ChatViewTests: XCTestCase {
         await session.closeKeepingRecord()
     }
 
+    // MARK: Text width
+
+    /// Shows a conversation that ends with a command and its two lines of output, at the Full text width.
+    private func showOutput(exchanges: Int, width: CGFloat) async throws -> ChatSession {
+        store.set(ChatTextWidth.full.rawValue, forKey: ChatTextWidth.key)
+        let connection = FakeTerminalConnection()
+        let (session, block, _) = try await showConversation(exchanges: exchanges, on: connection, width: width)
+        session.run(block)
+        connection.write("1\r\n2")
+        try await waitFor { session.commands[block.id]?.output.text == "1\n2" }
+        try await settle()
+        return session
+    }
+
+    private func choose(_ width: ChatTextWidth) async throws {
+        store.set(width.rawValue, forKey: ChatTextWidth.key)
+        try await settle()
+    }
+
+    /// The frames of the last output and the composer's text field in the window, with the end of the conversation in view.
+    private func measure() async throws -> (output: NSRect, composer: NSRect) {
+        try await scrollToEnd()
+        let output = try XCTUnwrap(verticalScrollViews(in: conversation?.documentView).last)
+        let composer = try XCTUnwrap(composerField)
+        return (output.convert(output.bounds, to: nil), composer.convert(composer.bounds, to: nil))
+    }
+
+    func testConversationAndComposerLineUpInTheCenter() async throws {
+        let paneWidth: CGFloat = 1400
+        for exchanges in [0, 30] {
+            for (style, styleName) in [(NSScroller.Style.legacy, "legacy"), (.overlay, "overlay")] {
+                let session = try await showOutput(exchanges: exchanges, width: paneWidth)
+                // The style of the Mac's setting would decide otherwise whether the scroll bar takes up space. The
+                // conversation is only laid out for the new style once the text width changes.
+                conversation?.scrollerStyle = style
+                let full = try await measure()
+                let inset = full.output.minX - full.composer.minX
+                for width in [ChatTextWidth.narrow, .normal, .wide] {
+                    let name = "\(width), \(exchanges) exchanges, \(styleName) scroll bar"
+                    try await choose(width)
+                    let (output, composer) = try await measure()
+                    let left = (paneWidth - width.maxWidth) / 2
+                    XCTAssertEqual(composer.minX, left, accuracy: 1, name)
+                    XCTAssertEqual(output.minX, left + inset, accuracy: 1, name)
+                    XCTAssertEqual(output.maxX, left + width.maxWidth - inset, accuracy: 1, name)
+                    if exchanges > 0, style == .legacy {
+                        XCTAssertLessThan(try XCTUnwrap(conversation).contentView.frame.width, paneWidth - 1,
+                                          "The scroll bar must take up space: \(name)")
+                    }
+                }
+                await session.closeKeepingRecord()
+            }
+        }
+    }
+
+    func testFullFillsThePane() async throws {
+        for paneWidth: CGFloat in [700, 1400] {
+            let session = try await showOutput(exchanges: 0, width: paneWidth)
+            let (output, composer) = try await measure()
+            XCTAssertEqual(composer.minX, Self.padding, accuracy: 1, "\(paneWidth)")
+            XCTAssertEqual(output.minX, paneWidth - output.maxX, accuracy: 1, "\(paneWidth)")
+            await session.closeKeepingRecord()
+        }
+    }
+
+    func testTextWidthDoesntChangeANarrowPane() async throws {
+        for exchanges in [0, 30] {
+            let session = try await showOutput(exchanges: exchanges, width: 640)
+            let full = try await measure()
+            for width in [ChatTextWidth.narrow, .normal, .wide] {
+                try await choose(width)
+                let (output, composer) = try await measure()
+                for (frame, expected) in [(output, full.output), (composer, full.composer)] {
+                    let name = "\(width), \(exchanges) exchanges"
+                    XCTAssertEqual(frame.minX, expected.minX, accuracy: 1, name)
+                    XCTAssertEqual(frame.maxX, expected.maxX, accuracy: 1, name)
+                    XCTAssertEqual(frame.minY, expected.minY, accuracy: 1, name)
+                    XCTAssertEqual(frame.maxY, expected.maxY, accuracy: 1, name)
+                }
+            }
+            await session.closeKeepingRecord()
+        }
+    }
+
+    func testScrollViewSpansThePane() async throws {
+        store.set(ChatTextWidth.narrow.rawValue, forKey: ChatTextWidth.key)
+        _ = try await showConversation(exchanges: 0, on: FakeTerminalConnection(), width: 1400)
+        let conversation = try XCTUnwrap(conversation)
+        XCTAssertEqual(conversation.convert(conversation.bounds, to: nil).width, 1400, accuracy: 1)
+    }
+
+    func testChangingTheTextWidthKeepsTheComposersTextAndFocus() async throws {
+        store.set(ChatTextWidth.full.rawValue, forKey: ChatTextWidth.key)
+        let (session, _, _) = try await showConversation(exchanges: 1, on: FakeTerminalConnection(), width: 1400)
+        let editor = try await editComposer(typing: "hello")
+        let full = try XCTUnwrap(composerField).frame.width
+        try await choose(.narrow)
+        XCTAssertEqual(try XCTUnwrap(composerField).frame.width, full - (1400 - 2 * Self.padding - 640), accuracy: 1)
+        XCTAssertTrue(window?.firstResponder === editor)
+        XCTAssertEqual(editor.string, "hello")
+        XCTAssertEqual(session.draft, "hello")
+    }
+
     func testCloseMessages() {
         let request = "This session is running a request or waiting for approval. Closing it stops Codex and ends that request. "
             + "The session stays in the sidebar, and sending a message resumes it."
@@ -342,9 +603,10 @@ final class ChatViewTests: XCTestCase {
     }
 
     func testRemoveMessages() {
-        func message(session: Bool, sessionCommand: Bool = false, terminals: Bool = false, terminalCommand: Bool = false) -> String {
-            ContentView.removeMessage(hasSession: session, sessionRunsCommand: sessionCommand, hasTerminals: terminals,
-                                      terminalRunsCommand: terminalCommand)
+        func message(isRepository: Bool = true, session: Bool, sessionCommand: Bool = false, terminals: Bool = false,
+                     terminalCommand: Bool = false) -> String {
+            ContentView.removeMessage(isRepository: isRepository, hasSession: session, sessionRunsCommand: sessionCommand,
+                                      hasTerminals: terminals, terminalRunsCommand: terminalCommand)
         }
         let session = "A session is running or starting in this repository. Removing it stops those sessions. They return with "
             + "their history when you open the repository again. The folder isn't changed, except that a startup that is "
@@ -357,6 +619,18 @@ final class ChatViewTests: XCTestCase {
                        session + commands + " Removing it also closes its terminals and ends the commands running in them.")
         XCTAssertEqual(message(session: false, terminals: true, terminalCommand: true),
                        "A command is running in a terminal of this repository. Removing it closes its terminals and ends those "
+                       + "commands. The folder isn't changed.")
+
+        let outside = "A session is running or starting in this folder. Removing it stops those sessions. They return with "
+            + "their history when you open the folder again before quitting Quetzal. The folder isn't changed."
+        XCTAssertEqual(message(isRepository: false, session: true), outside)
+        XCTAssertEqual(message(isRepository: false, session: true, terminals: true),
+                       outside + " Removing it also closes its terminals.")
+        XCTAssertEqual(message(isRepository: false, session: true, sessionCommand: true), outside + commands)
+        XCTAssertEqual(message(isRepository: false, session: true, sessionCommand: true, terminals: true, terminalCommand: true),
+                       outside + commands + " Removing it also closes its terminals and ends the commands running in them.")
+        XCTAssertEqual(message(isRepository: false, session: false, terminals: true, terminalCommand: true),
+                       "A command is running in a terminal of this folder. Removing it closes its terminals and ends those "
                        + "commands. The folder isn't changed.")
     }
 }

@@ -27,7 +27,10 @@ struct QuetzalApp: App {
 #if DEBUG
         .windowResizability(fixture == nil ? .automatic : .contentSize)
 #endif
-        .commands { TerminalCommands() }
+        .commands {
+            TerminalCommands()
+            CommandGroup(after: .appInfo) { CheckForUpdatesButton(updates: delegate.updates) }
+        }
         Settings {
             SettingsView().background(alignment: .topLeading) {
                 CommandWindowAnchor(keyboard: delegate.commandKeyboard, kind: .settingsWindow) { responder in
@@ -38,6 +41,7 @@ struct QuetzalApp: App {
                 .frame(width: 0, height: 0)
             }
             .environment(repositories)
+            .environment(delegate.updates)
         }
     }
 
@@ -52,7 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions: SessionStore
     let terminals = TerminalStore { ShellConnection() }
     let commands = CommandRegistry()
+    let updates = AppUpdates.forThisBuild()
     lazy var commandKeyboard = CommandKeyboard(registry: commands)
+#if DEBUG
+    private var testRunnerExit: (any DispatchSourceProcess)?
+#endif
 
     override init() {
         let process = ProcessInfo.processInfo
@@ -64,6 +72,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         commandKeyboard.start()
+        updates.start()
+#if DEBUG
+        // An interrupted UI test run never terminates the app it launched. A fixture has nothing to save or stop, so
+        // exit without the quit confirmation.
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-fixture"), let runner = UIFixture.testRunner(in: arguments) {
+            testRunnerExit = UIFixture.onExit(of: runner) { exit(0) }
+        }
+#endif
     }
 
     func applicationWillTerminate(_ notification: Notification) {

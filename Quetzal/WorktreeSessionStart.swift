@@ -38,7 +38,7 @@ nonisolated enum WorkTarget: Sendable {
 }
 
 nonisolated extension RepositoryWorktrees {
-    /// The target of a row. A session row's target is its worktree.
+    /// The target of a row. A session row's target is its worktree. A folder outside Git has no New Worktree.
     func target(for item: WorktreeListItem, in id: RepositoryID) -> WorkTarget? {
         guard item.repository == id else { return nil }
         switch item {
@@ -46,8 +46,13 @@ nonisolated extension RepositoryWorktrees {
             return entries.first { $0.id == directory && !$0.isPrunable }
                 .map { .existing(WorktreeSelection(worktree: $0, repository: self), id) }
         case .newWorktree:
-            return .newWorktree(self, id)
+            return isRepository ? .newWorktree(self, id) : nil
         }
+    }
+
+    /// What opening selects: New Worktree or, outside Git, the folder.
+    func openingTarget(in id: RepositoryID) -> WorkTarget? {
+        isRepository ? .newWorktree(self, id) : target(for: .worktree(id, entries[0].id), in: id)
     }
 }
 
@@ -163,7 +168,7 @@ final class WorktreeSessionStart {
     @ObservationIgnored private let services: WorktreeStartServices
     @ObservationIgnored private var attempt: Attempt?
     @ObservationIgnored private var task: Task<Void, Never>?
-    /// The repository this window last opened, whose New Worktree is selected when it loads.
+    /// The folder this window last opened, whose opening target is selected when it loads.
     @ObservationIgnored private var opening: UUID?
 
     init(namer: WorkNamer, services: WorktreeStartServices = .live) {
@@ -184,8 +189,8 @@ final class WorktreeSessionStart {
 
     /// Why Send is unavailable, other than a blank message. nil when it can send.
     var unavailableReason: String? {
-        guard hasRepository else { return "Open a repository in the sidebar to start a session." }
-        guard let target else { return "Select a worktree in the sidebar." }
+        guard hasRepository else { return "Open a folder in the sidebar to start a session." }
+        guard let target else { return "Select a worktree or folder in the sidebar." }
         if case .newWorktree(let repository, _) = target { return repository.newWorktree.unavailableReason }
         return nil
     }
@@ -259,6 +264,7 @@ final class WorktreeSessionStart {
 
     /// Call whenever repositories.version changes. Updates hasRepository and clears target, error, and removal when
     /// their repository is gone, and otherwise rebuilds the target from its repository's current list unless starting.
+    /// Also clears them when the folder became a repository or stopped being one and no longer lists the target's row.
     /// If startup began in a removed repository, cancels it. Clears the selected session when its row is no longer
     /// listed. Then re-evaluates a waiting restoration.
     func repositoriesChanged(_ repositories: RepositoryList, sessions: SessionStore) {
@@ -267,20 +273,31 @@ final class WorktreeSessionStart {
         }
         hasRepository = !repositories.entries.isEmpty
         if let target, repositories.entry(target.repositoryID) == nil {
-            self.target = nil
-            selectedSession = nil
-            error = nil
-            removal = nil
+            clearTarget()
         }
         // A repository read again, by reopening it or after another window created a worktree, can change what
         // New Worktree supports and which worktrees exist, so targets follow its current list. Startup keeps the
         // target it began with.
-        if !isStarting, let target, let current = repositories.target(for: target.item) { self.target = current }
+        if !isStarting, let target {
+            if let current = repositories.target(for: target.item) {
+                self.target = current
+            } else if case .loaded(let list) = repositories.entry(target.repositoryID)?.contents,
+                      list.isRepository != target.repository.isRepository {
+                clearTarget()
+            }
+        }
         if let selectedSession, !isListed(selectedSession, in: repositories, sessions: sessions) {
             self.selectedSession = nil
             target = nil
         }
         continueRestoring(repositories, sessions: sessions)
+    }
+
+    private func clearTarget() {
+        target = nil
+        selectedSession = nil
+        error = nil
+        removal = nil
     }
 
     /// Whether the session row is listed under target's worktree. A repository that is loading keeps it.

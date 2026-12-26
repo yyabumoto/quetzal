@@ -53,6 +53,41 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertNil(UIFixture(arguments: ["/path/Quetzal"]))
     }
 
+    func testRunnerIsReadFromTheArguments() {
+        XCTAssertNil(UIFixture.testRunner(in: ["/path/Quetzal", "--ui-fixture", "settings"]))
+        XCTAssertEqual(UIFixture.testRunner(in: ["/path/Quetzal", "--ui-test-runner", "123"]), 123)
+    }
+
+    func testExitIsReportedWhenTheProcessEnds() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        try process.run()
+        defer { process.terminate() }
+        let early = expectation(description: "reported while running")
+        early.isInverted = true
+        let ended = expectation(description: "reported after the end")
+        let source = UIFixture.onExit(of: process.processIdentifier) {
+            early.fulfill()
+            ended.fulfill()
+        }
+        await fulfillment(of: [early], timeout: 0.3)
+        process.terminate()
+        await fulfillment(of: [ended], timeout: 5)
+        source.cancel()
+    }
+
+    func testExitIsReportedForAProcessThatAlreadyEnded() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        let ended = expectation(description: "reported")
+        let source = UIFixture.onExit(of: process.processIdentifier) { ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 5)
+        source.cancel()
+    }
+
     func testScenarioDefaultsToLightAppearance() {
         let fixture = UIFixture(arguments: ["/path/Quetzal", "--ui-fixture", "pending-approval"])
         XCTAssertEqual(fixture?.scenario, .pendingApproval)
@@ -167,6 +202,35 @@ final class UIFixtureTests: XCTestCase {
             models.worktreeStart.cancel()
             await models.session.close()
             await closeAll(models)
+        }
+    }
+
+    private static let textWidths: [(scenario: UIFixture.Scenario, width: ChatTextWidth)] = [
+        (.textWidthNarrow, .narrow), (.textWidthNormal, .normal), (.textWidthWide, .wide), (.textWidthFull, .full)
+    ]
+
+    func testTextWidthIsSavedInTheFixtureStore() {
+        let standard = UserDefaults.standard.string(forKey: ChatTextWidth.key)
+        let expected = Self.textWidths.map { ($0.scenario, $0.width.rawValue as String?) }
+            + [(.settings, nil), (.sessionInProgress, nil)]
+        for (scenario, saved) in expected {
+            // Leaves another width behind, which the scenario must replace or clear.
+            UIFixture.defaults.set(saved == "narrow" ? "wide" : "narrow", forKey: ChatTextWidth.key)
+            _ = fixture(scenario).makeRepositories()
+            XCTAssertEqual(UIFixture.defaults.string(forKey: ChatTextWidth.key), saved, "\(scenario)")
+            XCTAssertEqual(UserDefaults.standard.string(forKey: ChatTextWidth.key), standard, "\(scenario)")
+        }
+    }
+
+    func testTextWidthScenariosShowACommandAndAnApproval() async {
+        for (scenario, _) in Self.textWidths {
+            let models = await prepared(scenario)
+            let session = models.session
+            XCTAssertEqual(session.phase, .running, "\(scenario)")
+            XCTAssertEqual(session.approvals.count, 1, "\(scenario)")
+            XCTAssertEqual(session.messages.map(\.text), [UIFixture.textWidthPrompt, UIFixture.textWidthReply], "\(scenario)")
+            if case .command? = session.messages.last?.content?.segments.last {} else { XCTFail("No command: \(scenario)") }
+            await session.close()
         }
     }
 
@@ -349,6 +413,48 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertTrue(models.sessions.session(id ?? SessionID()) === models.session)
         XCTAssertTrue(models.sessions.hasLiveSession(in: UIFixture.quetzalID))
         await models.session.close()
+    }
+
+    func testFolderSelected() async throws {
+        let models = await prepared(.folderSelected)
+        XCTAssertEqual(titles(models.repositories), ["quetzal", "notes"])
+        let id = try XCTUnwrap(models.repositories.entries.last?.id)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .worktree(id, UIFixture.homeNotes))
+        XCTAssertEqual(models.worktreeStart.target?.repository.isRepository, false)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertEqual(UIFixture.homeNotes.abbreviatedPath, "~/Documents/notes")
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testFolderSession() async throws {
+        let models = await prepared(.folderSession)
+        XCTAssertEqual(titles(models.repositories), ["quetzal", "research"])
+        let target = try XCTUnwrap(models.repositories.openingTarget(of: UIFixture.researchID))
+        guard case .existing(let selection, _) = target else { return XCTFail("The folder must have a row.") }
+        XCTAssertFalse(selection.repository.isRepository)
+        let records = models.sessions.records(in: selection.worktree, repositoryIdentity: selection.repository.identity)
+        XCTAssertEqual(records.map(\.name), [UIFixture.researchName])
+        let id = try XCTUnwrap(records.first?.id)
+        XCTAssertEqual(models.worktreeStart.selectedItem, .session(UIFixture.researchID, UIFixture.research, id))
+        XCTAssertEqual(models.sessions.session(id)?.messages.map(\.text), [UIFixture.researchPrompt, UIFixture.researchReply])
+        XCTAssertEqual(UIFixture.research.abbreviatedPath, "/Volumes/Work/research")
+        XCTAssertNil(fixture(.folderSession).removing)
+        await closeAll(models)
+    }
+
+    func testRemoveFolderAsksAboutTheLoadedFolder() async throws {
+        let models = await prepared(.removeFolder)
+        guard case .loaded(let research) = models.repositories.entry(UIFixture.researchID)?.contents else {
+            return XCTFail("The confirmation needs the folder loaded.")
+        }
+        XCTAssertFalse(research.isRepository)
+        XCTAssertTrue(models.sessions.hasLiveSession(in: UIFixture.researchID))
+        XCTAssertEqual(fixture(.removeFolder).removing, UIFixture.researchID)
+        XCTAssertEqual(fixture(.removeRepository).removing, UIFixture.quetzalID)
+        let id = try XCTUnwrap(models.worktreeStart.selectedSession)
+        let selected = try XCTUnwrap(models.sessions.session(id))
+        XCTAssertFalse(selected === models.session, "Making the window again closes the setup screen's session.")
+        await closeAll(models)
     }
 
     func testFixtureListIsSavedInTheFixtureStore() async {

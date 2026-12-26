@@ -378,7 +378,7 @@ actor ClaudeCodeClient: AgentClient {
             guard let cwd, let worktree, session == sessionID,
                   URL(fileURLWithPath: cwd).resolvingSymlinksInPath().standardizedFileURL.path
                     == worktree.resolvingSymlinksInPath().standardizedFileURL.path else {
-                throw ClaudeCodeFailure("Claude Code did not open the selected worktree.")
+                throw ClaudeCodeFailure("Claude Code did not open the selected folder.")
             }
             verifiedInit = true
         case let .hook(id, started):

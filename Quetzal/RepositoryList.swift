@@ -231,6 +231,12 @@ final class RepositoryList {
         return repository.target(for: item, in: entry.id)
     }
 
+    /// What opening id selects. nil unless it is loaded.
+    func openingTarget(of id: RepositoryID) -> WorkTarget? {
+        guard case .loaded(let repository) = entry(id)?.contents else { return nil }
+        return repository.openingTarget(in: id)
+    }
+
     func restoration(of saved: SavedSelection) -> SelectionRestoration {
         guard let id = saved.repository, let entry = entry(id) else { return .nothing }
         switch entry.contents {
@@ -239,7 +245,9 @@ final class RepositoryList {
         case .failed:
             return .nothing
         case .loaded(let repository):
-            guard let path = saved.worktree else { return .select(.newWorktree(repository, id)) }
+            guard let path = saved.worktree else {
+                return repository.target(for: .newWorktree(id), in: id).map { .select($0) } ?? .nothing
+            }
             guard let worktree = repository.entries.first(where: { $0.directory.path == path && !$0.isPrunable }) else {
                 return .nothing
             }
@@ -376,7 +384,7 @@ final class RepositoryList {
 }
 
 private extension RepositoryEntry {
-    var loadedIdentity: GitRepositoryIdentity? {
+    var loadedIdentity: OpenedFolderIdentity? {
         guard case .loaded(let repository) = contents else { return nil }
         return repository.identity
     }

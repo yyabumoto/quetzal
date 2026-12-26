@@ -113,11 +113,25 @@ final class ScreenshotTests: XCTestCase {
     func testClaudeCodeSetupDark() { captureClaudeCodeSetup("dark") }
     func testClaudeCodeRunningLight() { captureClaudeCodeRunning("light") }
     func testClaudeCodeRunningDark() { captureClaudeCodeRunning("dark") }
+    func testFolderSelectedLight() { captureFolderSelected("light") }
+    func testFolderSelectedDark() { captureFolderSelected("dark") }
+    func testFolderSessionLight() { captureFolderSession("light") }
+    func testFolderSessionDark() { captureFolderSession("dark") }
+    func testRemoveFolderLight() { captureRemoveFolder("light") }
+    func testRemoveFolderDark() { captureRemoveFolder("dark") }
+    func testTextWidthNarrowLight() { captureTextWidth("narrow", "light") }
+    func testTextWidthNarrowDark() { captureTextWidth("narrow", "dark") }
+    func testTextWidthNormalLight() { captureTextWidth("normal", "light") }
+    func testTextWidthNormalDark() { captureTextWidth("normal", "dark") }
+    func testTextWidthWideLight() { captureTextWidth("wide", "light") }
+    func testTextWidthWideDark() { captureTextWidth("wide", "dark") }
+    func testTextWidthFullLight() { captureTextWidth("full", "light") }
+    func testTextWidthFullDark() { captureTextWidth("full", "dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
-            [.exists(app.buttons["Open Repository…"]),
-             .exists(app.staticTexts["Open a repository in the sidebar to start a session."]),
+            [.exists(app.buttons["Open Folder…"]),
+             .exists(app.staticTexts["Open a folder in the sidebar to start a session."]),
              .disabled(app.buttons["Send"])]
         }
     }
@@ -254,8 +268,19 @@ final class ScreenshotTests: XCTestCase {
         capture("settings", appearance) { app in
             [.exists(app.staticTexts["Naming"]),
              .exists(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "haiku")).firstMatch),
-             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
+             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
+             .exists(app.staticTexts["Appearance"]),
+             .exists(app.staticTexts["Updates"]), .exists(app.staticTexts["Automatically check for updates"]),
+             .enabled(onlyToggle(in: app))]
         }
+    }
+
+    /// The only toggle in Settings. Its name is a separate text, so it can't be found by name. It can appear as a
+    /// switch or as a checkbox.
+    private func onlyToggle(in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any).matching(NSPredicate(
+            format: "elementType == %lu OR elementType == %lu",
+            XCUIElement.ElementType.switch.rawValue, XCUIElement.ElementType.checkBox.rawValue)).firstMatch
     }
 
     private func captureSettingsFolderChosen(_ appearance: String) {
@@ -319,6 +344,28 @@ final class ScreenshotTests: XCTestCase {
     private func captureRemoveRepository(_ appearance: String) {
         capture("remove-repository", appearance) { app in
             [.enabled(app.windows.firstMatch.buttons["Remove"])]
+        }
+    }
+
+    private func captureFolderSelected(_ appearance: String) {
+        capture("folder-selected", appearance) { app in
+            [.exists(app.staticTexts["~/Documents/notes"]), .enabled(app.buttons["Send"])]
+        }
+    }
+
+    private func captureFolderSession(_ appearance: String) {
+        capture("folder-session", appearance) { app in
+            [.exists(app.staticTexts["/Volumes/Work/research"]),
+             .exists(app.staticTexts["The folder has notes from three interviews. All three people ask for a faster search."])]
+        }
+    }
+
+    private func captureRemoveFolder(_ appearance: String) {
+        capture("remove-folder", appearance) { app in
+            [.exists(staticText("A session is running or starting in this folder. Removing it stops those sessions. "
+                                + "They return with their history when you open the folder again before quitting "
+                                + "Quetzal. The folder isn't changed.", in: app)),
+             .enabled(app.windows.firstMatch.buttons["Remove"])]
         }
     }
 
@@ -506,6 +553,13 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    private func captureTextWidth(_ width: String, _ appearance: String) {
+        capture("text-width-\(width)", appearance) { app in
+            [.enabled(app.buttons["Allow"]), .enabled(app.buttons["Interrupt"]), .enabled(app.buttons["Run"]),
+             .exists(output("xcodebuild build -scheme Quetzal", in: app))]
+        }
+    }
+
     /// The static text containing text, for a command's output.
     private func output(_ text: String, in app: XCUIApplication) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
@@ -526,6 +580,7 @@ final class ScreenshotTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
+                               "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
                                "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
         app.launch()
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),

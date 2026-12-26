@@ -24,6 +24,8 @@ final class SessionStore {
     @ObservationIgnored private var sessions: [SessionID: ChatSession] = [:]
     /// The repository each session's CLI was started or resumed from. Kept in memory only.
     @ObservationIgnored private var launchRepository: [SessionID: RepositoryID] = [:]
+    /// Sessions started in a folder outside Git. They stay in memory and never reach the index.
+    @ObservationIgnored private var memoryOnly: Set<SessionID> = []
 
     /// index nil keeps the sessions in memory only. makeSession creates the session of a record read from the index.
     init(index: SessionIndex?, makeSession: @escaping (SessionRecord) -> ChatSession) {
@@ -36,11 +38,15 @@ final class SessionStore {
         }
     }
 
-    /// The sessions listed under worktree. An unavailable worktree lists none.
-    func records(in worktree: GitWorktree, repositoryIdentity: GitRepositoryIdentity) -> [SessionRecord] {
+    /// The sessions listed under worktree. An unavailable worktree lists none. Sessions started in the folder outside
+    /// Git stay listed after it becomes a repository's worktree.
+    func records(in worktree: GitWorktree, repositoryIdentity: OpenedFolderIdentity) -> [SessionRecord] {
         guard !worktree.isPrunable else { return [] }
         let folder = worktree.resolvedDirectory.path
-        return records.filter { $0.worktree == folder && $0.repositoryIdentity == repositoryIdentity }
+        return records.filter {
+            $0.worktree == folder && (memoryOnly.contains($0.id)
+                || $0.repositoryIdentity.map(OpenedFolderIdentity.repository) == repositoryIdentity)
+        }
     }
 
     func record(_ id: SessionID) -> SessionRecord? {
@@ -68,20 +74,25 @@ final class SessionStore {
         }
     }
 
-    /// Adds a session whose first request was accepted at the bottom of its worktree, saves the index, and returns
-    /// its ID. nil when the session has no CLI session ID or worktree.
+    /// Adds a session whose first request was accepted at the bottom of its worktree, saves the index unless the
+    /// session is outside Git, and returns its ID. nil when the session has no CLI session ID or worktree.
     @discardableResult
     func adopt(_ session: ChatSession, in repository: RepositoryID,
-               repositoryIdentity: GitRepositoryIdentity) -> SessionID? {
+               repositoryIdentity: OpenedFolderIdentity) -> SessionID? {
         guard let cliSessionID = session.cliSessionID, let worktree = session.worktree else { return nil }
+        let identity: GitRepositoryIdentity? = switch repositoryIdentity {
+        case .repository(let identity): identity
+        case .folder: nil
+        }
         let record = SessionRecord(id: SessionID(), provider: session.provider, cliSessionID: cliSessionID,
-                                   worktree: Self.folder(worktree), repositoryIdentity: repositoryIdentity,
-                                   name: session.title)
+                                   worktree: Self.folder(worktree), repositoryIdentity: identity, name: session.title)
+        // Not observed, so it is set before records.
+        if identity == nil { memoryOnly.insert(record.id) }
         records.append(record)
         sessions[record.id] = session
         launchRepository[record.id] = repository
         watchTitle(of: session, id: record.id)
-        save()
+        save(after: record.id)
         return record.id
     }
 
@@ -99,10 +110,10 @@ final class SessionStore {
     /// Moves id to just before target, or to the bottom of its worktree when target is nil.
     /// Does nothing when target is in another worktree.
     func move(_ id: SessionID, before target: SessionID?) {
-        guard id != target, let moved = record(id), let identity = moved.repositoryIdentity else { return }
+        guard id != target, let moved = record(id),
+              moved.repositoryIdentity != nil || memoryOnly.contains(id) else { return }
         if let target {
-            guard let destination = record(target), destination.worktree == moved.worktree,
-                  destination.repositoryIdentity == identity else { return }
+            guard let destination = record(target), isListedTogether(destination, moved) else { return }
         }
         records.removeAll { $0.id == id }
         let destination: Int
@@ -110,11 +121,17 @@ final class SessionStore {
             guard let index = records.firstIndex(where: { $0.id == target }) else { return }
             destination = index
         } else {
-            destination = (records.lastIndex { $0.worktree == moved.worktree && $0.repositoryIdentity == identity })
-                .map { $0 + 1 } ?? records.endIndex
+            destination = (records.lastIndex { isListedTogether($0, moved) }).map { $0 + 1 } ?? records.endIndex
         }
         records.insert(moved, at: destination)
-        save()
+        save(after: id)
+    }
+
+    /// Whether two sessions can be listed under the same row.
+    private func isListedTogether(_ first: SessionRecord, _ second: SessionRecord) -> Bool {
+        guard first.worktree == second.worktree else { return false }
+        if memoryOnly.contains(first.id) || memoryOnly.contains(second.id) { return true }
+        return first.repositoryIdentity != nil && first.repositoryIdentity == second.repositoryIdentity
     }
 
     /// Close Session: stops the CLI and keeps the row and the index entry.
@@ -196,13 +213,15 @@ final class SessionStore {
             guard let self, let title, let index = records.firstIndex(where: { $0.id == id }),
                   records[index].name != title else { return }
             records[index].name = title
-            save()
+            save(after: id)
         }
     }
 
+    /// Saves the index after id was added, named, or moved. Does nothing for a session outside Git.
     /// Failures keep the index in memory, and the next change writes it again.
-    private func save() {
-        try? index?.save(records)
+    private func save(after id: SessionID) {
+        guard !memoryOnly.contains(id) else { return }
+        try? index?.save(records.filter { !memoryOnly.contains($0.id) })
     }
 
     private static func folder(_ url: URL) -> String {

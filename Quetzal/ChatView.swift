@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ChatView: View {
@@ -10,6 +11,7 @@ struct ChatView: View {
     @State private var staysAtEnd = false
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
+    @AppStorage(ChatTextWidth.key) private var textWidth = ChatTextWidth.normal
 
     init(session: ChatSession, onResume: @escaping () -> Void = {}, onOpenCommand: @escaping (CommandRun) -> Void = { _ in }) {
         self.session = session
@@ -42,7 +44,7 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .live, .notLoaded:
-                conversation
+                GeometryReader { conversation(paneWidth: $0.size.width) }
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -66,6 +68,8 @@ struct ChatView: View {
                 )
                 .disabled(!session.canEditSettings)
             }
+            .frame(maxWidth: textWidth.maxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding()
         }
         // Selecting a closed session, or closing the one shown, reads its history from the CLI.
@@ -74,7 +78,7 @@ struct ChatView: View {
         }
     }
 
-    private var conversation: some View {
+    private func conversation(paneWidth: CGFloat) -> some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -92,6 +96,10 @@ struct ChatView: View {
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
+                .frame(maxWidth: textWidth.maxWidth, alignment: .leading)
+                // Centers the column in the pane, less the default padding. Centering it in the scroll view's content would
+                // move it away from the composer's column when a scroll bar takes up space.
+                .padding(.leading, max(0, (paneWidth - textWidth.maxWidth) / 2 - 16))
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -202,10 +210,13 @@ struct MessageInput: View {
     @Binding var text: String
     let isEditable: Bool
     let action: Action
+    @State private var anchor = NSView()
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Message \(provider.rawValue)", text: $text, axis: .vertical)
+                .onKeyPress(keys: [.return, Self.keypadEnter], action: insertNewline)
+                .background(ViewAnchor(view: anchor))
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...6)
                 .disabled(!isEditable)
@@ -225,6 +236,30 @@ struct MessageInput: View {
             }
         }
     }
+
+    private static let keypadEnter = KeyEquivalent("\u{3}")
+
+    private func insertNewline(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isDisjoint(with: [.command, .control, .option]),
+              let editor = anchor.window?.firstResponder as? NSTextView else { return .ignored }
+        if editor.hasMarkedText() {
+            // The input method hasn't seen the key yet and may use it to confirm a conversion. If it doesn't, as with an
+            // inline prediction, Return must not end editing, because that selects all of the text.
+            editor.isFieldEditor = false
+            DispatchQueue.main.async { editor.isFieldEditor = true }
+            return .ignored
+        }
+        editor.insertNewlineIgnoringFieldEditor(nil)
+        return .handled
+    }
+}
+
+/// Puts view in the window that shows it, so that its window can be found.
+private struct ViewAnchor: NSViewRepresentable {
+    let view: NSView
+
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 struct SessionStatusLine: View {

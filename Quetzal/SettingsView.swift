@@ -11,6 +11,8 @@ struct SettingsView: View {
             }
             NamingSettingsSection()
             WorktreeSettingsSection(pending: pendingFolder)
+            AppearanceSettingsSection()
+            UpdateSettingsSection()
         }
         .formStyle(.grouped)
         .frame(width: 440)

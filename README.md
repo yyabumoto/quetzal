@@ -20,6 +20,12 @@ Quetzal is a native macOS app for chatting with [Claude Code](https://docs.claud
 
 macOS remembers the exception, so you can then open this copy of Quetzal normally. See [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 
+## Update
+
+Choose **Quetzal > Check for Updates…** to find, download, and install a newer release. You don't need to allow the new version in System Settings again. Quetzal can also check once a day: it asks on the second launch, and you can change this in Settings under **Updates**.
+
+If your copy of Quetzal has no **Check for Updates…** in its menu, install the latest release by hand once, as described in [Install](#install).
+
 ## Build from source
 
 Open `Quetzal.xcodeproj` in Xcode and run the `Quetzal` scheme, or build from the command line:
@@ -43,4 +49,4 @@ xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platfo
 
 Licensed under the [Apache License 2.0](LICENSE).
 
-Quetzal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) and [Swift Markdown](https://github.com/swiftlang/swift-markdown). The app contains their notices and license texts in [ThirdPartyLicenses.txt](Quetzal/ThirdPartyLicenses.txt).
+Quetzal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), [Swift Markdown](https://github.com/swiftlang/swift-markdown), and [Sparkle](https://github.com/sparkle-project/Sparkle). The app contains their notices and license texts in [ThirdPartyLicenses.txt](Quetzal/ThirdPartyLicenses.txt).

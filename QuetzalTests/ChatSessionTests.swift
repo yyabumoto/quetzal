@@ -420,7 +420,7 @@ final class ChatSessionTests: XCTestCase {
     }
 
     func testClaudeIgnoredProjectSettingsNotice() async throws {
-        let notice = "Project settings in this worktree are not applied, except permission deny and ask rules: .claude/settings.json, .mcp.json."
+        let notice = "Project settings in this folder are not applied, except permission deny and ask rules: .claude/settings.json, .mcp.json."
         for (settingsFile, expected) in [(#"{"hooks":{}}"#, [notice]), ("{bad", [notice + " Could not read: .claude/settings.json."]), (nil, [])] {
             let server = try ClaudeMockServer("start(effort=\"high\")\nwait()")
             defer { try? server.remove() }
