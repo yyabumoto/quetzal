@@ -322,6 +322,30 @@ final class UIFixtureTests: XCTestCase {
         await session.close()
     }
 
+    func testClaudeCodeSetup() async {
+        for scenario in UIFixture.Scenario.allCases {
+            XCTAssertEqual(fixture(scenario).startProvider, scenario == .claudeCodeSetup ? .claudeCode : .codex, "\(scenario)")
+        }
+        let models = await prepared(.claudeCodeSetup)
+        XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .worktree($0, UIFixture.folder) })
+        XCTAssertEqual(models.worktreeStart.draft, UIFixture.message)
+        XCTAssertTrue(models.worktreeStart.canSend)
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testClaudeCodeRunning() async {
+        let models = await prepared(.claudeCodeRunning)
+        let session = models.session
+        XCTAssertEqual(session.phase, .running)
+        XCTAssertEqual(session.provider, .claudeCode)
+        XCTAssertEqual(session.messages.map(\.author), [.user, .claude])
+        XCTAssertEqual(session.messages.map(\.text), [UIFixture.message, UIFixture.copyReply])
+        XCTAssertEqual(session.settings, ModelSettings(model: "opus", effort: "high", permissionMode: "auto"))
+        XCTAssertTrue(session.canEditSettings)
+        XCTAssertNil(session.notice)
+        await session.close()
+    }
+
     func testPendingApproval() async {
         let models = await prepared(.pendingApproval)
         let session = models.session

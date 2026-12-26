@@ -187,10 +187,30 @@ final class ChatSession {
     /// Whether the CLI or a command runs, so closing has something to stop.
     var isActive: Bool { phase != .closed || hasRunningCommand }
 
+    /// Applies the model and effort. The permission mode changes only through selectPermissionMode.
     func updateSettings(_ settings: ModelSettings) {
         guard canEditSettings else { return }
         self.settings = ModelSettings(model: settings.model ?? self.settings.model,
-                                      effort: settings.effort ?? self.settings.effort)
+                                      effort: settings.effort ?? self.settings.effort,
+                                      permissionMode: self.settings.permissionMode)
+    }
+
+    /// Changes the mode of the running CLI, or the one the next message resumes with. A running CLI gets the mode even
+    /// if it is the one shown, because a change to another mode can still be waiting for its reply.
+    func selectPermissionMode(_ mode: String) async {
+        guard provider == .claudeCode, canEditSettings else { return }
+        guard let client, phase != .closed, phase != .disconnected else {
+            settings.permissionMode = mode
+            return
+        }
+        let token = generation
+        notice = nil
+        do {
+            try await client.setPermissionMode(mode)
+        } catch {
+            guard generation == token, phase != .disconnected else { return }
+            notice = error.localizedDescription
+        }
     }
 
     /// title names the session up front, so naming from the first message doesn't run.
@@ -641,6 +661,8 @@ final class ChatSession {
             if let index = approvals.firstIndex(where: { $0.id == request.id }) {
                 approvals[index] = request
             } else { approvals.append(request) }
+        case let .permissionMode(mode):
+            settings.permissionMode = mode
         case let .resolved(thread, id) where thread == threadID:
             approvals.removeAll { $0.id == id }
             answering.remove(id)

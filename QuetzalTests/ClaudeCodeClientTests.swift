@@ -33,14 +33,15 @@ struct ClaudeMockServer {
         def hook(hook_id, started=True):
             return {"type":"system","subtype":"hook_started" if started else "hook_response","hook_id":hook_id,"hook_event":"SessionStart"}
         def start(model=None, effort=None, settings=None, instructions=None, hook_seconds=None, models=None, confirm=True,
-                  resume=None):
+                  resume=None, permission_mode=None, reports=None):
             global sid
             args = sys.argv[1:]
             sid = args[args.index("--session-id") + 1] if resume is None else resume
             expected = ["--output-format","stream-json","--verbose","--input-format","stream-json"]
             if effort is not None: expected += ["--effort", effort]
             if model is not None: expected += ["--model", model]
-            expected += ["--permission-prompt-tool","stdio","--include-partial-messages"]
+            if permission_mode is not None: expected += ["--permission-mode", permission_mode]
+            expected +=["--permission-prompt-tool","stdio","--include-partial-messages"]
             expected += ["--session-id",sid] if resume is None else ["--resume",resume]
             expected += ["--disallowedTools","AskUserQuestion","--setting-sources","user"]
             if settings is None: assert args == expected, args
@@ -55,9 +56,12 @@ struct ClaudeMockServer {
                 send(hook("h1"))
                 time.sleep(hook_seconds)
                 send(hook("h1", started=False))
-            respond(req, {"commands":[],"pid":os.getpid(),"models":models or []})
+            initialized = {"commands":[],"pid":os.getpid(),"models":models or []}
+            if reports is not None: initialized["current_permission_mode"] = reports
+            respond(req, initialized)
             if confirm and (model is not None or effort is not None): confirmed(model, effort)
-        def init(cwd=None): return {"type":"system","subtype":"init","cwd":cwd or os.getcwd(),"session_id":sid,"tools":[]}
+        def status(mode): return {"type":"system","subtype":"status","permissionMode":mode,"status":None}
+        def init(cwd=None): return{"type":"system","subtype":"init","cwd":cwd or os.getcwd(),"session_id":sid,"tools":[]}
         def user(n):
             req = read()
             assert req["type"] == "user" and req["message"]["content"][0]["text"] == str(n) and req["parent_tool_use_id"] is None, req
@@ -106,6 +110,7 @@ func describe(_ event: AgentEvent) -> String {
     case let .completed(_, turn, status, error): return "completed \(turn) \(status)" + (error.map { " \($0)" } ?? "")
     case let .approval(request): return "approval \(request.key.turn) \(name(request.id))"
     case let .resolved(_, id): return "resolved \(name(id))"
+    case let .permissionMode(mode): return "mode \(mode)"
     default: return "other"
     }
 }
@@ -805,6 +810,210 @@ final class ClaudeCodeClientTests: XCTestCase {
             _ = try await client.resume(threadID: "missing", worktree: server.folder, settings: self.settings)
         }
         XCTAssertEqual(reason, "Claude Code exited: No conversation found with session ID: missing")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testOnlyOfferedPermissionModesReachTheArguments() async throws {
+        let cases: [(mode: String?, argument: String?)] = [
+            (nil, nil), ("default", "default"), ("auto", "auto"), ("acceptEdits", "acceptEdits"), ("plan", "plan"),
+            ("dontAsk", nil), ("bypassPermissions", nil)
+        ]
+        for (mode, argument) in cases {
+            for saved in [nil, "saved"] as [String?] {
+                let server = try ClaudeMockServer("""
+                start(model="opus", permission_mode=\(try argument.map(python) ?? "None"), resume=\(try saved.map(python) ?? "None"))
+                wait()
+                """)
+                defer { try? server.remove() }
+                let client = server.client()
+                let settings = ModelSettings(model: "opus", effort: nil, permissionMode: mode)
+                if let saved {
+                    _ = try await client.resume(threadID: saved, worktree: server.folder, settings: settings)
+                } else {
+                    _ = try await client.start(worktree: server.folder, settings: settings)
+                }
+                await withinDeadline("Close session") { await client.close() }
+            }
+        }
+    }
+
+    func testStartupReportsThePermissionModeAndLaterChanges() async throws {
+        let server = try ClaudeMockServer(#"""
+        start(permission_mode="auto", reports="auto")
+        send(status("default"))
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        _ = try await client.start(worktree: server.folder, settings: ModelSettings(model: nil, effort: nil, permissionMode: "auto"))
+        try await expect(&events, "mode auto")
+        try await expect(&events, "mode default")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testMissingPermissionModesAreNotReported() async throws {
+        let server = try ClaudeMockServer(#"""
+        start()
+        send({"type":"system","subtype":"status","status":"compacting"})
+        send({"type":"system","subtype":"status","permissionMode":None,"status":None})
+        user(1)
+        send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        try await expect(&events, "completed 1 completed")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testPermissionModeChangesBetweenAndDuringRequests() async throws {
+        let server = try ClaudeMockServer(#"""
+        start(reports="default")
+        respond(control("set_permission_mode", mode="auto"), {"mode":"auto"})
+        user(1)
+        send(begin("m"))
+        send(block(0))
+        send(delta(0,"working"))
+        respond(control("set_permission_mode", mode="plan"), {"mode":"plan"})
+        send(result())
+        user(2)
+        send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        try await expect(&events, "mode default")
+        try await client.setPermissionMode("auto")
+        try await expect(&events, "mode auto")
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: ModelSettings(model: nil, effort: nil, permissionMode: "auto"))
+        try await expect(&events, "message 1 m:0 working")
+        try await client.setPermissionMode("plan")
+        try await expect(&events, "mode plan")
+        try await expect(&events, "completed 1 completed")
+        // The mock would fail on a control request sent for a mode that differs from the CLI's.
+        _ = try await client.startTurn(threadID: thread, text: "2", settings: ModelSettings(model: nil, effort: nil, permissionMode: "default"))
+        try await expect(&events, "completed 2 completed")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testPermissionModeReportsKeepTheOrderOfTheCLI() async throws {
+        let answer = #"{"type":"control_response","response":{"subtype":"success","request_id":req["request_id"],"response":%@}}"#
+        let cases: [(messages: String, expected: [String])] = [
+            (String(format: answer, "{}"), ["mode auto"]),
+            (String(format: answer, #"{"mode":"default"}"#), ["mode default"]),
+            (#"status("auto"), "# + String(format: answer, #"{"mode":"auto"}"#), ["mode auto", "mode auto"]),
+            (#"status("plan"), "# + String(format: answer, #"{"mode":"auto"}"#), ["mode plan", "mode auto"]),
+            (String(format: answer, #"{"mode":"auto"}"#) + #", status("default")"#, ["mode auto", "mode default"])
+        ]
+        for (messages, expected) in cases {
+            let server = try ClaudeMockServer("""
+            start()
+            req = control("set_permission_mode", mode="auto")
+            burst(\(messages))
+            wait()
+            """)
+            defer { try? server.remove() }
+            let client = server.client()
+            var events = client.events.makeAsyncIterator()
+            _ = try await client.start(worktree: server.folder, settings: settings)
+            try await client.setPermissionMode("auto")
+            for event in expected { try await expect(&events, event) }
+            await withinDeadline("Close session") { await client.close() }
+        }
+    }
+
+    func testRejectedPermissionModeKeepsTheSession() async throws {
+        let server = try ClaudeMockServer(#"""
+        start()
+        respond(control("set_permission_mode", mode="auto"),
+                error="Cannot set permission mode to auto: auto mode disabled by settings")
+        user(1)
+        send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        let reason = await failure { try await client.setPermissionMode("auto") }
+        XCTAssertEqual(reason, "Cannot set permission mode to auto: auto mode disabled by settings")
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        try await expect(&events, "completed 1 completed")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testDisconnectEndsAWaitingPermissionModeChange() async throws {
+        let server = try ClaudeMockServer(#"""
+        start()
+        control("set_permission_mode", mode="auto")
+        """#)
+        defer { try? server.remove() }
+        await withinDeadline("Fail the waiting change") {
+            let client = server.client()
+            _ = try await client.start(worktree: server.folder, settings: self.settings)
+            let waiting = await self.failure { try await client.setPermissionMode("auto") }
+            XCTAssertEqual(waiting, ClaudeCodeFailure.disconnected.message)
+            let later = await self.failure { try await client.setPermissionMode("plan") }
+            XCTAssertEqual(later, ClaudeCodeFailure.disconnected.message)
+            await client.close()
+        }
+    }
+
+    func testEveryInitMessageReportsThePermissionMode() async throws {
+        let server = try ClaudeMockServer(#"""
+        start()
+        for mode in ["plan", "default"]:
+            assert read()["type"] == "user"
+            send(dict(init(), permissionMode=mode))
+            send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        for (turn, mode) in [("1", "plan"), ("2", "default")] {
+            _ = try await client.startTurn(threadID: thread, text: turn, settings: settings)
+            try await expect(&events, "mode \(mode)")
+            try await expect(&events, "completed \(turn) completed")
+        }
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testAutoModeAsksOnlyWhenTheCLIDoes() async throws {
+        let server = try ClaudeMockServer(#"""
+        start(permission_mode="auto", reports="auto")
+        user(1)
+        send(assistant("m","Allowed by the CLI"))
+        send(result())
+        user(2)
+        send(ask("a","Bash",{"command":"git push"}))
+        r = read()
+        assert r["response"]["response"]["behavior"] == "allow", r
+        send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let auto = ModelSettings(model: nil, effort: nil, permissionMode: "auto")
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: auto)
+        try await expect(&events, "mode auto")
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: auto)
+        try await expect(&events, "message 1 m:final-1 Allowed by the CLI final")
+        try await expect(&events, "completed 1 completed")
+        _ = try await client.startTurn(threadID: thread, text: "2", settings: auto)
+        let event = try await next(&events)
+        guard case .approval(let request) = event else { return XCTFail("Expected an approval, got \(describe(event))") }
+        XCTAssertEqual(describe(event), "approval 2 a")
+        try await client.answer(request, allow: true)
+        try await expect(&events, "completed 2 completed")
         await withinDeadline("Close session") { await client.close() }
     }
 }

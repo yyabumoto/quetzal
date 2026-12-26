@@ -226,6 +226,8 @@ nonisolated protocol AgentClient: Actor {
     func resume(threadID: String, worktree: URL, settings: ModelSettings) async throws -> String
     /// 依頼を 1 件送り、その依頼の ID を返す。
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String
+    /// Changes the permission mode of the open session. The mode in effect arrives as a permissionMode event.
+    func setPermissionMode(_ mode: String) async throws
     func interrupt(threadID: String, turnID: String) async throws
     func answer(_ request: ApprovalRequest, allow: Bool) async throws
     func close() async
@@ -239,6 +241,8 @@ nonisolated enum AgentEvent: Sendable {
     case resolved(thread: String, id: RequestID)
     case changes(ItemKey, [FileChange])
     case error(thread: String, turn: String, message: String, retrying: Bool)
+    /// The permission mode the CLI reported.
+    case permissionMode(String)
 
     static func notification(_ method: String, _ p: JSON) throws -> Self? {
         let supported = ["turn/started", "turn/completed", "item/started", "item/completed",
