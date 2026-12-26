@@ -23,9 +23,13 @@ struct PermissionModeMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text("Mode")
-                if let selection { Text(verbatim: ClaudePermissionMode.name(selection)) }
+            // One Text, because macOS 26 can leave the second of two out of the menu's accessibility label.
+            Group {
+                if let selection {
+                    Text("Mode \(ClaudePermissionMode.name(selection))")
+                } else {
+                    Text("Mode")
+                }
             }
             .lineLimit(1)
         }
