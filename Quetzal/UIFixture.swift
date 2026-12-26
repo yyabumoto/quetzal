@@ -121,8 +121,8 @@ struct UIFixture: Equatable {
     var windowSize: CGSize {
         // In a narrower window, Wide would look the same as Full.
         if textWidth != nil { return CGSize(width: 1400, height: 640) }
-        // The minimum size of the window's content: the sidebar next to the setup screen without a terminal.
-        if scenario == .setupSmallWindow { return CGSize(width: 720, height: 380) }
+        // The smallest window that fits the sidebar at its initial width and the setup screen at its minimum size.
+        if scenario == .setupSmallWindow { return CGSize(width: 780, height: 381) }
         return CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
     }
 
