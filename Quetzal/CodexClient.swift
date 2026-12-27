@@ -15,6 +15,8 @@ actor CodexClient {
     private var pending: [RequestID: CheckedContinuation<JSON, Error>] = [:]
     private var approvals: [RequestID: ApprovalRequest] = [:]
     private var fileChanges: [ItemKey: [FileChange]] = [:]
+    private var activity = CodexActivity()
+    private var worktree: URL?
     private var turns: [String: String] = [:]
     private var terminalTurns: Set<String> = []
 
@@ -95,9 +97,10 @@ actor CodexClient {
 
     private func open(_ worktree: URL, method: String, params: [String: JSON]) async throws -> String {
         guard process == nil, !finished else { throw CodexFailure.disconnected }
+        self.worktree = worktree
         let timeout = Task {
             try await Task.sleep(for: .seconds(20))
-            finish(CodexFailure("Codex did not finish starting. Check the executable and try again."))
+            finish(CodexFailure("Codex did not finish starting.Check the executable and try again."))
         }
         defer { timeout.cancel() }
         do {
@@ -234,8 +237,9 @@ actor CodexClient {
                 if message.fields?["id"] != nil {
                     guard let id else { throw CodexFailure.malformed }
                     try await serverRequest(method, id: id, params: message["params"])
-                } else if let event = try AgentEvent.notification(method, message["params"]) {
-                    publish(event)
+                } else {
+                    if let event = try AgentEvent.notification(method, message["params"]) { publish(event) }
+                    for event in activity.events(method, message["params"], worktree: worktree) { publish(event) }
                 }
             } else {
                 guard let id, let response = pending[id] else { throw CodexFailure.malformed }
@@ -311,6 +315,7 @@ actor CodexClient {
         pending.removeAll()
         approvals.removeAll()
         fileChanges.removeAll()
+        activity.reset()
         if let error { stream.finish(throwing: error) } else { stream.finish() }
         if let input {
             writer.async { try? input.close() }
