@@ -174,6 +174,10 @@ actor CodexClient {
         return turn
     }
 
+    func setPermissionMode(_ mode: String) async throws {
+        throw CodexFailure("Codex has no permission modes.")
+    }
+
     func interrupt(threadID: String, turnID: String) async throws {
         _ = try await request("turn/interrupt", ["threadId": .string(threadID), "turnId": .string(turnID)])
     }

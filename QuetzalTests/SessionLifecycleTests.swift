@@ -174,4 +174,25 @@ final class SessionLifecycleTests: XCTestCase {
             XCTAssertEqual(ModelSettings.defaults(for: .claudeCode, store: store), changed)
         }
     }
+
+    func testPermissionModeComesFromTheDraftAndIsNotSaved() throws {
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var draft = SessionSettingsDraft()
+        XCTAssertNil(draft.settings(defaultModel: "opus", defaultEffort: "high").permissionMode)
+        draft.permissionMode = "auto"
+        let settings = draft.settings(defaultModel: "opus", defaultEffort: "high")
+        XCTAssertEqual(settings, ModelSettings(model: "opus", effort: "high", permissionMode: "auto"))
+        settings.save(for: .claudeCode, store: store)
+        XCTAssertEqual(store.persistentDomain(forName: suite)?.keys.sorted(), ["Claude Code.effort", "Claude Code.model"])
+        XCTAssertEqual(ModelSettings.defaults(for: .claudeCode, store: store), ModelSettings(model: "opus", effort: "high"))
+    }
+
+    func testPermissionModeChoicesAndNames() {
+        XCTAssertEqual(ClaudePermissionMode.choices, ["default", "auto", "acceptEdits", "plan"])
+        let names = ["default": "Default", "auto": "Auto", "acceptEdits": "Accept Edits", "plan": "Plan",
+                     "bypassPermissions": "Bypass Permissions", "dontAsk": "Don't Ask", "newMode": "newMode"]
+        for (mode, name) in names { XCTAssertEqual(ClaudePermissionMode.name(mode), name) }
+    }
 }
