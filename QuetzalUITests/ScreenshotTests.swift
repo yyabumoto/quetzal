@@ -220,7 +220,8 @@ final class ScreenshotTests: XCTestCase {
             let choice = app.menuItems[item]
             XCTAssertTrue(choice.waitForExistence(timeout: 5), "The \(title) menu has no \(item).")
             choice.click()
-            return self.composerMenu("\(title)[, ]+\(item)", in: app)
+            // macOS 26 can leave the choice out of the accessibility label of the Model and Effort menus.
+            return self.composerMenu("\(title)([, ]+\(item))?", in: app)
         }) { app in
             items.map { .enabled(app.menuItems[$0]) }
         }
