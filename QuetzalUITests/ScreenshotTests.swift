@@ -121,6 +121,12 @@ final class ScreenshotTests: XCTestCase {
     func testClaudeCodeSetupDark() { captureClaudeCodeSetup("dark") }
     func testClaudeCodeRunningLight() { captureClaudeCodeRunning("light") }
     func testClaudeCodeRunningDark() { captureClaudeCodeRunning("dark") }
+    func testThinkingInProgressLight() { captureThinkingInProgress("light") }
+    func testThinkingInProgressDark() { captureThinkingInProgress("dark") }
+    func testToolCallsFinishedLight() { captureToolCallsFinished("light") }
+    func testToolCallsFinishedDark() { captureToolCallsFinished("dark") }
+    func testToolCallsInterruptedLight() { captureToolCallsInterrupted("light") }
+    func testToolCallsInterruptedDark() { captureToolCallsInterrupted("dark") }
     func testFolderSelectedLight() { captureFolderSelected("light") }
     func testFolderSelectedDark() { captureFolderSelected("dark") }
     func testFolderSessionLight() { captureFolderSession("light") }
@@ -173,8 +179,48 @@ final class ScreenshotTests: XCTestCase {
     private func captureClaudeCodeRunning(_ appearance: String) {
         capture("claude-code-running", appearance) { app in
             [.exists(app.staticTexts[Self.copyReply]), .enabled(app.buttons["Interrupt"]),
-             .enabled(modeMenu(showing: "[, ]+Auto", in: app))]
+             .enabled(modeMenu(showing: "[, ]+Auto", in: app)), requestRuns(in: app), .absent(app.staticTexts["Running…"])]
         }
+    }
+
+    private func captureThinkingInProgress(_ appearance: String) {
+        capture("thinking-in-progress", appearance) { app in
+            [.exists(element(showing: Self.thinking, in: app)), .exists(element(showing: "swift test --filter SettingsTests", in: app)),
+             .enabled(app.buttons["Interrupt"]), requestRuns(in: app), .absent(app.staticTexts["Running…"])]
+        }
+    }
+
+    private func captureToolCallsFinished(_ appearance: String) {
+        capture("tool-calls-finished", appearance) { app in
+            [.exists(element(showing: "Executed 12 tests, with 0 failures", in: app)), .exists(element(showing: "Failed", in: app)),
+             .exists(element(showing: "Giving each case its own suite fixes it.", in: app)), .exists(app.buttons["Send"]),
+             .absent(element(showing: Self.thinking, in: app)), .absent(app.buttons["Run"]), noProgress(in: app)]
+        }
+    }
+
+    private func captureToolCallsInterrupted(_ appearance: String) {
+        capture("tool-calls-interrupted", appearance) { app in
+            [.exists(element(showing: Self.thinking, in: app)), .exists(element(showing: "Declined", in: app)),
+             .exists(element(showing: "Stopped", in: app)), .exists(app.staticTexts["Turn interrupted."]), noProgress(in: app)]
+        }
+    }
+
+    /// Part of the thinking in the scenarios with thinking and tool calls.
+    private static let thinking = "The test fails only when the suite runs in parallel"
+
+    /// Any element whose text contains text. A disclosure group can merge the texts of its title into one element.
+    private func element(showing text: String, in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", text, text, text)).firstMatch
+    }
+
+    /// The progress indicator above the composer. It can appear as either kind of indicator.
+    private func requestRuns(in app: XCUIApplication) -> Condition {
+        Condition { app.progressIndicators["RequestRunning"].exists || app.activityIndicators["RequestRunning"].exists }
+    }
+
+    private func noProgress(in app: XCUIApplication) -> Condition {
+        Condition { app.progressIndicators.count == 0 && app.activityIndicators.count == 0 }
     }
 
     /// The Mode menu whose label is "Mode" followed by a match of the regular expression mode. By default any mode
