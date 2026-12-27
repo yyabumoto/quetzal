@@ -300,18 +300,8 @@ struct SessionStatusLine: View {
                              options: [String], select: @escaping (String) -> Void) -> some View {
         Menu {
             ForEach(options, id: \.self) { option in
-                Button {
-                    select(option)
-                } label: {
-                    if option == selection {
-                        Label {
-                            Text(verbatim: option)
-                        } icon: {
-                            Image(systemName: "checkmark")
-                        }
-                    } else {
-                        Text(verbatim: option)
-                    }
+                Toggle(isOn: Binding(get: { option == selection }, set: { _ in select(option) })) {
+                    Text(verbatim: option)
                 }
             }
         } label: {

@@ -8,18 +8,8 @@ struct PermissionModeMenu: View {
     var body: some View {
         Menu {
             ForEach(ClaudePermissionMode.choices, id: \.self) { mode in
-                Button {
-                    selection = mode
-                } label: {
-                    if mode == selection {
-                        Label {
-                            Text(verbatim: ClaudePermissionMode.name(mode))
-                        } icon: {
-                            Image(systemName: "checkmark")
-                        }
-                    } else {
-                        Text(verbatim: ClaudePermissionMode.name(mode))
-                    }
+                Toggle(isOn: Binding(get: { mode == selection }, set: { _ in selection = mode })) {
+                    Text(verbatim: ClaudePermissionMode.name(mode))
                 }
             }
         } label: {
