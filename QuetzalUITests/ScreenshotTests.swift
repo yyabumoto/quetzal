@@ -210,8 +210,11 @@ final class ScreenshotTests: XCTestCase {
 
     /// Any element whose text contains text. A disclosure group can merge the texts of its title into one element.
     private func element(showing text: String, in app: XCUIApplication) -> XCUIElement {
-        app.windows.firstMatch.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", text, text, text)).firstMatch
+        // CONTAINS raises an exception for a number, which other elements can have as their value. On macOS 26 the query
+        // then times out.
+        app.windows.firstMatch.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR title CONTAINS %@ OR (elementType == %lu AND value CONTAINS %@)",
+            text, text, XCUIElement.ElementType.staticText.rawValue, text)).firstMatch
     }
 
     /// The progress indicator above the composer. It can appear as either kind of indicator.
