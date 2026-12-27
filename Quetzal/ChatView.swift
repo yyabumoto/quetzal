@@ -55,7 +55,9 @@ struct ChatView: View {
                 }
                 if session.phase == .resuming { Text("Resuming…") }
                 if session.phase == .sending { Text("Sending…") }
-                if session.phase == .running { Text("Running…") }
+                if session.phase == .running {
+                    ProgressView().controlSize(.small).accessibilityLabel("Running").accessibilityIdentifier("RequestRunning")
+                }
                 if session.phase == .interrupting { Text("Interrupting…") }
                 MessageInput(provider: session.provider, text: $session.draft, isEditable: session.canEditDraft,
                              action: messageAction)

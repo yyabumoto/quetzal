@@ -715,6 +715,46 @@ final class ChatViewTests: XCTestCase {
         XCTAssertEqual(heights[1], heights[0], accuracy: 2)
     }
 
+    func testAProgressIndicatorIsAboveTheComposerOnlyWhileARequestRuns() async throws {
+        let client = ControlledAgentClient()
+        let session = ChatSession(namer: .fallbackOnly, connect: { _, _ in client })
+        let starting = Task {
+            await session.start(worktree: URL(fileURLWithPath: "/temporary/work"), settings: ModelSettings(model: nil, effort: nil),
+                                executable: URL(fileURLWithPath: "/usr/bin/false"), title: "Name")
+        }
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        await starting.value
+        host(ChatView(session: session))
+        func indicators() -> Int { views(NSProgressIndicator.self, in: window?.contentView).count }
+        try await settle()
+        XCTAssertEqual(indicators(), 0)
+
+        let sending = Task { await session.send("Hi") }
+        _ = await client.waitForTurn()
+        try await settle()
+        XCTAssertEqual(session.phase, .sending)
+        XCTAssertEqual(indicators(), 0)
+        await client.resumeTurn(.success("turn"))
+        _ = await sending.value
+        try await settle()
+        XCTAssertEqual(session.phase, .running)
+        XCTAssertEqual(indicators(), 1)
+        client.emit(.message(key("m"), text: "Answer", final: true))
+        try await settle()
+        XCTAssertEqual(indicators(), 1, "It stays until the request ends.")
+
+        await session.interrupt()
+        try await settle()
+        XCTAssertEqual(session.phase, .interrupting)
+        XCTAssertEqual(indicators(), 0)
+        client.emit(.completed(thread: "thread", turn: "turn", status: "interrupted", error: nil))
+        try await waitFor { session.phase == .ready }
+        try await settle()
+        XCTAssertEqual(indicators(), 0)
+        await session.close()
+    }
+
     // MARK: Text width
 
     /// Shows a conversation that ends with a command and its two lines of output, at the Full text width.
