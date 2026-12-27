@@ -54,6 +54,8 @@ struct UIFixture: Equatable {
         case settingsFolderMainWorktree = "settings-folder-main-worktree"
         case newWorktreeFolderChosen = "new-worktree-folder-chosen"
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
+        case claudeCodeSetup = "claude-code-setup"
+        case claudeCodeRunning = "claude-code-running"
         case folderSelected = "folder-selected"
         case folderSession = "folder-session"
         case removeFolder = "remove-folder"
@@ -140,6 +142,7 @@ struct UIFixture: Equatable {
     static let folder = URL(fileURLWithPath: "/Users/example/Developer/quetzal", isDirectory: true)
     static let sidebarWorktree = URL(fileURLWithPath: "/Users/example/Developer/quetzal-sidebar", isDirectory: true)
     static let settings = ModelSettings(model: "gpt-5.5", effort: "medium")
+    static let claudeSettings = ModelSettings(model: "opus", effort: "high", permissionMode: "auto")
 
     static let repository = RepositoryWorktrees(
         openedFolder: folder,
@@ -320,8 +323,11 @@ struct UIFixture: Equatable {
              .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder:
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
+             .claudeCodeSetup:
             return []
+        case .claudeCodeRunning:
+            return [(Self.message, FixtureTurn(reply: Self.copyReply, holds: true))]
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
         case .markdownReply:
@@ -356,6 +362,9 @@ struct UIFixture: Equatable {
     var showsSettings: Bool {
         [.settings, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree].contains(scenario)
     }
+
+    /// The provider the setup screen shows first.
+    var startProvider: Provider { scenario == .claudeCodeSetup ? .claudeCode : .codex }
 
     /// The folder whose confirmation Settings opens with. Never read, so it doesn't have to exist.
     var pendingFolder: NewWorktreeFolderChoice? {
@@ -474,7 +483,7 @@ struct UIFixture: Equatable {
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
-             .textWidthFull: return []
+             .textWidthFull, .claudeCodeSetup, .claudeCodeRunning: return []
         }
     }
 
@@ -565,7 +574,7 @@ struct UIFixture: Equatable {
         }
         guard let target = repositories.target(for: .worktree(id, Self.folder)) else { return nil }
         worktreeStart.request(target)
-        guard scenario != .worktreeSelected else {
+        guard scenario != .worktreeSelected, scenario != .claudeCodeSetup else {
             worktreeStart.draft = Self.message
             return nil
         }
@@ -840,8 +849,9 @@ struct UIFixture: Equatable {
     /// Starts session in target's worktree and selects its row, as a first request accepted on the setup screen does.
     private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
-        await session.start(worktree: Self.folder, settings: Self.settings,
-                            executable: URL(fileURLWithPath: "/usr/bin/false"), provider: .codex)
+        let usesClaude = scenario == .claudeCodeRunning
+        await session.start(worktree: Self.folder, settings: usesClaude ? Self.claudeSettings : Self.settings,
+                            executable: URL(fileURLWithPath: "/usr/bin/false"), provider: usesClaude ? .claudeCode : .codex)
         if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
             worktreeStart.selectSession(id, in: target)
         }
@@ -857,7 +867,9 @@ struct UIFixture: Equatable {
                  .sessionRestored, .markdownReplyNarrow, .reusedWorktreePath, .historyUnavailable, .historyLoading,
              .sessionResuming, .closeSession, .terminalOpen, .terminalExited, .terminalFailed, .terminalElsewhere,
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
-             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder: true
+             .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
+             .claudeCodeSetup: true
+            case .claudeCodeRunning: session.phase == .running && session.messages.count == 2
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
@@ -935,6 +947,8 @@ actor FixtureAgentClient: AgentClient {
         }
         return id
     }
+
+    func setPermissionMode(_ mode: String) async throws { continuation.yield(.permissionMode(mode)) }
 
     func interrupt(threadID: String, turnID: String) async throws {}
 
@@ -1043,7 +1057,8 @@ struct UIFixtureRoot: View {
                 .preferredColorScheme(fixture.colorScheme)
         } else {
             ContentView(session: session, makeSession: fixture.makeSession, worktreeStart: worktreeStart,
-                        removing: removing, closing: closing, closingTerminal: closingTerminal)
+                        removing: removing, closing: closing, closingTerminal: closingTerminal,
+                        startProvider: fixture.startProvider)
                 // The confirmation is the window's initial state, so the window is made again once the session,
                 // terminal, or folder exists.
                 .id(closing)

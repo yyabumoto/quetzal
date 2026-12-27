@@ -24,6 +24,8 @@ actor ClaudeCodeClient: AgentClient {
     private var nextRequest = 0
     private var nextTurn = 0
     private var pending: [String: CheckedContinuation<JSON, Error>] = [:]
+    /// The mode each pending set_permission_mode request asked for.
+    private var modeRequests: [String: String] = [:]
     private var initializeID: String?
     private var runningHooks: Set<String> = []
     private var startupWatchdog: Task<Void, Never>?
@@ -129,7 +131,7 @@ actor ClaudeCodeClient: AgentClient {
     func startTurn(threadID: String, text: String, settings: ModelSettings) async throws -> String {
         guard !finished else { throw ClaudeCodeFailure.disconnected }
         guard currentTurn == nil, !preparingTurn else { throw ClaudeCodeFailure("A request is already running.") }
-        if settings != self.settings {
+        if settings.model != self.settings.model || settings.effort != self.settings.effort {
             preparingTurn = true
             defer { preparingTurn = false }
             try await applyTurnSettings(settings)
@@ -245,6 +247,13 @@ actor ClaudeCodeClient: AgentClient {
         return try await control(id: id, request)
     }
 
+    func setPermissionMode(_ mode: String) async throws {
+        guard !finished else { throw ClaudeCodeFailure.disconnected }
+        let id = nextRequestID()
+        modeRequests[id] = mode
+        _ = try await control(id: id, ["subtype": .string("set_permission_mode"), "mode": .string(mode)])
+    }
+
     func interrupt(threadID: String, turnID: String) async throws {
         guard !finished else { throw ClaudeCodeFailure.disconnected }
         guard currentTurn == turnID else { return }
@@ -338,6 +347,11 @@ actor ClaudeCodeClient: AgentClient {
                 startupWatchdog?.cancel()
                 startupWatchdog = nil
                 runningHooks.removeAll()
+                reportMode(try? result.get()["current_permission_mode"].text)
+            }
+            // Reported here rather than after the waiting call resumes, so it stays in order with status messages.
+            if let requested = modeRequests.removeValue(forKey: id), case .success(let response) = result {
+                reportMode(response["mode"].text ?? requested)
             }
             waiter.resume(with: result.mapError { $0 as Error })
         case let .request(id, request):
@@ -356,7 +370,10 @@ actor ClaudeCodeClient: AgentClient {
         case let .cancel(id):
             guard approvals.removeValue(forKey: .string(id)) != nil else { return }
             stream.yield(.resolved(thread: sessionID, id: .string(id)))
-        case let .initialized(cwd, session):
+        case let .permissionMode(mode):
+            reportMode(mode)
+        case let .initialized(cwd, session, mode):
+            reportMode(mode)
             guard !verifiedInit else { return }
             guard let cwd, let worktree, session == sessionID,
                   URL(fileURLWithPath: cwd).resolvingSymlinksInPath().standardizedFileURL.path
@@ -392,6 +409,10 @@ actor ClaudeCodeClient: AgentClient {
             stream.yield(.completed(thread: sessionID, turn: turn, status: status, error: error))
         case .ignored: break
         }
+    }
+
+    private func reportMode(_ mode: String?) {
+        if let mode { stream.yield(.permissionMode(mode)) }
     }
 
     private func appendStderr(_ chunk: Data) {
@@ -450,6 +471,7 @@ actor ClaudeCodeClient: AgentClient {
         let reason = error ?? ClaudeCodeFailure.disconnected
         for waiter in pending.values { waiter.resume(throwing: reason) }
         pending.removeAll()
+        modeRequests.removeAll()
         approvals.removeAll()
         currentTurn = nil
         interrupted.removeAll()

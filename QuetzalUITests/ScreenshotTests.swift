@@ -115,6 +115,10 @@ final class ScreenshotTests: XCTestCase {
     func testNewWorktreeFolderChosenDark() { captureNewWorktreeFolderChosen("dark") }
     func testNewWorktreeFolderMissingLight() { captureNewWorktreeFolderMissing("light") }
     func testNewWorktreeFolderMissingDark() { captureNewWorktreeFolderMissing("dark") }
+    func testClaudeCodeSetupLight() { captureClaudeCodeSetup("light") }
+    func testClaudeCodeSetupDark() { captureClaudeCodeSetup("dark") }
+    func testClaudeCodeRunningLight() { captureClaudeCodeRunning("light") }
+    func testClaudeCodeRunningDark() { captureClaudeCodeRunning("dark") }
     func testFolderSelectedLight() { captureFolderSelected("light") }
     func testFolderSelectedDark() { captureFolderSelected("dark") }
     func testFolderSessionLight() { captureFolderSession("light") }
@@ -140,8 +144,30 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureWorktreeSelected(_ appearance: String) {
         capture("worktree-selected", appearance) { app in
-            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"])]
+            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"]),
+             .absent(modeMenu(in: app))]
         }
+    }
+
+    private func captureClaudeCodeSetup(_ appearance: String) {
+        capture("claude-code-setup", appearance) { app in
+            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]),
+             .enabled(modeMenu(showing: "", in: app))]
+        }
+    }
+
+    private func captureClaudeCodeRunning(_ appearance: String) {
+        capture("claude-code-running", appearance) { app in
+            [.exists(app.staticTexts[Self.copyReply]), .enabled(app.buttons["Interrupt"]),
+             .enabled(modeMenu(showing: "[, ]+Auto", in: app))]
+        }
+    }
+
+    /// The Mode menu whose label is "Mode" followed by a match of the regular expression mode. By default any mode
+    /// matches, but not the Model menu.
+    private func modeMenu(showing mode: String = "([, ].*)?", in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label MATCHES %@ OR title MATCHES %@", "Mode" + mode, "Mode" + mode)).firstMatch
     }
 
     private func captureNewWorktree(_ appearance: String) {
@@ -248,7 +274,8 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureSessionInProgress(_ appearance: String) {
         capture("session-in-progress", appearance) { app in
-            [.exists(app.staticTexts[Self.progressReply]), .exists(app.buttons["Send"]), .absent(app.buttons["Interrupt"])]
+            [.exists(app.staticTexts[Self.progressReply]), .exists(app.buttons["Send"]), .absent(app.buttons["Interrupt"]),
+             .absent(modeMenu(in: app))]
         }
     }
 

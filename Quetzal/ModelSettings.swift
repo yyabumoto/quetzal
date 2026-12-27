@@ -77,10 +77,13 @@ extension Provider {
 nonisolated struct ModelSettings: Equatable, Sendable {
     var model: String?
     var effort: String?
+    /// The Claude Code permission mode. nil leaves it to the CLI. Not saved.
+    var permissionMode: String?
 
-    init(model: String?, effort: String?) {
+    init(model: String?, effort: String?, permissionMode: String? = nil) {
         self.model = Self.value(model)
         self.effort = Self.value(effort)
+        self.permissionMode = Self.value(permissionMode)
     }
 
     private static func value(_ text: String?) -> String? {
@@ -101,8 +104,9 @@ nonisolated struct ModelSettings: Equatable, Sendable {
 nonisolated struct SessionSettingsDraft {
     var model: String?
     var effort: String?
+    var permissionMode: String?
 
     func settings(defaultModel: String, defaultEffort: String) -> ModelSettings {
-        ModelSettings(model: model ?? defaultModel, effort: effort ?? defaultEffort)
+        ModelSettings(model: model ?? defaultModel, effort: effort ?? defaultEffort, permissionMode: permissionMode)
     }
 }

@@ -62,9 +62,11 @@ final class ChatSessionResumeTests: XCTestCase {
     }
 
     /// A session started on a ControlledAgentClient and ready for a message.
-    private func started(_ queue: ClientQueue) async throws -> ChatSession {
+    private func started(_ queue: ClientQueue, provider: Provider = .codex) async throws -> ChatSession {
         let session = ChatSession(namer: .fallbackOnly, connect: queue.connect)
-        let starting = Task { await session.start(worktree: worktree, settings: settings, executable: executable) }
+        let starting = Task {
+            await session.start(worktree: worktree, settings: settings, executable: executable, provider: provider)
+        }
         try await waitFor { !queue.clients.isEmpty }
         _ = await queue.clients[0].waitForStart()
         await queue.clients[0].resumeStart(.success("thread"))
@@ -373,5 +375,70 @@ final class ChatSessionResumeTests: XCTestCase {
         XCTAssertEqual(session.phase, .interrupting)
         XCTAssertFalse(session.canEditDraft)
         await session.close()
+    }
+
+    func testResumingUsesTheLastPermissionModeOrTheOneChosenSince() async throws {
+        for disconnects in [true, false] {
+            for chosen in [nil, "auto"] as [String?] {
+                let queue = ClientQueue()
+                let session = try await started(queue, provider: .claudeCode)
+                queue.clients[0].emit(.permissionMode("plan"))
+                try await waitFor { session.settings.permissionMode == "plan" }
+                if disconnects {
+                    queue.clients[0].finish(throwing: ClaudeCodeFailure.disconnected)
+                    try await waitFor { session.phase == .disconnected }
+                } else {
+                    await session.closeKeepingRecord()
+                }
+                XCTAssertEqual(session.settings.permissionMode, "plan")
+                if let chosen {
+                    await session.selectPermissionMode(chosen)
+                    XCTAssertEqual(session.settings.permissionMode, chosen)
+                }
+                let sending = Task { await session.send("again", executable: { _ in .found(self.executable) }) }
+                try await waitFor { queue.clients.count == 2 }
+                _ = await queue.clients[1].waitForStart()
+                let resumed = await queue.clients[1].startedSettings
+                XCTAssertEqual(resumed?.permissionMode, chosen ?? "plan", "\(disconnects)")
+                let requested = await queue.clients[0].requestedModes
+                XCTAssertEqual(requested, [])
+                await session.close()
+                _ = await sending.value
+            }
+        }
+    }
+
+    func testPermissionModeFailureAfterClosingIsNotShown() async throws {
+        let queue = ClientQueue()
+        let session = try await started(queue, provider: .claudeCode)
+        let selecting = Task { await session.selectPermissionMode("auto") }
+        _ = await queue.clients[0].waitForModes(1)
+        await session.closeKeepingRecord()
+        await selecting.value
+        XCTAssertNil(session.notice)
+        XCTAssertEqual(session.phase, .closed)
+        XCTAssertNil(session.settings.permissionMode)
+    }
+
+    func testRestoredSessionLeavesThePermissionModeToTheCLI() async throws {
+        let queue = ClientQueue()
+        let session = restored(queue, provider: .claudeCode)
+        XCTAssertNil(session.settings.permissionMode)
+        let sending = Task { await session.send("hello", executable: { _ in .found(self.executable) }) }
+        try await waitFor { queue.clients.count == 1 }
+        let client = queue.clients[0]
+        _ = await client.waitForStart()
+        let resumed = await client.startedSettings
+        XCTAssertEqual(resumed, settings)
+        XCTAssertEqual(session.phase, .resuming)
+        await session.selectPermissionMode("auto")
+        XCTAssertNil(session.settings.permissionMode)
+        let requested = await client.requestedModes
+        XCTAssertEqual(requested, [])
+        client.emit(.permissionMode("plan"))
+        await client.resumeStart(.success("saved-thread"))
+        try await waitFor { session.settings.permissionMode == "plan" }
+        await session.close()
+        _ = await sending.value
     }
 }
