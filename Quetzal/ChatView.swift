@@ -305,9 +305,13 @@ struct SessionStatusLine: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                if let selection { Text(verbatim: selection) }
+            // One Text, because a menu in an app built with the macOS 26 SDK shows only the first of two.
+            Group {
+                if let selection {
+                    Text("\(Text(title)) \(selection)")
+                } else {
+                    Text(title)
+                }
             }
             .lineLimit(1)
         }
