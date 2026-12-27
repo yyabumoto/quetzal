@@ -104,15 +104,17 @@ struct WorktreeSidebar: View {
     private func header(_ entry: RepositoryEntry) -> some View {
         let opening = repositories.openingTarget(of: entry.id)
         return SidebarHeader(title: entry.title, sidebarWidth: width) {
-            Button("New Session", systemImage: "plus") {
-                guard let opening else { return }
-                repositories.setExpanded(entry.id, true)
-                onNewSession(opening)
-            }
+            Button("New Session", systemImage: "plus") { startSession(in: entry) }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .disabled(opening == nil)
             .help(newSessionHelp(entry))
+        }
+        // The List makes one accessibility element of a header, so the button is an action of it.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: entry.title))
+        .accessibilityActions {
+            if opening != nil { Button("New Session") { startSession(in: entry) } }
         }
         .contentShape(Rectangle())
         .draggable(entry.id.rawValue.uuidString)
@@ -120,6 +122,12 @@ struct WorktreeSidebar: View {
         .contextMenu {
             Button("Remove from Sidebar") { onRemove(entry.id) }
         }
+    }
+
+    private func startSession(in entry: RepositoryEntry) {
+        guard let opening = repositories.openingTarget(of: entry.id) else { return }
+        repositories.setExpanded(entry.id, true)
+        onNewSession(opening)
     }
 
     private func newSessionHelp(_ entry: RepositoryEntry) -> LocalizedStringKey {
