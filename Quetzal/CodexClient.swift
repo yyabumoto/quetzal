@@ -107,7 +107,7 @@ actor CodexClient {
         self.worktree = worktree
         let timeout = Task {
             try await Task.sleep(for: .seconds(20))
-            finish(CodexFailure("Codex did not finish starting.Check the executable and try again."))
+            finish(CodexFailure("Codex did not finish starting. Check the executable and try again."))
         }
         defer { timeout.cancel() }
         do {
