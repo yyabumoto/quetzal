@@ -25,11 +25,21 @@ final class ChatSession {
 
     struct Message: Identifiable {
         enum Author: String { case user = "You", codex = "Codex", claude = "Claude", status = "Session" }
+        /// What a row shows other than a message. text holds the thinking, and is empty for a tool call.
+        enum Activity: Equatable { case thinking(isComplete: Bool), tool(ToolCall) }
         let id = UUID()
         let author: Author
         private(set) var text: String
         /// text split into text and command blocks. nil unless the agent wrote it.
         private(set) var content: AgentText?
+        /// nil for messages and notices.
+        private(set) var activity: Activity?
+        /// Whether the row starts with the author's name.
+        fileprivate(set) var showsAuthor = true
+        /// What the user chose. nil until then.
+        fileprivate(set) var userExpanded: Bool?
+        /// Thinking is open until it is complete, unless the user chose otherwise.
+        var isExpanded: Bool { userExpanded ?? (activity == .thinking(isComplete: false)) }
 
         init(author: Author, text: String) {
             self.author = author
@@ -42,6 +52,16 @@ final class ChatSession {
             content = AgentText(message: id, text: text, isComplete: isComplete)
         }
 
+        init(thinking text: String, by author: Author, isComplete: Bool) {
+            self.init(author: author, text: text)
+            activity = .thinking(isComplete: isComplete)
+        }
+
+        init(tool call: ToolCall, by author: Author) {
+            self.init(author: author, text: "")
+            activity = .tool(call)
+        }
+
         mutating func append(_ delta: String) {
             text += delta
             content?.append(delta)
@@ -52,8 +72,27 @@ final class ChatSession {
             content?.finish(with: text)
         }
 
-        mutating func finish() {
+        /// Replaces the thinking. Does nothing once it is complete, so a late delta can't replace the final text.
+        mutating func update(thinking text: String, isComplete: Bool) {
+            guard activity == .thinking(isComplete: false) else { return }
+            self.text = text
+            activity = .thinking(isComplete: isComplete)
+        }
+
+        mutating func update(tool call: ToolCall) {
+            activity = .tool(call)
+        }
+
+        /// Nothing more follows. A tool call that still runs gets the status unfinishedTool.
+        mutating func finish(unfinishedTool: ToolCall.Status) {
             content?.finish()
+            switch activity {
+            case .thinking: activity = .thinking(isComplete: true)
+            case .tool(var call) where call.status == .running:
+                call.status = unfinishedTool
+                activity = .tool(call)
+            default: break
+            }
         }
     }
 
@@ -628,12 +667,28 @@ final class ChatSession {
         namingID = nil
     }
 
-    /// Ends the responses of turn, or of every turn, which can't get more text.
-    private func finishResponses(of turn: String? = nil) {
+    /// Ends the responses, thinking, and tool calls of turn, or of every turn, which can't get more events.
+    private func finishResponses(of turn: String? = nil, unfinishedTools: ToolCall.Status = .stopped) {
         for (key, index) in messageIndices where turn == nil || key.turn == turn {
-            messages[index].finish()
+            messages[index].finish(unfinishedTool: unfinishedTools)
             messageIndices[key] = nil
         }
+    }
+
+    /// Adds the first event of an item. Rows of the agent that include thinking or tool calls share one name.
+    private func append(_ message: Message, for key: ItemKey) {
+        var message = message
+        if let previous = messages.last, previous.author == message.author {
+            message.showsAuthor = previous.activity == nil && message.activity == nil
+        }
+        messageIndices[key] = messages.count
+        messages.append(message)
+    }
+
+    /// Opens or closes the thinking or tool call of a row.
+    func setExpanded(_ isExpanded: Bool, message id: UUID) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].userExpanded = isExpanded
     }
 
     private func began(_ turn: String) {
@@ -653,8 +708,23 @@ final class ChatSession {
             if let index = messageIndices[key] {
                 if final { messages[index].finish(with: text) } else { messages[index].append(text) }
             } else {
-                messageIndices[key] = messages.count
-                messages.append(Message(agent: agent, text: text, isComplete: final))
+                append(Message(agent: agent, text: text, isComplete: final), for: key)
+            }
+        case let .thinking(key, text, final) where key.thread == threadID && !completed.contains(key.turn):
+            began(key.turn)
+            if let index = messageIndices[key] {
+                messages[index].update(thinking: text, isComplete: final)
+            } else {
+                append(Message(thinking: text, by: agent, isComplete: final), for: key)
+            }
+        case .tool(let key, var call) where key.thread == threadID && !completed.contains(key.turn):
+            began(key.turn)
+            // The CLIs report a call the interruption ended as failed, and nothing in the result tells them apart.
+            if call.status == .failed, phase == .interrupting, key.turn == turnID { call.status = .stopped }
+            if let index = messageIndices[key] {
+                messages[index].update(tool: call)
+            } else {
+                append(Message(tool: call, by: agent), for: key)
             }
         case let .approval(request) where request.key.thread == threadID && !completed.contains(request.key.turn):
             if !request.key.turn.isEmpty { began(request.key.turn) }
@@ -671,7 +741,8 @@ final class ChatSession {
             if retrying { notice = message }
         case let .completed(thread, turn, status, error) where thread == threadID:
             guard completed.insert(turn).inserted else { return }
-            finishResponses(of: turn)
+            // A call without a result in a completed turn can still run in the background, so it isn't shown as stopped.
+            finishResponses(of: turn, unfinishedTools: status == "completed" ? .finished : .stopped)
             let resolved = approvals.filter { $0.key.turn == turn || $0.key.turn.isEmpty }.map(\.id)
             approvals.removeAll { resolved.contains($0.id) }
             answering.subtract(resolved)

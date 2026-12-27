@@ -26,13 +26,13 @@ nonisolated struct ConversationGeometry: Equatable {
 final class EndFollowing {
     private enum State: Equatable {
         case following
-        /// The user scrolled up.
-        case away
+        /// The user scrolled up. from is the end at that time, or nil when the conversation didn't follow its end before.
+        case away(from: CGFloat?)
         /// The user opened a row to read it. returns is whether the conversation followed its end before.
         case reading(returns: Bool)
     }
 
-    private var state = State.away
+    private var state = State.away(from: nil)
     /// The last offset, or the end when the conversation was past it. 0 when the conversation fits.
     private var position: CGFloat = 0
     /// The offset where following last put the conversation, or where the user opened a row.
@@ -51,7 +51,7 @@ final class EndFollowing {
             state = .reading(returns: state == .following)
             mark = position
         } else if case .reading(let returns) = state {
-            state = returns && abs(position - mark) <= 1 ? .following : .away
+            state = returns && abs(position - mark) <= 1 ? .following : .away(from: nil)
         }
     }
 
@@ -66,11 +66,13 @@ final class EndFollowing {
             return false
         }
         // A new scroll view starts at the top of a conversation read again.
-        if new == old { state = .away }
+        if new == old { state = .away(from: nil) }
+        // A layout can move the conversation up and put it back, which looks as if the user scrolled up.
+        if state == .away(from: new.end), abs(new.offset - mark) <= 1 { state = .following }
         guard state == .following else { return false }
         if new.offset < old.offset {
             // Rounding moves the offset up by less than a point, so what counts is the distance from mark.
-            if new.end < old.end { mark = new.offset } else if new.offset < mark - 1 { state = .away }
+            if new.end < old.end { mark = new.offset } else if new.offset < mark - 1 { state = .away(from: new.end) }
             return false
         }
         // The content can grow again before scrolling takes effect, so following outlasts isAtEnd.

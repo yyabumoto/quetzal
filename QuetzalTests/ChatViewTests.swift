@@ -3,6 +3,11 @@ import SwiftUI
 import XCTest
 @testable import Quetzal
 
+/// A window that can be ordered in where no screen shows it. macOS would move another one back onto a screen.
+private final class OffScreenWindow: NSWindow {
+    override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+}
+
 @MainActor
 final class ChatViewTests: XCTestCase {
     private let none = NSRange(location: NSNotFound, length: 0)
@@ -11,6 +16,7 @@ final class ChatViewTests: XCTestCase {
     private var window: NSWindow?
 
     override func tearDown() async throws {
+        window?.orderOut(nil)
         window?.contentView = nil
         window = nil
         store.removePersistentDomain(forName: suite)
@@ -26,8 +32,8 @@ final class ChatViewTests: XCTestCase {
 
     /// Puts view in a window that isn't on screen, with settings of its own.
     private func host(_ view: some View, width: CGFloat = 700) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled],
-                              backing: .buffered, defer: true)
+        let window = OffScreenWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled],
+                                     backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view.frame(width: width, height: 600).defaultAppStorage(store))
         self.window = window
@@ -488,6 +494,225 @@ final class ChatViewTests: XCTestCase {
         XCTAssertGreaterThan(offset, 1)
         XCTAssertGreaterThan(roomBelowOutput, 0)
         await session.closeKeepingRecord()
+    }
+
+    // MARK: Thinking and tool calls
+
+    private func key(_ item: String) -> ItemKey { ItemKey(thread: "thread", turn: "turn", item: item) }
+
+    private func call(_ command: String, _ status: ToolCall.Status = .running, result: String = "") -> ToolCall {
+        var call = ToolCall(name: "Bash", arguments: .object(["command": .string(command)]), worktree: nil)
+        call.status = status
+        call.result = ToolText(endOf: result)
+        return call
+    }
+
+    /// Shows a session that runs a turn after the given number of exchanges, whose answers differ in height.
+    private func showTurn(exchanges: Int) async throws -> (session: ChatSession, client: ControlledAgentClient) {
+        let client = ControlledAgentClient()
+        let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "thread", worktree: "/temporary/work", name: "Name")
+        let history = (0..<exchanges).flatMap { index in
+            [HistoryEntry.user("Question \(index)"),
+             .agent(Array(repeating: "Answer \(index) takes a line.", count: [1, 4, 2, 9][index % 4]).joined(separator: "\n\n"))]
+        }
+        let session = ChatSession(restoring: record, settings: ModelSettings(model: nil, effort: nil), namer: .fallbackOnly,
+                                  connect: { _, _ in client }, readHistory: { _, _, _ in history })
+        host(ChatView(session: session))
+        try await waitFor { session.history == .live && self.conversation != nil }
+        let sending = Task { await session.send("more", executable: { _ in .found(URL(fileURLWithPath: "/usr/bin/false")) }) }
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        _ = await client.waitForTurn()
+        await client.resumeTurn(.success("turn"))
+        _ = await sending.value
+        try await settle()
+        return (session, client)
+    }
+
+    /// Conversations that fit, that a few rows make overflow, and long ones.
+    private static let lengths = [0, 1, 2, 3, 12, 13]
+
+    /// A row is found by the progress indicator of its running tool call, which is further to the right the longer the
+    /// command is. Its position is that of the title on screen, unlike the conversation's height, which is an estimate.
+    private enum Title { case opened, last }
+
+    private func frame(of title: Title) -> NSRect? {
+        let range: ClosedRange<CGFloat> = title == .opened ? 150...300 : 301...600
+        return views(NSProgressIndicator.self, in: conversation?.documentView).map { $0.convert($0.bounds, to: nil) }
+            .first { range.contains($0.minX) }
+    }
+
+    private static func command(_ title: Title) -> String { String(repeating: "a", count: title == .opened ? 20 : 40) }
+
+    /// Whether the row added last is in view.
+    private var showsLastRow: Bool {
+        guard let conversation, let frame = frame(of: .last) else { return false }
+        return conversation.convert(conversation.bounds, to: nil).contains(frame)
+    }
+
+    /// Adds running tool calls one after another. The last one is the last row.
+    private func addTools(_ count: Int, named name: String, to client: ControlledAgentClient) async throws {
+        for index in 1...count {
+            client.emit(.tool(key("\(name)\(index)"), call(index == count ? Self.command(.last) : "ls")))
+            try await settle()
+        }
+    }
+
+    /// Ends the last row's tool call, so that frame(of:) finds the next last row.
+    private func endTools(_ count: Int, named name: String, from client: ControlledAgentClient) async throws {
+        client.emit(.tool(key("\(name)\(count)"), call(Self.command(.last), .finished)))
+        try await settle()
+    }
+
+    /// Clicks the disclosure triangle in the row with this title.
+    private func click(_ title: Title) async throws {
+        let frame = try XCTUnwrap(frame(of: title)), window = try XCTUnwrap(window)
+        // SwiftUI handles clicks only in a window that is ordered in.
+        window.alphaValue = 0
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderBack(nil)
+        XCTAssertNil(window.screen)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: Self.padding + 4, y: frame.midY), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+    }
+
+    private func leaves(of view: NSView?) -> [NSView] {
+        guard let view else { return [] }
+        return view.subviews.isEmpty ? [view] : view.subviews.flatMap { leaves(of: $0) }
+    }
+
+    func testActivityStaysInViewAtTheEndOfTheConversation() async throws {
+        for exchanges in Self.lengths {
+            let (session, client) = try await showTurn(exchanges: exchanges)
+            try await addTools(5, named: "a", to: client)
+            XCTAssertTrue(showsLastRow, "Tool calls after \(exchanges) exchanges")
+            try await endTools(5, named: "a", from: client)
+
+            for count in 1...20 {
+                client.emit(.thinking(key("t"), text: (1...count).map { "Thought \($0)" }.joined(separator: "\n"), final: false))
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try await settle()
+            let conversation = try XCTUnwrap(conversation), visible = conversation.convert(conversation.bounds, to: nil)
+            // The thinking is the only text this high.
+            let thinking = try XCTUnwrap(leaves(of: conversation.documentView).first { $0.frame.height > 200 })
+            XCTAssertGreaterThanOrEqual(thinking.convert(thinking.bounds, to: nil).minY, visible.minY,
+                                        "Thinking after \(exchanges) exchanges")
+            client.emit(.thinking(key("t"), text: "Thought", final: true))
+            try await settle()
+            try await addTools(3, named: "b", to: client)
+            XCTAssertTrue(showsLastRow, "Tool calls after thinking and \(exchanges) exchanges")
+            await session.close()
+        }
+    }
+
+    func testActivityDoesntMoveAConversationScrolledUp() async throws {
+        for (exchanges, step) in [(3, 60), (12, 60), (13, 60), (3, 1), (12, 1)] as [(Int, CGFloat)] {
+            let (session, client) = try await showTurn(exchanges: exchanges)
+            try await addTools(5, named: "a", to: client)
+            try await endTools(5, named: "a", from: client)
+            let conversation = try XCTUnwrap(conversation)
+            for _ in 0..<Int(60 / step) {
+                conversation.contentView.scroll(to: NSPoint(x: 0, y: offset - step))
+                conversation.reflectScrolledClipView(conversation.contentView)
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            try await settle()
+            let before = offset
+            client.emit(.thinking(key("t"), text: "One\nTwo", final: false))
+            try await settle()
+            client.emit(.thinking(key("t"), text: "One\nTwo\nThree", final: true))
+            try await addTools(3, named: "b", to: client)
+            try await endTools(3, named: "b", from: client)
+            XCTAssertEqual(offset, before, accuracy: 1, "\(exchanges) exchanges, \(step) points at a time")
+
+            client.emit(.message(key("m"), text: "Answer", final: true))
+            try await settle()
+            try await addTools(2, named: "c", to: client)
+            XCTAssertTrue(showsLastRow, "A reply must scroll to the end after \(exchanges) exchanges.")
+            await session.close()
+        }
+    }
+
+    func testOpeningARowKeepsItsTitleInPlace() async throws {
+        let result = (1...24).map(String.init).joined(separator: "\n")
+        for exchanges in Self.lengths {
+            for rowsBelow in [0, 2] {
+                let message = "\(exchanges) exchanges, \(rowsBelow) rows below"
+                let (session, client) = try await showTurn(exchanges: exchanges)
+                var opened = call(Self.command(.opened))
+                opened.result = ToolText(endOf: result)
+                client.emit(.tool(key("opened"), opened))
+                try await settle()
+                for index in 0..<rowsBelow { client.emit(.tool(key("below\(index)"), call("ls"))) }
+                try await settle()
+                let title = try XCTUnwrap(frame(of: .opened))
+                try await click(.opened)
+                XCTAssertTrue(session.messages.contains { $0.isExpanded }, message)
+                XCTAssertEqual(try XCTUnwrap(frame(of: .opened)).minY, title.minY, accuracy: 1.5, message)
+                for index in 0..<3 {
+                    client.emit(.tool(key("later\(index)"), call("ls")))
+                    try await settle()
+                }
+                XCTAssertEqual(try XCTUnwrap(frame(of: .opened)).minY, title.minY, accuracy: 1.5, "Rows added: \(message)")
+                await session.close()
+            }
+        }
+    }
+
+    func testFollowingResumesAfterReadingARow() async throws {
+        let result = (1...24).map(String.init).joined(separator: "\n")
+        for exchanges in Self.lengths {
+            // The shortest conversation still fits with the row open, so there is nothing to scroll.
+            for way in exchanges == 0 ? ["close", "reply"] : ["scroll", "close", "reply"] {
+                let (session, client) = try await showTurn(exchanges: exchanges)
+                var opened = call(Self.command(.opened))
+                opened.result = ToolText(endOf: result)
+                client.emit(.tool(key("opened"), opened))
+                try await settle()
+                try await click(.opened)
+                XCTAssertTrue(session.messages.contains { $0.isExpanded })
+                switch way {
+                case "scroll":
+                    try await addTools(2, named: "a", to: client)
+                    try await endTools(2, named: "a", from: client)
+                    try await scrollToEnd()
+                case "close":
+                    try await click(.opened)
+                    XCTAssertFalse(session.messages.contains { $0.isExpanded })
+                default:
+                    client.emit(.message(key("m"), text: "Answer", final: true))
+                    try await settle()
+                }
+                try await addTools(4, named: "b", to: client)
+                XCTAssertTrue(showsLastRow, "\(way) after \(exchanges) exchanges")
+                await session.close()
+            }
+        }
+    }
+
+    func testToolResultIsAtMostTwelveLinesHighAndStartsAtItsTop() async throws {
+        var heights: [CGFloat] = []
+        for lines in [12, 40] {
+            let (session, client) = try await showTurn(exchanges: 0)
+            client.emit(.tool(key("a"), call("ls", .finished, result: (1...lines).map(String.init).joined(separator: "\n"))))
+            try await waitFor { session.messages.count == 2 }
+            session.setExpanded(true, message: session.messages[1].id)
+            try await settle()
+            let texts = verticalScrollViews(in: conversation?.documentView)
+            XCTAssertEqual(texts.count, 2, "The input and the result")
+            let shown = try XCTUnwrap(texts.last).contentView.bounds
+            XCTAssertEqual(shown.minY, 0, accuracy: 1)
+            heights.append(shown.height)
+            await session.close()
+        }
+        XCTAssertGreaterThan(heights[0], 100)
+        XCTAssertEqual(heights[1], heights[0], accuracy: 2)
     }
 
     // MARK: Text width

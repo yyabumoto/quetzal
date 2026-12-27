@@ -84,7 +84,9 @@ struct ChatView: View {
                     ForEach(session.messages) { message in
                         let isUser = message.author == .user
                         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-                            Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
+                            if message.showsAuthor {
+                                Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
+                            }
                             content(of: message)
                         }
                         .padding(.leading, isUser ? 32 : 0)
@@ -102,12 +104,13 @@ struct ChatView: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // Keeps the output of a command in the last response in view. defaultScrollAnchor for size changes doesn't
-            // follow it.
+            // Keeps thinking, tool calls, and the output of a command in view. defaultScrollAnchor for size changes doesn't
+            // follow them.
             .onScrollGeometryChange(for: ConversationGeometry.self, of: { ConversationGeometry($0) }) { old, new in
                 if following.update(from: old, to: new) { scroll.scrollTo("bottom", anchor: .bottom) }
             }
-            .onChange(of: session.messages.last?.text) { scrollToEnd(scroll) }
+            // Thinking and tool calls would pull back a user who scrolled up to read, so they only follow the end.
+            .onChange(of: session.messages.last { $0.activity == nil }?.text) { scrollToEnd(scroll) }
             .onChange(of: session.approvals.map(\.id)) { scrollToEnd(scroll) }
         }
     }
@@ -117,7 +120,23 @@ struct ChatView: View {
         scroll.scrollTo("bottom", anchor: .bottom)
     }
 
+    @ViewBuilder
     private func content(of message: ChatSession.Message) -> some View {
+        switch message.activity {
+        case .thinking: ThinkingView(text: message.text, isExpanded: isExpanded(message))
+        case .tool(let call): ToolCallView(call: call, isExpanded: isExpanded(message))
+        case nil: messageContent(of: message)
+        }
+    }
+
+    private func isExpanded(_ message: ChatSession.Message) -> Binding<Bool> {
+        Binding(get: { message.isExpanded }, set: { isExpanded in
+            following.userSetExpanded(isExpanded)
+            session.setExpanded(isExpanded, message: message.id)
+        })
+    }
+
+    private func messageContent(of message: ChatSession.Message) -> some View {
         let isUser = message.author == .user
         return VStack(alignment: isUser ? .trailing : .leading, spacing: 12) {
             if let text = message.content {

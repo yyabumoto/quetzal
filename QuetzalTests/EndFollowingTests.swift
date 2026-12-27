@@ -69,6 +69,27 @@ final class EndFollowingTests: XCTestCase {
         XCTAssertFalse(followsGrowth())
     }
 
+    func testALayoutThatMovesUpAndBackKeepsFollowing() {
+        startAtEnd(141)
+        XCTAssertTrue(move(141, end: 267))
+        XCTAssertFalse(move(213, end: 261))
+        XCTAssertFalse(move(141, end: 261))
+        XCTAssertFalse(move(213, end: 261))
+        XCTAssertFalse(move(213, end: 245))
+        XCTAssertTrue(move(213, end: 298))
+    }
+
+    func testScrollingBackPartOfTheWayDoesntFollow() {
+        for (offset, end) in [(495, 560), (500, 620)] as [(CGFloat, CGFloat)] {
+            startAtEnd()
+            XCTAssertTrue(followsGrowth())
+            XCTAssertFalse(move(440, end: 560))
+            if end != 560 { XCTAssertFalse(move(440, end: end)) }
+            XCTAssertFalse(move(offset, end: end))
+            XCTAssertFalse(followsGrowth(), "\(offset) of \(end)")
+        }
+    }
+
     func testShorterContentKeepsFollowing() {
         startAtEnd()
         XCTAssertTrue(move(500, end: 600))
