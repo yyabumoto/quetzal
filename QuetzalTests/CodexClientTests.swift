@@ -333,8 +333,8 @@ final class CodexClientTests: XCTestCase {
         shell("e3","sleep 30",None,None,None)
         """#)
         XCTAssertEqual(seen.map(describe), [
-            "thinking 1 r1 **Planning the check**", "thinking 1 r1 **Planning the check**\n\n**Listing files**",
-            "thinking 1 r1 **Planning the check**\n\n**Listing files** final",
+            "thinking 1 r1 Planning the check", "thinking 1 r1 Planning the check\n\nListing files",
+            "thinking 1 r1 Planning the check\n\nListing files final",
             "message 1 m1 I'll", "message 1 m1 I'll look. final",
             "tool 1 e1 Shell ls design running", "tool 1 e1 Shell ls design finished: README.md\nupdates.md",
             "tool 1 e2 Shell ls /nonexistent running",
@@ -343,6 +343,37 @@ final class CodexClientTests: XCTestCase {
         ])
         guard case .tool(_, let call)? = seen.last else { return XCTFail("No command") }
         XCTAssertEqual(call.input.text, "$ /bin/zsh -lc 'sleep 30'\ncwd: /work")
+    }
+
+    func testHeadingMarksOfASummaryNeverAppearWhileItStreams() async throws {
+        let parts = ["**Plan**\n\nUse **bold** and 2*3.", "**Next step**"]
+        let seen = try await events(of: #"""
+        parts = \#(try python(parts))
+        for index, part in enumerate(parts):
+            for character in part: summary(index, character)
+        reasoned(summary=parts)
+        """#)
+        let texts = seen.compactMap { if case .thinking(_, let text, _) = $0 { text } else { nil } }
+        let expected = "Plan\n\nUse **bold** and 2*3.\n\nNext step"
+        XCTAssertEqual(texts.last, expected)
+        XCTAssertEqual(texts.dropLast().last, expected)
+        XCTAssertEqual(texts.first, "P")
+        for text in texts { XCTAssertTrue(expected.hasPrefix(text), text) }
+        for (shorter, longer) in zip(texts, texts.dropFirst()) { XCTAssertTrue(longer.hasPrefix(shorter), "\(shorter) lost text") }
+    }
+
+    func testOtherMarksInReasoningStayAsReceived() async throws {
+        for text in ["**Bold** at the start", "**One** and **two**", "**Not closed", "Text\n**Second line**", "*Emphasis*", "****", "*"] {
+            let seen = try await events(of: "summary(0, \(try python([text]))[0])\nreasoned(summary=[])").map(describe)
+            XCTAssertEqual(seen.last, "thinking 1 r \(text) final")
+        }
+        let raw = try await events(of: #"reasoned(content=["**Raw**"])"#).map(describe)
+        XCTAssertEqual(raw, ["thinking 1 r **Raw** final"])
+        let unclosed = try await events(of: #"""
+        summary(0,"**Not closed")
+        summary(1,"**Next**")
+        """#).map(describe)
+        XCTAssertEqual(unclosed, ["thinking 1 r Not closed", "thinking 1 r **Not closed\n\nNext"])
     }
 
     func testReasoningSummaryStreamsInParts() async throws {

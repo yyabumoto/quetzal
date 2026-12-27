@@ -6,16 +6,37 @@ nonisolated struct CodexActivity {
         var summary: [Int64: String] = [:]
         var content: [Int64: String] = [:]
 
-        /// The summary, or the raw reasoning when there is no summary.
-        var text: String {
-            let summary = Self.joined(summary)
+        /// The summary, or the raw reasoning when there is no summary. Unless it is complete, its last part can get more text.
+        func text(isComplete: Bool) -> String {
+            let last = summary.keys.max()
+            let summary = Self.joined(Dictionary(uniqueKeysWithValues: summary.map { index, part in
+                (index, Self.withoutHeadingMarks(Self.trimmed(part), isComplete: isComplete || index != last))
+            }))
             return summary.isEmpty ? Self.joined(content) : summary
         }
 
-        private static func joined(_ parts: [Int64: String]) -> String {
-            parts.sorted { $0.key < $1.key }.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        /// Removes the "**" around the first line, which Codex uses for headings. While the line can still get its closing
+        /// marks, they are left out before they are known to be a pair, so that they don't appear and disappear.
+        private static func withoutHeadingMarks(_ part: String, isComplete: Bool) -> String {
+            let end = part.firstIndex(where: \.isNewline) ?? part.endIndex
+            let canGrow = !isComplete && end == part.endIndex
+            if canGrow, part == "*" { return "" }
+            guard part.hasPrefix("**") else { return part }
+            var line = part[..<end].dropFirst(2)
+            while line.last?.isWhitespace == true { line.removeLast() }
+            if let closing = line.firstRange(of: "**") {
+                guard closing.lowerBound > line.startIndex, closing.upperBound == line.endIndex else { return part }
+                return String(line[..<closing.lowerBound] + part[closing.upperBound...])
+            }
+            guard canGrow else { return part }
+            return String(line.last == "*" ? line.dropLast() : line)
         }
+
+        private static func joined(_ parts: [Int64: String]) -> String {
+            parts.sorted { $0.key < $1.key }.map { trimmed($0.value) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+
+        private static func trimmed(_ part: String) -> String { part.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     private var reasoning: [ItemKey: Reasoning] = [:]
@@ -59,7 +80,7 @@ nonisolated struct CodexActivity {
         case "item/completed" where item["type"].text == "reasoning":
             let streamed = reasoning.removeValue(forKey: key)
             let complete = Reasoning(summary: Self.parts(item["summary"]), content: Self.parts(item["content"]))
-            return thinking(key, complete.text.isEmpty ? streamed : complete, final: true)
+            return thinking(key, complete.text(isComplete: true).isEmpty ? streamed : complete, final: true)
         case "item/completed":
             let output = outputs.removeValue(forKey: key)
             fileChanges.remove(key)
@@ -80,7 +101,7 @@ nonisolated struct CodexActivity {
     }
 
     private func thinking(_ key: ItemKey, _ reasoning: Reasoning?, final: Bool) -> [AgentEvent] {
-        guard let text = reasoning?.text, !text.isEmpty else { return [] }
+        guard let text = reasoning?.text(isComplete: final), !text.isEmpty else { return [] }
         return [.thinking(key, text: text, final: final)]
     }
 
