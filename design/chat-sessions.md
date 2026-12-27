@@ -42,6 +42,7 @@
 - While sending, running, or interrupting a request, **Interrupt** appears in the same position. The button is enabled when a request is running and Quetzal can identify it. The composer is disabled until the request ends, unless the request sends only the results of commands: then the next message can be typed meanwhile and sent once the request ends. Failed and interrupted requests produce a notice in the conversation.
 - A new message, more text in the last one, and an approval scroll the conversation to its end. While its end is in view, the conversation also follows the output of commands as it grows. Scrolling up stops that.
 - **Text width** in the **Appearance** section of **Settings** limits how wide the conversation, the composer, and the status line grow: **Narrow** (640 points), **Normal** (800 points, the default), **Wide** (1040 points), or **Full** (no limit). They are centered in the chat view and line up. When the chat view is narrower than that, they fill it. The header and the dividers always span the chat view. A change applies to open sessions at once and is kept after Quetzal quits. The setup screen doesn't use this setting.
+- The open **Model**, **Effort**, and **Mode** menus below the composer have a checkmark on the current choice, and none when nothing is chosen.
 
 ### Change the permission mode
 

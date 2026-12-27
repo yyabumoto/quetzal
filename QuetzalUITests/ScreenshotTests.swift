@@ -136,6 +136,18 @@ final class ScreenshotTests: XCTestCase {
     func testTextWidthFullLight() { captureTextWidth("full", "light") }
     func testTextWidthFullDark() { captureTextWidth("full", "dark") }
 
+    func testModelMenuLight() { captureModelMenu("light") }
+    func testModelMenuDark() { captureModelMenu("dark") }
+
+    func testEffortMenuLight() { captureEffortMenu("light") }
+    func testEffortMenuDark() { captureEffortMenu("dark") }
+
+    func testModeMenuLight() { captureModeMenu("light") }
+    func testModeMenuDark() { captureModeMenu("dark") }
+
+    func testModeMenuNothingChosenLight() { captureModeMenuNothingChosen("light") }
+    func testModeMenuNothingChosenDark() { captureModeMenuNothingChosen("dark") }
+
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
             [.exists(app.buttons["Open Folder…"]),
@@ -168,8 +180,50 @@ final class ScreenshotTests: XCTestCase {
     /// The Mode menu whose label is "Mode" followed by a match of the regular expression mode. By default any mode
     /// matches, but not the Model menu.
     private func modeMenu(showing mode: String = "([, ].*)?", in app: XCUIApplication) -> XCUIElement {
+        composerMenu("Mode" + mode, in: app)
+    }
+
+    /// The menu below the composer whose label matches the regular expression label.
+    private func composerMenu(_ label: String, in app: XCUIApplication) -> XCUIElement {
         app.windows.firstMatch.descendants(matching: .any)
-            .matching(NSPredicate(format: "label MATCHES %@ OR title MATCHES %@", "Mode" + mode, "Mode" + mode)).firstMatch
+            .matching(NSPredicate(format: "label MATCHES %@ OR title MATCHES %@", label, label)).firstMatch
+    }
+
+    private func captureModelMenu(_ appearance: String) {
+        captureComposerMenu("Model", choosing: "sonnet", among: ["opus", "sonnet", "haiku"], appearance)
+    }
+
+    private func captureEffortMenu(_ appearance: String) {
+        captureComposerMenu("Effort", choosing: "medium", among: ["low", "medium", "high"], appearance)
+    }
+
+    private func captureModeMenu(_ appearance: String) {
+        captureComposerMenu("Mode", choosing: "Auto", among: Self.modes, appearance)
+    }
+
+    private func captureModeMenuNothingChosen(_ appearance: String) {
+        capture("claude-code-setup", appearance, named: "mode-menu-nothing-chosen",
+                opening: { self.modeMenu(showing: "", in: $0) }) { app in
+            Self.modes.map { .enabled(app.menuItems[$0]) }
+        }
+    }
+
+    private static let modes = ["Default", "Auto", "Accept Edits", "Plan"]
+
+    /// Chooses item in a menu below the composer and opens the menu again. The setup screen is used because its menus
+    /// open inside the window. The checkmark is only in the screenshot: XCUIElement doesn't tell whether an item has one.
+    private func captureComposerMenu(_ title: String, choosing item: String, among items: [String], _ appearance: String) {
+        capture("claude-code-setup", appearance, named: title.lowercased() + "-menu", opening: { app in
+            let menu = self.composerMenu(title, in: app)
+            XCTAssertTrue(menu.waitForExistence(timeout: 10), "There is no \(title) menu.")
+            menu.click()
+            let choice = app.menuItems[item]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "The \(title) menu has no \(item).")
+            choice.click()
+            return self.composerMenu("\(title)[, ]+\(item)", in: app)
+        }) { app in
+            items.map { .enabled(app.menuItems[$0]) }
+        }
     }
 
     private func captureNewWorktree(_ appearance: String) {
@@ -206,7 +260,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     private func captureWorktreeMenu(_ appearance: String) {
-        capture("worktree-menu", appearance, opening: "New Worktree") { app in
+        capture("worktree-menu", appearance, opening: { $0.windows.firstMatch.menuButtons["New Worktree"] }) { app in
             [.enabled(app.menuItems["quetzal-sidebar"]), .disabled(app.menuItems["quetzal-old-experiment"])]
         }
     }
@@ -219,7 +273,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     private func captureFolderMenu(_ appearance: String) {
-        capture("folder-menu", appearance, opening: "quetzal") { app in
+        capture("folder-menu", appearance, opening: { $0.windows.firstMatch.menuButtons["quetzal"] }) { app in
             [.enabled(app.menuItems["research"]), .disabled(app.menuItems["dotfiles"]),
              .disabled(app.menuItems["old-project"]), .enabled(app.menuItems["Open Folder…"])]
         }
@@ -613,29 +667,31 @@ final class ScreenshotTests: XCTestCase {
     private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
                                       "-NSTextInsertionPointBlinkPeriodOff", "0"]
 
-    /// menu is the title of a pop-up menu to open before waiting for the conditions.
-    private func capture(_ scenario: String, _ appearance: String, opening menu: String? = nil,
+    /// name is the screenshot's name, by default the scenario. menu finds a menu to open before waiting for the conditions.
+    private func capture(_ scenario: String, _ appearance: String, named name: String? = nil,
+                         opening menu: ((XCUIApplication) -> XCUIElement)? = nil,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
+        let name = name ?? scenario
         let app = XCUIApplication()
         app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
                                "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
                                "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
         app.launch()
         if let menu {
-            let button = app.windows.firstMatch.menuButtons[menu]
-            XCTAssertTrue(button.waitForExistence(timeout: 10), "\(scenario)-\(appearance) has no \(menu) menu")
+            let button = menu(app)
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name)-\(appearance) has no menu to open")
             button.click()
         }
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
-                      "\(scenario)-\(appearance) did not reach its final state")
+                      "\(name)-\(appearance) did not reach its final state")
         let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
-        attachment.name = "\(scenario)-\(appearance)"
+        attachment.name = "\(name)-\(appearance)"
         attachment.lifetime = .keepAlways
         add(attachment)
         app.terminate()
-        XCTAssertTrue(settled, "\(scenario)-\(appearance) kept changing for 5 seconds with \(excluded) progress frames "
+        XCTAssertTrue(settled, "\(name)-\(appearance) kept changing for 5 seconds with \(excluded) progress frames "
                       + "excluded; the attached screenshot may be mid-animation")
     }
 
