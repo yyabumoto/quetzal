@@ -38,7 +38,7 @@ nonisolated enum WorkTarget: Sendable {
 }
 
 nonisolated extension RepositoryWorktrees {
-    /// The target of a row. A session row's target is its worktree. A folder outside Git has no New Worktree.
+    /// The target of an item. A session's target is its worktree. A folder outside Git has no New Worktree.
     func target(for item: WorktreeListItem, in id: RepositoryID) -> WorkTarget? {
         guard item.repository == id else { return nil }
         switch item {
@@ -195,7 +195,7 @@ final class WorktreeSessionStart {
         !isStarting && unavailableReason == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Selects a worktree or New Worktree row and shows its setup screen.
+    /// Chooses a worktree, New Worktree, or a folder outside Git, and shows the setup screen.
     func request(_ next: WorkTarget) {
         guard !isStarting else { return }
         opening = nil
@@ -212,7 +212,7 @@ final class WorktreeSessionStart {
         if let next { request(next) }
     }
 
-    /// Selects a session row. target is the row's worktree.
+    /// Selects a session. target is its worktree.
     func selectSession(_ id: SessionID, in next: WorkTarget) {
         guard !isStarting else { return }
         opening = nil
@@ -268,7 +268,7 @@ final class WorktreeSessionStart {
 
     /// Call whenever repositories.version changes. Updates hasRepository and clears target, error, and removal when
     /// their repository is gone, and otherwise rebuilds the target from its repository's current list unless starting.
-    /// Also clears them when the folder became a repository or stopped being one and no longer lists the target's row.
+    /// Also clears them when the folder became a repository or stopped being one and no longer lists the target.
     /// If startup began in a removed repository, cancels it. Clears the selected session when its row is no longer
     /// listed. Then re-evaluates a waiting restoration.
     func repositoriesChanged(_ repositories: RepositoryList, sessions: SessionStore) {

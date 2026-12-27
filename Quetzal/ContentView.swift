@@ -43,7 +43,6 @@ struct ContentView: View {
         NavigationSplitView {
             WorktreeSidebar(repositories: repositories, sessions: sessions, selectedItem: worktreeStart.selectedItem,
                             onStartNew: { worktreeStart.requestNewSession(in: repositories) },
-                            onSelect: { worktreeStart.request($0) },
                             onSelectSession: { worktreeStart.selectSession($0, in: $1) },
                             onNewSession: { worktreeStart.request($0) },
                             onCloseSession: closeSession,
@@ -403,6 +402,7 @@ struct StartView: View {
                         case .removed, nil: EmptyView()
                         }
                         targetDescription.foregroundStyle(.secondary)
+                        ForEach(worktreeNotes, id: \.self) { Text($0).foregroundStyle(.secondary) }
                     }
                 }
                 .padding()
@@ -434,6 +434,25 @@ struct StartView: View {
                 }
             }
         }
+    }
+
+    /// What the worktree menu can't show, other than the reason in the target's description.
+    private var worktreeNotes: [String] {
+        guard let repository = state.target?.repository else { return [] }
+        var notes: [String] = []
+        if !repository.entries.contains(where: { !$0.isPrunable }) {
+            notes.append("This repository has no available worktrees.")
+        }
+        switch repository.mainLocation {
+        case .gitCandidate:
+            notes.append("The worktree menu uses the main path reported by Git. If the main checkout is elsewhere, "
+                         + "open that folder directly.")
+        case .unavailable where state.unavailableReason == nil:
+            notes.append("Git could not locate the main worktree. To select it, open its folder directly.")
+        case .unavailable, .bare, .confirmed, .notGit:
+            break
+        }
+        return notes
     }
 
     private func newWorktreeDescription(_ support: NewWorktreeSupport) -> String {

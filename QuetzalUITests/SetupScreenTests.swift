@@ -1,6 +1,6 @@
 import XCTest
 
-/// Choosing where a session starts, on the setup screen and with the sidebar's New Session.
+/// Choosing where a session starts, on the setup screen and in the sidebar, and ordering the sessions there.
 @MainActor
 final class SetupScreenTests: XCTestCase {
     private static let newWorktree =
@@ -30,10 +30,38 @@ final class SetupScreenTests: XCTestCase {
         let app = launch("session-running")
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["Interrupt"].waitForExistence(timeout: 10))
-        app.windows.firstMatch.buttons["New Session"].click()
+        app.windows.firstMatch.staticTexts["New Session"].click()
         XCTAssertTrue(app.staticTexts[Self.newWorktree].waitForExistence(timeout: 5))
         XCTAssertTrue(app.windows.firstMatch.menuButtons["quetzal"].exists)
         XCTAssertFalse(app.buttons["Interrupt"].exists)
+    }
+
+    func testHeaderButtonStartsInItsRepository() {
+        let app = launch("session-running")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Interrupt"].waitForExistence(timeout: 10))
+        // The List folds a header and its button into one accessibility element, so the button is clicked by position.
+        // The header of dotfiles comes after New Session, the header of quetzal, and its four sessions.
+        let header = app.outlines["Sidebar"].outlineRows.element(boundBy: 6)
+        let button = header.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -37, dy: 0))
+        button.hover()
+        XCTAssertTrue(app.disclosureTriangles.firstMatch.waitForExistence(timeout: 5))
+        button.click()
+        XCTAssertTrue(app.windows.firstMatch.menuButtons["dotfiles"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Interrupt"].exists)
+    }
+
+    func testDraggingReordersSessionsAcrossWorktrees() {
+        let app = launch("session-running")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Interrupt"].waitForExistence(timeout: 10))
+        let moved = app.staticTexts["Review PR #46"].firstMatch
+        let target = app.staticTexts["Review the Copy button change"].firstMatch
+        XCTAssertGreaterThan(moved.frame.minY, target.frame.minY)
+        moved.click(forDuration: 0.5, thenDragTo: target)
+        let reordered = expectation(for: NSPredicate { _, _ in moved.frame.minY < target.frame.minY }, evaluatedWith: nil)
+        wait(for: [reordered], timeout: 5)
+        XCTAssertTrue(app.buttons["Interrupt"].exists, "Moving a session doesn't select it.")
     }
 
     private func launch(_ scenario: String) -> XCUIApplication {

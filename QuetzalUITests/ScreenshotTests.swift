@@ -25,6 +25,8 @@ final class ScreenshotTests: XCTestCase {
     func testNewWorktreeUnavailableDark() { captureNewWorktreeUnavailable("dark") }
     func testWorktreeMenuLight() { captureWorktreeMenu("light") }
     func testWorktreeMenuDark() { captureWorktreeMenu("dark") }
+    func testMainWorktreeUnknownLight() { captureMainWorktreeUnknown("light") }
+    func testMainWorktreeUnknownDark() { captureMainWorktreeUnknown("dark") }
     func testFolderMenuLight() { captureFolderMenu("light") }
     func testFolderMenuDark() { captureFolderMenu("dark") }
     func testStartingLight() { captureStarting("light") }
@@ -144,14 +146,14 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureWorktreeSelected(_ appearance: String) {
         capture("worktree-selected", appearance) { app in
-            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"]),
+            [.exists(app.staticTexts["/Users/example/Developer/quetzal"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"]),
              .absent(modeMenu(in: app))]
         }
     }
 
     private func captureClaudeCodeSetup(_ appearance: String) {
         capture("claude-code-setup", appearance) { app in
-            [.exists(app.staticTexts["quetzal-sidebar"]), .enabled(app.buttons["Send"]),
+            [.exists(app.staticTexts["/Users/example/Developer/quetzal"]), .enabled(app.buttons["Send"]),
              .enabled(modeMenu(showing: "", in: app))]
         }
     }
@@ -209,6 +211,13 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    private func captureMainWorktreeUnknown(_ appearance: String) {
+        capture("main-worktree-unknown", appearance) { app in
+            [.exists(app.staticTexts["Git could not locate the main worktree. To select it, open its folder directly."]),
+             .enabled(app.buttons["Send"])]
+        }
+    }
+
     private func captureFolderMenu(_ appearance: String) {
         capture("folder-menu", appearance, opening: "quetzal") { app in
             [.enabled(app.menuItems["research"]), .disabled(app.menuItems["dotfiles"]),
@@ -262,7 +271,6 @@ final class ScreenshotTests: XCTestCase {
             [.exists(app.staticTexts[Self.launchFailure]),
              .exists(staticText("Kept \(Self.newWorktree) and branch feat/copy-agent-message because the worktree "
                                 + "has changes.", in: app)),
-             .exists(app.staticTexts["copy-agent-message"]),
              .enabled(app.buttons["Send"])]
         }
     }
@@ -409,7 +417,7 @@ final class ScreenshotTests: XCTestCase {
         capture("session-running", appearance) { app in
             [.exists(app.staticTexts[Self.copyReply]), .enabled(app.buttons["Interrupt"]),
              .exists(app.images["Waiting for Approval"]), .exists(app.images["Disconnected"]),
-             .exists(app.staticTexts["Review PR #46"]), .absent(app.staticTexts["Update the shell prompt"])]
+             .exists(app.staticTexts["Review PR #46"]), .exists(app.staticTexts["Update the shell prompt"])]
         }
     }
 
@@ -421,12 +429,14 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureSessionDisconnected(_ appearance: String) {
         capture("session-disconnected", appearance) { app in
-            // The List folds each worktree row into one accessibility element, so the row's + button isn't exposed.
-            // The only New Session button is the sidebar's, not one in the chat header.
+            // The only New Session buttons are the sidebar's, left of the composer.
             [.exists(app.staticTexts["The CLI disconnected. Sending a message resumes this session."]),
              .enabled(composer(app)), .exists(app.buttons["Send"]),
              
-             Condition { app.windows.firstMatch.buttons.matching(identifier: "New Session").count == 1 }]
+             Condition {
+                 let buttons = app.windows.firstMatch.buttons.matching(identifier: "New Session").allElementsBoundByIndex
+                 return buttons.allSatisfy { $0.frame.maxX < self.composer(app).frame.minX }
+             }]
         }
     }
 

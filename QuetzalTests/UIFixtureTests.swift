@@ -248,6 +248,14 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.worktreeStart.draft, "")
     }
 
+    func testMainWorktreeUnknown() async {
+        let models = await prepared(.mainWorktreeUnknown)
+        XCTAssertEqual(models.worktreeStart.selectedItem,
+                       models.repositoryID.map { .worktree($0, UIFixture.sidebarWorktree) })
+        XCTAssertEqual(models.worktreeStart.target?.repository.mainLocation, .unavailable)
+        XCTAssertTrue(models.worktreeStart.canSend)
+    }
+
     func testFolderMenu() async {
         let models = await prepared(.folderMenu)
         let repositories = models.repositories
@@ -497,18 +505,13 @@ final class UIFixtureTests: XCTestCase {
 
     func testSessionListScenariosShareTheMockupList() async throws {
         let models = await prepared(.sessionRunning)
-        let copy = GitWorktree(directory: UIFixture.copyWorktree, isPrunable: false)
-        let main = GitWorktree(directory: UIFixture.folder, isPrunable: false)
-        let dotfiles = GitWorktree(directory: UIFixture.dotfiles, isPrunable: false)
-        let quetzalIdentity = UIFixture.repository.identity
-        let dotfilesIdentity = UIFixture.repository(at: UIFixture.dotfiles).identity
-        XCTAssertEqual(models.sessions.records(in: copy, repositoryIdentity: quetzalIdentity).map(\.name),
-                       [UIFixture.runningName, UIFixture.approvalName, UIFixture.disconnectedName])
-        XCTAssertEqual(models.sessions.records(in: main, repositoryIdentity: quetzalIdentity).map(\.name), [UIFixture.closedName])
-        XCTAssertEqual(models.sessions.records(in: dotfiles, repositoryIdentity: dotfilesIdentity).map(\.name),
+        let quetzal = models.sessions.listed(in: UIFixture.repositoryWithSessions)
+        XCTAssertEqual(quetzal.map(\.record.name),
+                       [UIFixture.runningName, UIFixture.approvalName, UIFixture.disconnectedName, UIFixture.closedName])
+        XCTAssertEqual(quetzal.map(\.worktree.directory),
+                       [UIFixture.copyWorktree, UIFixture.copyWorktree, UIFixture.copyWorktree, UIFixture.folder])
+        XCTAssertEqual(models.sessions.listed(in: UIFixture.repository(at: UIFixture.dotfiles)).map(\.record.name),
                        [UIFixture.dotfilesName])
-        XCTAssertFalse(models.sessions.isExpanded(dotfiles))
-        XCTAssertTrue(models.sessions.isExpanded(copy))
         let ids = models.sessions.records.map(\.id)
         XCTAssertEqual(ids.map(models.sessions.rowState).sorted { "\($0)" < "\($1)" },
                        [.disconnected, .none, .none, .running, .waitingForApproval].sorted { "\($0)" < "\($1)" })

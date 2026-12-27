@@ -9,6 +9,13 @@ enum SessionRowState: Equatable {
     case disconnected
 }
 
+/// A session in the list of a repository or folder outside Git, and the worktree it runs in.
+struct ListedSession: Identifiable {
+    let record: SessionRecord
+    let worktree: GitWorktree
+    var id: SessionID { record.id }
+}
+
 /// Every session of the app, shared by all windows, and the index that saves them.
 @MainActor @Observable
 final class SessionStore {
@@ -16,8 +23,6 @@ final class SessionStore {
     private(set) var records: [SessionRecord] = []
     /// Why the index couldn't be read. nil when it was read.
     private(set) var loadProblem: String?
-    /// Worktree folders whose rows are collapsed, shared by all windows and not saved.
-    private var collapsed: Set<String> = []
 
     @ObservationIgnored private let index: SessionIndex?
     @ObservationIgnored private let makeSession: (SessionRecord) -> ChatSession
@@ -38,15 +43,26 @@ final class SessionStore {
         }
     }
 
-    /// The sessions listed under worktree. An unavailable worktree lists none. Sessions started in the folder outside
+    /// The sessions of worktree. An unavailable worktree lists none. Sessions started in the folder outside
     /// Git stay listed after it becomes a repository's worktree.
     func records(in worktree: GitWorktree, repositoryIdentity: OpenedFolderIdentity) -> [SessionRecord] {
         guard !worktree.isPrunable else { return [] }
         let folder = worktree.resolvedDirectory.path
-        return records.filter {
-            $0.worktree == folder && (memoryOnly.contains($0.id)
-                || $0.repositoryIdentity.map(OpenedFolderIdentity.repository) == repositoryIdentity)
+        return records.filter { $0.worktree == folder && belongs($0, to: repositoryIdentity) }
+    }
+
+    /// The sessions of all available worktrees of repository, or of its folder outside Git, in one order.
+    func listed(in repository: RepositoryWorktrees) -> [ListedSession] {
+        let worktrees = Dictionary(repository.entries.filter { !$0.isPrunable }.map { ($0.resolvedDirectory.path, $0) },
+                                   uniquingKeysWith: { first, _ in first })
+        return records.compactMap { record in
+            guard let worktree = worktrees[record.worktree], belongs(record, to: repository.identity) else { return nil }
+            return ListedSession(record: record, worktree: worktree)
         }
+    }
+
+    private func belongs(_ record: SessionRecord, to identity: OpenedFolderIdentity) -> Bool {
+        memoryOnly.contains(record.id) || record.repositoryIdentity.map(OpenedFolderIdentity.repository) == identity
     }
 
     func record(_ id: SessionID) -> SessionRecord? {
@@ -74,7 +90,7 @@ final class SessionStore {
         }
     }
 
-    /// Adds a session whose first request was accepted at the bottom of its worktree, saves the index unless the
+    /// Adds a session whose first request was accepted at the top of its repository's list, saves the index unless the
     /// session is outside Git, and returns its ID. nil when the session has no CLI session ID or worktree.
     @discardableResult
     func adopt(_ session: ChatSession, in repository: RepositoryID,
@@ -88,7 +104,7 @@ final class SessionStore {
                                    worktree: Self.folder(worktree), repositoryIdentity: identity, name: session.title)
         // Not observed, so it is set before records.
         if identity == nil { memoryOnly.insert(record.id) }
-        records.append(record)
+        records.insert(record, at: 0)
         sessions[record.id] = session
         launchRepository[record.id] = repository
         watchTitle(of: session, id: record.id)
@@ -107,31 +123,20 @@ final class SessionStore {
         return (current, id)
     }
 
-    /// Moves id to just before target, or to the bottom of its worktree when target is nil.
-    /// Does nothing when target is in another worktree.
-    func move(_ id: SessionID, before target: SessionID?) {
-        guard id != target, let moved = record(id),
-              moved.repositoryIdentity != nil || memoryOnly.contains(id) else { return }
-        if let target {
-            guard let destination = record(target), isListedTogether(destination, moved) else { return }
-        }
+    /// Moves id to just before target, or to the bottom of repository's list when target is nil. Its worktree stays the
+    /// same. Does nothing unless both are listed in repository.
+    func move(_ id: SessionID, before target: SessionID?, in repository: RepositoryWorktrees) {
+        let listed = listed(in: repository).map(\.id)
+        guard id != target, listed.contains(id), target.map(listed.contains) != false, let moved = record(id) else { return }
+        let last = listed.last { $0 != id }
         records.removeAll { $0.id == id }
-        let destination: Int
-        if let target {
-            guard let index = records.firstIndex(where: { $0.id == target }) else { return }
-            destination = index
+        let destination = if let target {
+            records.firstIndex { $0.id == target }
         } else {
-            destination = (records.lastIndex { isListedTogether($0, moved) }).map { $0 + 1 } ?? records.endIndex
+            records.firstIndex { $0.id == last }.map { $0 + 1 }
         }
-        records.insert(moved, at: destination)
+        records.insert(moved, at: destination ?? records.endIndex)
         save(after: id)
-    }
-
-    /// Whether two sessions can be listed under the same row.
-    private func isListedTogether(_ first: SessionRecord, _ second: SessionRecord) -> Bool {
-        guard first.worktree == second.worktree else { return false }
-        if memoryOnly.contains(first.id) || memoryOnly.contains(second.id) { return true }
-        return first.repositoryIdentity != nil && first.repositoryIdentity == second.repositoryIdentity
     }
 
     /// Close Session: stops the CLI and keeps the row and the index entry.
@@ -192,19 +197,6 @@ final class SessionStore {
         let closing = sessions.values.filter(\.isActive).map { $0.closeKeepingRecordImmediately() }
         await withTaskGroup(of: Void.self) { group in
             for task in closing { group.addTask { await task.value } }
-        }
-    }
-
-    /// Worktree rows start expanded.
-    func isExpanded(_ worktree: GitWorktree) -> Bool {
-        !collapsed.contains(worktree.resolvedDirectory.path)
-    }
-
-    func setExpanded(_ worktree: GitWorktree, _ isExpanded: Bool) {
-        if isExpanded {
-            collapsed.remove(worktree.resolvedDirectory.path)
-        } else {
-            collapsed.insert(worktree.resolvedDirectory.path)
         }
     }
 
