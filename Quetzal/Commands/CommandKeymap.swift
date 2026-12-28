@@ -161,7 +161,7 @@ struct KeyBinding {
         if context.surface == .composer, stroke == KeyStroke(.escape) {
             return owner != .builtIn || commandID.rawValue != "quetzal.sidebar.focus" || repeatRule != .suppress
         }
-        return stroke.isNativeTextKey(in: context)
+        return owner == .builtIn && stroke.isNativeTextKey(in: context)
     }
 }
 
@@ -202,12 +202,12 @@ extension KeyStroke {
 @MainActor
 extension CommandRegistry {
     /// Returns true when the matching binding owns the event, including unavailable and suppressed actions.
+    /// A contribution's binding takes priority over a built-in one.
     func route(_ stroke: KeyStroke, repeating: Bool, focus: KeyFocus, in scene: CommandScene) -> Bool {
         let context = focus.context
-        guard scene.isLive, scene.kind == context.scene,
-              let installed = bindings.first(where: {
-                  $0.binding.stroke == stroke && $0.contexts.contains(context)
-              }) else { return false }
+        guard scene.isLive, scene.kind == context.scene else { return false }
+        let matches = bindings.filter { $0.binding.stroke == stroke && $0.contexts.contains(context) }
+        guard let installed = matches.first(where: { $0.owner != .builtIn }) ?? matches.first else { return false }
         let binding = installed.binding
         let composerEscape = context.surface == .composer && stroke == KeyStroke(.escape)
         guard !repeating || binding.repeatRule == .allow else { return !composerEscape }
