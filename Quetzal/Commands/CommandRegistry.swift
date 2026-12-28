@@ -203,7 +203,10 @@ final class CommandRegistry {
             guard command.definition.argumentType == binding.argumentType else {
                 throw CommandRegistrationError.wrongBindingArguments(binding.commandID)
             }
-            let scoped = KeyContext.valid.filter(binding.scope.matches)
+            // A focused terminal keeps every key that only a built-in binding matches.
+            let scoped = KeyContext.valid.filter {
+                binding.scope.matches($0) && (owner != .builtIn || $0.surface != .terminal)
+            }
             let contexts = scoped.filter { command.definition.scene.runs(in: $0.scene) }
             guard !contexts.isEmpty, owner != .builtIn || contexts.count == scoped.count else {
                 throw CommandRegistrationError.invalidScope(binding.commandID)

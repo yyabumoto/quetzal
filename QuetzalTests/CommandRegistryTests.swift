@@ -333,6 +333,25 @@ final class CommandRegistryTests: XCTestCase {
         }
     }
 
+    func testBuiltInBindingNeverAppliesInATerminal() throws {
+        let registry = CommandRegistry()
+        let builtIn = CommandID(rawValue: "quetzal.sidebar.example")
+        let key = KeyStroke(.up)
+        XCTAssertThrowsError(try registry.registerBuiltIns(CommandContribution(
+            commands: [integerCommand(builtIn)],
+            bindings: [integerBinding(key, KeyScope(scenes: [.mainWindow], surfaces: [.terminal]), builtIn)]
+        ))) {
+            XCTAssertEqual($0 as? CommandRegistrationError, .invalidScope(builtIn))
+        }
+        try registry.registerBuiltIns(CommandContribution(
+            commands: [integerCommand(builtIn)],
+            bindings: [integerBinding(key, KeyScope(scenes: [.mainWindow], surfaces: [.other, .terminal]), builtIn)]
+        ))
+        let scene = CommandScene(.mainWindow)
+        XCTAssertTrue(registry.route(key, repeating: false, focus: main(.other), in: scene))
+        XCTAssertFalse(registry.route(key, repeating: false, focus: main(.terminal), in: scene))
+    }
+
     func testLaterContributionLosesOnlyItsConflictingBinding() throws {
         let registry = CommandRegistry()
         let task = CommandID(rawValue: "example.tasks.open")
