@@ -28,6 +28,9 @@ nonisolated struct CommandOwner: Hashable, Sendable {
 
 enum CommandSceneKind: CaseIterable, Hashable, Sendable {
     case application, mainWindow, settingsWindow
+
+    /// Whether a command defined for this kind runs in scene. An application command runs in every scene.
+    func runs(in scene: Self) -> Bool { self == .application || self == scene }
 }
 
 @MainActor
@@ -149,6 +152,8 @@ final class CommandRegistry {
         let owner: CommandOwner
         let instance: UUID
         let binding: KeyBinding
+        /// Where the binding applies: the places in its scope where its command runs.
+        let contexts: [KeyContext]
     }
 
     private var registrations: [CommandOwner: Registration] = [:]
@@ -191,19 +196,20 @@ final class CommandRegistry {
             guard command.definition.argumentType == binding.argumentType else {
                 throw CommandRegistrationError.wrongBindingArguments(binding.commandID)
             }
-            let contexts = KeyContext.valid.filter(binding.scope.matches)
-            guard !contexts.isEmpty, contexts.allSatisfy({ $0.scene == command.definition.scene }) else {
+            let scoped = KeyContext.valid.filter(binding.scope.matches)
+            let contexts = scoped.filter { command.definition.scene.runs(in: $0.scene) }
+            guard !contexts.isEmpty, owner != .builtIn || contexts.count == scoped.count else {
                 throw CommandRegistrationError.invalidScope(binding.commandID)
             }
             guard binding.stroke.isValid else { throw CommandRegistrationError.invalidStroke(binding.stroke) }
-            guard !contexts.contains(where: { binding.isReserved(in: $0, owner: owner) }) else {
+            guard !scoped.contains(where: { binding.isReserved(in: $0, owner: owner) }) else {
                 throw CommandRegistrationError.reservedStroke(binding.stroke)
             }
             guard !proposedBindings.contains(where: { installed in
-                let other = installed.binding
-                return other.stroke == binding.stroke && contexts.contains(where: other.scope.matches)
+                installed.binding.stroke == binding.stroke && installed.contexts.contains(where: contexts.contains)
             }) else { throw CommandRegistrationError.conflictingStroke(binding.stroke) }
-            proposedBindings.append(InstalledBinding(owner: owner, instance: registration.instance, binding: binding))
+            proposedBindings.append(InstalledBinding(owner: owner, instance: registration.instance, binding: binding,
+                                                     contexts: contexts))
         }
 
         registrations[owner] = registration
@@ -254,7 +260,9 @@ final class CommandRegistry {
         guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
         guard let entry = commands[id] else { return PreparedCommand(availability: .unknownCommand) }
         guard entry.definition.argumentType == type else { return PreparedCommand(availability: .invalidArguments) }
-        guard entry.definition.scene == scene.kind else { return PreparedCommand(availability: .unavailable(.wrongScene)) }
+        guard entry.definition.scene.runs(in: scene.kind) else {
+            return PreparedCommand(availability: .unavailable(.wrongScene))
+        }
         guard let invoker = invoker(for: entry.owner, in: scene) else {
             return PreparedCommand(availability: .unavailable(.staleRegistration))
         }

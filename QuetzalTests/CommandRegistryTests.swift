@@ -244,6 +244,40 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertFalse(registry.route(added, repeating: false, focus: focus, in: scene))
     }
 
+    func testApplicationCommandRunsInEveryWindowAndReceivesItsKind() throws {
+        let registry = CommandRegistry()
+        let window = CommandID(rawValue: "example.notes.window")
+        var kinds: [CommandSceneKind] = []
+        let everywhere = RegisteredCommand(CommandDefinition<Int>(id: note, title: "Everywhere", scene: .application) { _, context in
+            kinds.append(context.sceneKind)
+            return .performed
+        })
+        try registry.register(CommandContribution(commands: [everywhere, integerCommand(window)]), owner: owner)
+        for kind in [CommandSceneKind.mainWindow, .settingsWindow] {
+            XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: CommandScene(kind)), .performed)
+        }
+        XCTAssertEqual(kinds, [.mainWindow, .settingsWindow])
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: window, arguments: 1), in: CommandScene(.settingsWindow)),
+                       .unavailable(.wrongScene))
+    }
+
+    func testBindingAppliesOnlyWhereItsCommandRuns() throws {
+        let registry = CommandRegistry()
+        let key = KeyStroke(.character("j"))
+        let both = KeyScope(scenes: [.mainWindow, .settingsWindow], surfaces: [.other])
+        let settings = KeyScope(scenes: [.settingsWindow], surfaces: [.other])
+        XCTAssertThrowsError(try registry.register(CommandContribution(
+            commands: [integerCommand(note)], bindings: [integerBinding(key, settings, note)]
+        ), owner: owner)) {
+            XCTAssertEqual($0 as? CommandRegistrationError, .invalidScope(self.note))
+        }
+        try registry.register(CommandContribution(
+            commands: [integerCommand(note)], bindings: [integerBinding(key, both, note)]
+        ), owner: owner)
+        XCTAssertTrue(registry.route(key, repeating: false, focus: main(.other), in: CommandScene(.mainWindow)))
+        XCTAssertFalse(registry.route(key, repeating: false, focus: settingsFocus, in: CommandScene(.settingsWindow)))
+    }
+
     func testKeyNormalizationUsesSemanticReturnAndLayoutBase() {
         for code in [kVK_Return, kVK_ANSI_KeypadEnter] {
             XCTAssertEqual(KeyStroke(keyCode: UInt16(code), flags: [.command, .numericPad], characters: "\r", baseCharacters: nil),
@@ -260,6 +294,12 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertNil(KeyStroke(keyCode: UInt16(kVK_ANSI_J), flags: [], characters: "j", baseCharacters: "jj"))
         XCTAssertEqual(KeyStroke(keyCode: UInt16(kVK_ANSI_J), flags: .capsLock, characters: "Й", baseCharacters: "й"),
                        KeyStroke(.character("й")))
+    }
+
+    private let settingsFocus = KeyFocus(context: KeyContext(scene: .settingsWindow, surface: .other))
+
+    private func main(_ surface: KeySurface) -> KeyFocus {
+        KeyFocus(context: KeyContext(scene: .mainWindow, surface: surface, phase: .setup))
     }
 
     private func integerCommand(_ id: CommandID) -> RegisteredCommand {

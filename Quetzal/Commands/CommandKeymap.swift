@@ -204,9 +204,9 @@ extension CommandRegistry {
     /// Returns true when the matching binding owns the event, including unavailable and suppressed actions.
     func route(_ stroke: KeyStroke, repeating: Bool, focus: KeyFocus, in scene: CommandScene) -> Bool {
         let context = focus.context
-        guard scene.isLive, scene.kind == context.scene, KeyContext.valid.contains(context),
+        guard scene.isLive, scene.kind == context.scene,
               let installed = bindings.first(where: {
-                  $0.binding.stroke == stroke && $0.binding.scope.matches(context)
+                  $0.binding.stroke == stroke && $0.contexts.contains(context)
               }) else { return false }
         let binding = installed.binding
         let composerEscape = context.surface == .composer && stroke == KeyStroke(.escape)
