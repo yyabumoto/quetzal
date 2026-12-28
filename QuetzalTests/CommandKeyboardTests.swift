@@ -257,21 +257,23 @@ final class CommandKeyboardTests: XCTestCase {
         await windows.close()
     }
 
-    func testTextBeingConvertedKeepsContributionKeys() async throws {
+    func testMarkedTextKeepsContributionKeys() async throws {
         let registry = CommandRegistry()
         let keyboard = CommandKeyboard(registry: registry)
         try registerPlainKey(in: registry) { _ in }
         let windows = try await showApp(keyboard)
-        for place in [Place.composer, .terminal, .settingsField] {
+        let prediction = NSAttributedString(string: "tomorrow", attributes: [NSAttributedString.Key("NSTextCompletion"): true])
+        for (place, marked, cursor) in [(Place.composer, "に" as Any, 1), (.terminal, "に", 1), (.settingsField, "に", 1),
+                                        (.composer, prediction, 0)] {
             let window = try focus(place, in: windows)
             let input = try XCTUnwrap(window.firstResponder as? NSTextInputClient)
             let key = try makeKey(kVK_ANSI_J, "j", in: window)
-            input.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0),
+            input.setMarkedText(marked, selectedRange: NSRange(location: cursor, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
-            XCTAssertTrue(input.hasMarkedText(), "\(place)")
-            XCTAssertFalse(keyboard.consumes(key, modalWindow: nil), "\(place)")
+            XCTAssertTrue(input.hasMarkedText(), "\(marked) in \(place)")
+            XCTAssertFalse(keyboard.consumes(key, modalWindow: nil), "\(marked) in \(place)")
             input.unmarkText()
-            XCTAssertTrue(keyboard.consumes(key, modalWindow: nil), "\(place)")
+            XCTAssertTrue(keyboard.consumes(key, modalWindow: nil), "\(marked) in \(place)")
         }
         await windows.close()
     }
