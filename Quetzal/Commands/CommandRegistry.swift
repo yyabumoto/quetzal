@@ -7,7 +7,9 @@ nonisolated struct CommandID: Hashable, Sendable {
         let parts = rawValue.split(separator: ".", omittingEmptySubsequences: false)
         return parts.count >= 2 && parts.allSatisfy { part in
             guard let first = part.utf8.first, (97...122).contains(first) else { return false }
-            return part.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) }
+            return part.utf8.allSatisfy {
+                (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == UInt8(ascii: "-")
+            }
         }
     }
 }
@@ -19,7 +21,7 @@ nonisolated struct CommandOwner: Hashable, Sendable {
     fileprivate var isValid: Bool {
         namespace.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
             guard let first = part.utf8.first, (97...122).contains(first) else { return false }
-            return part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) }
+            return part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == UInt8(ascii: "-") }
         } && !namespace.isEmpty && !namespace.hasPrefix("quetzal.")
     }
 }

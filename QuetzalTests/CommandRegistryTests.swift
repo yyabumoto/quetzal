@@ -131,6 +131,26 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: scene), .performed)
     }
 
+    func testNamesCanContainHyphensButNotOtherUnsupportedCharacters() throws {
+        let registry = CommandRegistry()
+        let hyphenated = CommandID(rawValue: "my-plugin.open-note")
+        try registry.register(CommandContribution(commands: [integerCommand(hyphenated)]),
+                              owner: CommandOwner(namespace: "my-plugin"))
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: hyphenated, arguments: 1), in: CommandScene(.mainWindow)), .performed)
+        for namespace in ["-plugin", "my_plugin", "My-plugin", "my plugin", "my..plugin", ""] {
+            let invalid = CommandOwner(namespace: namespace)
+            XCTAssertThrowsError(try registry.register(CommandContribution(), owner: invalid), namespace) {
+                XCTAssertEqual($0 as? CommandRegistrationError, .invalidOwner(invalid), namespace)
+            }
+        }
+        for name in ["-open", "open_note", "open note"] {
+            let invalid = CommandID(rawValue: "example.notes.\(name)")
+            XCTAssertThrowsError(try registry.register(CommandContribution(commands: [integerCommand(invalid)]), owner: owner), name) {
+                XCTAssertEqual($0 as? CommandRegistrationError, .invalidID(invalid), name)
+            }
+        }
+    }
+
     func testDisjointRowAndPhaseBindingsAndNativeFallback() throws {
         let registry = CommandRegistry()
         let id = note
