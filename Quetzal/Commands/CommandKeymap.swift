@@ -73,10 +73,10 @@ nonisolated struct KeyStroke: Hashable, Sendable {
 }
 
 enum KeySurface: CaseIterable, Hashable, Sendable {
-    case sidebar, composer, transcript, approval, readOnlyText, settingsField, other
+    case sidebar, composer, transcript, approval, readOnlyText, settingsField, terminal, other
 
     var ownsTextInput: Bool {
-        self == .composer || self == .readOnlyText || self == .settingsField
+        self == .composer || self == .readOnlyText || self == .settingsField || self == .terminal
     }
 }
 
@@ -161,7 +161,7 @@ struct KeyBinding {
         if context.surface == .composer, stroke == KeyStroke(.escape) {
             return owner != .builtIn || commandID.rawValue != "quetzal.sidebar.focus" || repeatRule != .suppress
         }
-        return stroke.isNativeTextKey(in: context)
+        return owner == .builtIn && stroke.isNativeTextKey(in: context)
     }
 }
 
@@ -202,12 +202,16 @@ extension KeyStroke {
 @MainActor
 extension CommandRegistry {
     /// Returns true when the matching binding owns the event, including unavailable and suppressed actions.
-    func route(_ stroke: KeyStroke, repeating: Bool, focus: KeyFocus, in scene: CommandScene) -> Bool {
+    /// A contribution's binding takes priority over a built-in one. allowsBuiltIns is false when the focused view takes
+    /// text input that built-in bindings must leave alone.
+    func route(_ stroke: KeyStroke, repeating: Bool, focus: KeyFocus, in scene: CommandScene,
+               allowsBuiltIns: Bool = true) -> Bool {
         let context = focus.context
-        guard scene.isLive, scene.kind == context.scene, KeyContext.valid.contains(context),
-              let installed = bindings.first(where: {
-                  $0.binding.stroke == stroke && $0.binding.scope.matches(context)
-              }) else { return false }
+        guard scene.isLive, scene.kind == context.scene else { return false }
+        let matches = bindings.filter {
+            $0.binding.stroke == stroke && $0.contexts.contains(context) && (allowsBuiltIns || $0.owner != .builtIn)
+        }
+        guard let installed = matches.first(where: { $0.owner != .builtIn }) ?? matches.first else { return false }
         let binding = installed.binding
         let composerEscape = context.surface == .composer && stroke == KeyStroke(.escape)
         guard !repeating || binding.repeatRule == .allow else { return !composerEscape }

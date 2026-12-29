@@ -146,10 +146,11 @@ struct ContentView: View {
     }
 
     private func commandFocus(_ responder: NSResponder?) -> KeyFocus? {
-        // The terminal owns its focused keys, including ordinary text and shell control characters.
+        // The composer is the main window's only editable text.
+        var surface = (responder as? NSTextView)?.isEditable == true ? KeySurface.composer : .other
         var view = responder as? NSView
         while let ancestor = view {
-            if ancestor is TerminalContainer { return nil }
+            if ancestor is TerminalContainer { surface = .terminal }
             view = ancestor.superview
         }
 
@@ -165,8 +166,8 @@ struct ContentView: View {
         } else {
             phase = worktreeStart.isStarting ? .launching : .setup
         }
-        // Feature adapters opt their actual responders into a named surface as their commands migrate.
-        return KeyFocus(context: KeyContext(scene: .mainWindow, surface: .other, phase: phase))
+        // Feature adapters opt their other responders into a named surface as their commands migrate.
+        return KeyFocus(context: KeyContext(scene: .mainWindow, surface: surface, phase: phase))
     }
 
     /// The store takes the session whose first request was accepted, and the setup screen gets a new one.

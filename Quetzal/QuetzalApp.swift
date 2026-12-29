@@ -32,16 +32,10 @@ struct QuetzalApp: App {
             CommandGroup(after: .appInfo) { CheckForUpdatesButton(updates: delegate.updates) }
         }
         Settings {
-            SettingsView().background(alignment: .topLeading) {
-                CommandWindowAnchor(keyboard: delegate.commandKeyboard, kind: .settingsWindow) { responder in
-                    let text = responder is NSTextInputClient
-                    return KeyFocus(context: KeyContext(scene: .settingsWindow, surface: text ? .settingsField : .other,
-                                                        target: text ? .preferenceField : .none))
-                }
-                .frame(width: 0, height: 0)
-            }
-            .environment(repositories)
-            .environment(delegate.updates)
+            SettingsView()
+                .environment(repositories)
+                .environment(delegate.updates)
+                .environment(\.commandKeyboard, delegate.commandKeyboard)
         }
     }
 
