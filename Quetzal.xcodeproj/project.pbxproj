@@ -163,6 +163,12 @@
 		};
 		B4756B8E05F44D299128E236 = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			additionalCompilerFlagsByRelativePath = {
+				Lua/liolib.c = "-Wno-conditional-uninitialized";
+				Lua/lobject.c = "-Wno-conditional-uninitialized";
+				Lua/ltable.c = "-Wno-conditional-uninitialized";
+				Lua/lvm.c = "-Wno-conditional-uninitialized";
+			};
 			membershipExceptions = (
 				Info.plist,
 			);
@@ -244,6 +250,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
+				GCC_PREPROCESSOR_DEFINITIONS = "LUA_USE_MACOSX $(inherited)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Quetzal/Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -273,6 +280,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
+				GCC_PREPROCESSOR_DEFINITIONS = "LUA_USE_MACOSX $(inherited)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Quetzal/Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
