@@ -139,6 +139,18 @@ final class ApprovalCommandsTests: XCTestCase {
         await session.close()
     }
 
+    func testTheListHasInvisibleCharactersAsSent() async throws {
+        let approvals = try await ApprovalSession(), session = approvals.session
+        let request = ApprovalSession.request("rm a\u{202E}txt.b")
+        try await approvals.emit(request)
+        guard case .performed(.array(let list)) = invoke(ApprovalCommands.listID, NoArguments(), in: session) else {
+            return XCTFail("No list")
+        }
+        XCTAssertEqual(list.map { $0["details"] }, [.array([.string("rm a\u{202E}txt.b")])])
+        XCTAssertEqual(list.map { $0["parameters"] }, [request.params])
+        await session.close()
+    }
+
     func testAnAnswerWaitsForTheCLI() async throws {
         let approvals = try await ApprovalSession(), session = approvals.session
         await approvals.client.holdAnswers()

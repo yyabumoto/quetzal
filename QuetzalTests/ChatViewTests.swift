@@ -817,6 +817,36 @@ final class ChatViewTests: XCTestCase {
         await approvals.session.close()
     }
 
+    func testToolApprovalCardShowsInvisibleCharacters() async throws {
+        let approvals = try await ApprovalSession()
+        host(ChatView(session: approvals.session))
+        let requests = [
+            (toolApproval("a", input: ["command": .string("rm a\u{202E}txt.b")]), #"""
+            rm a\u{202E}txt.b
+            tool_name: Bash
+            tool_use_id: a
+            """#),
+            (toolApproval("b", "Write", input: ["file_path": .string("/w/a\u{202E}txt.b"), "content": .string("one\n\ttwo\u{202E}three")]),
+             #"/w/a\u{202E}txt.b"# + "\ncontent:\none\n\t" + #"two\u{202E}three"# + "\ntool_name: Write\ntool_use_id: b")
+        ]
+        for (request, expected) in requests {
+            XCTAssertEqual(ToolRequestText.text(of: request).string, expected)
+            try await approvals.emit(request)
+            try await waitFor { self.requestText?.string == expected }
+            try await approvals.withdraw(request)
+            try await waitFor { self.requestText == nil }
+        }
+        let text = ToolRequestText.text(of: requests[1].0)
+        for (part, isName) in [("content:", true), ("one", false), ("\ttwo", false), (#"\u{202E}three"#, false)] {
+            let location = (text.string as NSString).range(of: part).location
+            let style = try XCTUnwrap(text.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(style.firstLineHeadIndent > 0, !isName, part)
+            XCTAssertEqual(text.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor,
+                           isName ? .secondaryLabelColor : .labelColor, part)
+        }
+        await approvals.session.close()
+    }
+
     func testToolApprovalContentIsAtMostTwelveLinesHighAndStartsAtItsTop() async throws {
         let approvals = try await ApprovalSession()
         host(ChatView(session: approvals.session))

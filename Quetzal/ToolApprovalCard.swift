@@ -43,7 +43,7 @@ private struct ToolApprovalCardContent: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(request.title).font(.headline)
+                    Text(VisibleText(request.title)).font(.headline)
                     Spacer()
                     if waiting > 0 {
                         Text(waiting == 1 ? "1 more request is waiting." : "\(waiting) more requests are waiting.")
@@ -117,7 +117,7 @@ struct ToolRequestText: NSViewRepresentable {
     }
 
     /// Only the names of fields have their color and, apart from the first line of each line of Quetzal's, start at the left
-    /// edge, so no value can look like a field. Nothing is added to a value, so copying it gives what the CLI sent.
+    /// edge, so no value can look like a field. Apart from the escapes of VisibleText, copying a value gives what the CLI sent.
     static func text(of request: ApprovalRequest) -> NSAttributedString {
         let first = NSMutableParagraphStyle(), further = NSMutableParagraphStyle()
         first.headIndent = 16
@@ -127,7 +127,7 @@ struct ToolRequestText: NSViewRepresentable {
         let monospaced = NSFont.monospacedSystemFont(ofSize: body.pointSize, weight: .regular)
         let result = NSMutableAttributedString()
         func add(_ text: String, font: NSFont, color: NSColor = .labelColor, style: NSParagraphStyle) {
-            result.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+            result.append(VisibleText(text).attributed([.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
         let (lines, fields) = request.toolContents
         for line in lines {
