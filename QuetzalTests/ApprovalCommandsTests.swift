@@ -123,6 +123,22 @@ final class ApprovalCommandsTests: XCTestCase {
         await session.close()
     }
 
+    func testTheListHasEveryDetailOfAToolRequest() async throws {
+        let approvals = try await ApprovalSession(), session = approvals.session
+        let content = (1...2_000).map { "line \($0)\n" }.joined()
+        let request = ApprovalRequest(id: .string("a"), kind: .tool, key: ApprovalSession.request().key, params: .object([
+            "tool_name": .string("Write"), "input": .object(["file_path": .string("/work/a"), "content": .string(content)])
+        ]))
+        try await approvals.emit(request)
+        guard case .performed(.array(let list)) = invoke(ApprovalCommands.listID, NoArguments(), in: session) else {
+            return XCTFail("No list")
+        }
+        XCTAssertEqual(list.map { $0["details"] }, [.array(request.details.map(JSON.string))])
+        XCTAssertEqual(list[0]["details"].elements?.first, .string("/work/a"))
+        XCTAssertTrue(request.details[1].hasSuffix("\n    line 2000\n    "))
+        await session.close()
+    }
+
     func testAnAnswerWaitsForTheCLI() async throws {
         let approvals = try await ApprovalSession(), session = approvals.session
         await approvals.client.holdAnswers()
