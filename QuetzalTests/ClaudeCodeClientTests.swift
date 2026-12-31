@@ -938,6 +938,18 @@ final class ClaudeCodeClientTests: XCTestCase {
         ]))
     }
 
+    func testInvisibleCharactersDontChangeTheAnswerToAToolApproval() throws {
+        for (tool, field, text) in [("Bash", "command", "rm a\u{202E}txt.b"), ("Write", "file_path", "/w/a\u{202E}txt.b")] {
+            let input: JSON = .object([field: .string(text)])
+            let request = ApprovalRequest(id: .string("r"), kind: .tool, key: ItemKey(thread: "s", turn: "1", item: "use"),
+                                          params: .object(["tool_name": .string(tool), "input": input, "tool_use_id": .string("use")]))
+            XCTAssertEqual(request.details.first, text)
+            let result = try request.result(allow: true)
+            XCTAssertEqual(result["updatedInput"], input)
+            XCTAssertEqual(result["updatedInput"], request.params["input"])
+        }
+    }
+
     func testProjectLoad() throws {
         let manager = FileManager.default
         func folder() throws -> URL {

@@ -438,23 +438,27 @@ final class UIFixtureTests: XCTestCase {
     }
 
     func testPendingApproval() async {
-        let models = await prepared(.pendingApproval)
-        let session = models.session
-        XCTAssertEqual(session.phase, .running)
-        XCTAssertEqual(session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply,
-                                                      UIFixture.approvalPrompt, UIFixture.approvalReply])
-        XCTAssertEqual(session.approvals.count, 1)
-        XCTAssertEqual(session.approvals.first?.title, "Run command")
-        XCTAssertEqual(session.approvals.first?.canAllow, true)
-        XCTAssertTrue(session.canInterrupt)
-        await session.close()
+        for (scenario, params) in [(.pendingApproval, UIFixture.approvalParams),
+                                   (.pendingApprovalInvisibleCharacters, UIFixture.invisibleCharactersApprovalParams)]
+            as [(UIFixture.Scenario, JSON)] {
+            let session = await prepared(scenario).session
+            XCTAssertEqual(session.phase, .running, scenario.rawValue)
+            XCTAssertEqual(session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply,
+                                                          UIFixture.approvalPrompt, UIFixture.approvalReply], scenario.rawValue)
+            XCTAssertEqual(session.approvals.map(\.params), [params], scenario.rawValue)
+            XCTAssertEqual(session.approvals.first?.title, "Run command", scenario.rawValue)
+            XCTAssertEqual(session.approvals.first?.canAllow, true, scenario.rawValue)
+            XCTAssertTrue(session.canInterrupt, scenario.rawValue)
+            await session.close()
+        }
     }
 
     func testToolApprovals() async {
         let scenarios: [(UIFixture.Scenario, [JSON])] = [
             (.toolApprovalCommand, [UIFixture.toolCommand]), (.toolApprovalFile, [UIFixture.toolFile]),
             (.toolApprovalSmallWindow, [UIFixture.toolCommand]),
-            (.toolApprovalsWaiting, [UIFixture.toolCommand, UIFixture.nextToolCommand])
+            (.toolApprovalsWaiting, [UIFixture.toolCommand, UIFixture.nextToolCommand]),
+            (.toolApprovalInvisibleCharacters, [UIFixture.toolInvisibleCharacters])
         ]
         for (scenario, params) in scenarios {
             let session = await prepared(scenario).session

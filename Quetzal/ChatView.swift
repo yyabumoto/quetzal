@@ -203,7 +203,7 @@ struct ChatView: View {
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Text(request.title).font(.headline)
-                Text(verbatim: request.details.joined(separator: "\n")).textSelection(.enabled)
+                Text(VisibleText(request.details.joined(separator: "\n"))).textSelection(.enabled)
                 HStack {
                     Button("Decline") { commandRegistry?.answer(snapshot, allow: false, in: session) }
                     Button("Allow") { commandRegistry?.answer(snapshot, allow: true, in: session) }

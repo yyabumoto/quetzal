@@ -551,6 +551,23 @@ final class CodexClientTests: XCTestCase {
         XCTAssertEqual(try permission.result(allow: false), .object(["permissions": .object([:]), "scope": .string("turn")]))
     }
 
+    func testInvisibleCharactersInAnApproval() throws {
+        let key = ItemKey(thread: "t", turn: "1", item: "i")
+        let params: JSON = .object(["command": .string("rm a\u{202E}txt.b")])
+        let command = ApprovalRequest(id: .integer(7), kind: .command, key: key, params: params)
+        let move = try XCTUnwrap(FileChange(path: "a\u{202E}txt.b", kind: .object(["type": .string("update"),
+                                                                                   "move_path": .string("c\u{202E}txt.d")])))
+        let file = ApprovalRequest(id: .integer(8), kind: .file, key: key, params: .object([:]), changes: [move])
+        XCTAssertEqual(command.details, ["rm a\u{202E}txt.b"])
+        XCTAssertEqual(command.params, params)
+        XCTAssertEqual(file.details, ["Update: a\u{202E}txt.b → c\u{202E}txt.d"])
+        XCTAssertEqual(VisibleText(command.details.joined(separator: "\n")).string, #"rm a\u{202E}txt.b"#)
+        XCTAssertEqual(VisibleText(file.details.joined(separator: "\n")).string, #"Update: a\u{202E}txt.b → c\u{202E}txt.d"#)
+        for request in [command, file] {
+            XCTAssertEqual(try request.result(allow: true), .object(["decision": .string("accept")]))
+        }
+    }
+
     func testReadHistoryReadsTurnsAndStopsTheServer() async throws {
         let server = try MockServer(#"""
         handshake()
