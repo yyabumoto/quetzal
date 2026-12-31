@@ -28,6 +28,38 @@ nonisolated struct KeyStroke: Hashable, Sendable {
         self.modifiers = modifiers
     }
 
+    /// Reads modifiers and a key joined with hyphens, such as `cmd-shift-r`.
+    init?(name: String) {
+        var rest = Substring(name)
+        var modifiers: Modifiers = []
+        while let (prefix, modifier) = Self.modifierNames.first(where: { rest.hasPrefix($0.name + "-") }) {
+            rest = rest.dropFirst(prefix.count + 1)
+            modifiers.insert(modifier)
+        }
+        if let base = Self.keyNames[String(rest)] {
+            self.init(base, modifiers: modifiers)
+        } else {
+            guard rest.count == 1, let character = rest.first else { return nil }
+            self.init(.character(character), modifiers: modifiers)
+        }
+        guard isValid else { return nil }
+    }
+
+    var name: String {
+        let key = Self.keyNames.first { $0.value == base }?.key
+        let character = if case .character(let character) = base { String(character) } else { "" }
+        return Self.modifierNames.filter { modifiers.contains($0.modifier) }.map { $0.name + "-" }.joined() + (key ?? character)
+    }
+
+    private static let modifierNames: [(name: String, modifier: Modifiers)] = [
+        ("ctrl", .control), ("option", .option), ("shift", .shift), ("cmd", .command)
+    ]
+    private static let keyNames: [String: Base] = [
+        "return": .return, "escape": .escape, "up": .up, "down": .down, "left": .left, "right": .right,
+        "page-up": .pageUp, "page-down": .pageDown, "home": .home, "end": .end, "backspace": .backspace,
+        "forward-delete": .forwardDelete, "tab": .tab, "space": .character(" ")
+    ]
+
     var isValid: Bool {
         guard modifiers.isSubset(of: .supported) else { return false }
         guard case .character(let character) = base else { return true }
@@ -72,8 +104,11 @@ nonisolated struct KeyStroke: Hashable, Sendable {
     ]
 }
 
-enum KeySurface: CaseIterable, Hashable, Sendable {
-    case sidebar, composer, transcript, approval, readOnlyText, settingsField, terminal, other
+/// The raw value is the name that plugins use.
+nonisolated enum KeySurface: String, CaseIterable, Hashable, Sendable {
+    case sidebar, composer, transcript, approval, terminal, other
+    case readOnlyText = "read-only-text"
+    case settingsField = "settings-field"
 
     var ownsTextInput: Bool {
         self == .composer || self == .readOnlyText || self == .settingsField || self == .terminal

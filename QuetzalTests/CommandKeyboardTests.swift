@@ -45,11 +45,11 @@ final class CommandKeyboardTests: XCTestCase {
         let activate = CommandID(rawValue: "quetzal.sidebar.activate")
         try registry.registerBuiltIns(CommandContribution(commands: [
             RegisteredCommand(CommandDefinition<Int>(id: send, title: "Send", scene: .mainWindow) { _, context in
-                sends.append(context.sceneID)
+                sends.append(context.scene.id)
                 return .performed
             }),
             RegisteredCommand(CommandDefinition<Int>(id: activate, title: "Activate", scene: .mainWindow) { _, context in
-                activations.append(context.sceneID)
+                activations.append(context.scene.id)
                 return .performed
             })
         ], bindings: [
@@ -337,7 +337,7 @@ final class CommandKeyboardTests: XCTestCase {
 
     private func command(_ id: CommandID, perform: @escaping (CommandSceneKind) -> Void) -> RegisteredCommand {
         RegisteredCommand(CommandDefinition<Int>(id: id, title: "Example", scene: .application) { _, context in
-            perform(context.sceneKind)
+            perform(context.scene.kind)
             return .performed
         })
     }
