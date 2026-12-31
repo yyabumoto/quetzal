@@ -157,6 +157,7 @@ final class PluginHostTests: XCTestCase {
             PluginAlert(title: "Couldn't load the plugin “a”", message: "\(position("a", 1).file), line 1\n<name> expected near '='"),
             PluginAlert(title: "Couldn't load the plugin “b”", message: "\(position("b", nil).file)\ninit.lua is missing")
         ])
+        XCTAssertEqual(host.statuses, ["a", "b"].map { PluginStatus(name: $0, state: .failed(failure($0)!)) })
     }
 
     func testErrorInACommandHasAnAlert() async throws {
@@ -169,6 +170,7 @@ final class PluginHostTests: XCTestCase {
         let alert = PluginAlert(title: "A command of the plugin “review” failed",
                                 message: "\(position("review", 1).file), line 1\nbroken")
         XCTAssertEqual(alerts, [alert, alert])
+        XCTAssertEqual(commands("review").map(\.id.rawValue), ["review.run"], "The plugin stays loaded.")
     }
 
     func testAReservedKeysAlertNamesTheKeyInTheUsualOrder() async throws {
@@ -332,10 +334,104 @@ final class PluginHostTests: XCTestCase {
         }
     }
 
+    func testStatusesListCommandsAndTheirKeys() async throws {
+        try write("z-review", """
+        quetzal.command("open", { title = "Open Review", run = function() end })
+        quetzal.command("approve", { title = "Approve", run = function() end })
+        quetzal.key("shift-cmd-r", "open")
+        quetzal.key("cmd-shift-l", "quetzal.plugins.reload")
+        quetzal.key("j", "open", { place = { "transcript", "sidebar" } })
+        """)
+        try write("empty", "")
+        try write("failed", "\(command("run", ""))\nquetzal.key('cmd-c', 'run')")
+        host.reload()
+        XCTAssertEqual(host.statuses, ["empty", "failed", "z-review"].map { PluginStatus(name: $0, state: .loading) })
+        try await waitUntil { !self.host.statuses.contains { $0.state == .loading } }
+
+        let failure = PluginFailure(position: position("failed", 2),
+                                    message: "The key “cmd-c” is reserved in at least one of its places.")
+        XCTAssertEqual(host.statuses, [
+            PluginStatus(name: "empty", state: .loaded([], conflicts: [])),
+            PluginStatus(name: "failed", state: .failed(failure)),
+            PluginStatus(name: "z-review", state: .loaded([
+                PluginStatus.Command(id: CommandID(rawValue: "z-review.open"), title: "Open Review", keys: [
+                    PluginStatus.Key(stroke: KeyStroke(name: "cmd-shift-r")!, places: nil),
+                    PluginStatus.Key(stroke: KeyStroke(name: "j")!, places: [.sidebar, .transcript])
+                ]),
+                PluginStatus.Command(id: CommandID(rawValue: "z-review.approve"), title: "Approve", keys: []),
+                PluginStatus.Command(id: PluginHost.reloadCommand, title: "Reload Plugins", keys: [
+                    PluginStatus.Key(stroke: KeyStroke(name: "cmd-shift-l")!, places: nil)
+                ])
+            ], conflicts: []))
+        ])
+        XCTAssertEqual(commands("z-review").flatMap(\.keys).map(\.text), ["cmd-shift-r", "j (sidebar, transcript)", "cmd-shift-l"])
+    }
+
+    func testStatusLeavesOutALostKey() async throws {
+        try write("a", "\(command("run", ""))\nquetzal.key('j', 'run', { place = 'sidebar' })")
+        try write("b", "\(command("run", ""))\nquetzal.key('j', 'run')\nquetzal.key('k', 'run')")
+        host.reload()
+        try await waitUntil { self.registered("a") && self.registered("b") }
+        XCTAssertEqual(commands("a").flatMap(\.keys).map(\.text), ["j (sidebar)"])
+        XCTAssertEqual(commands("b").flatMap(\.keys).map(\.text), ["k"])
+        guard case .loaded(_, let conflicts) = host.statuses[1].state else { return XCTFail("b isn't loaded.") }
+        XCTAssertEqual(conflicts.map(\.holder), ["a"])
+        XCTAssertEqual(conflicts, host.conflicts)
+    }
+
+    func testReloadCommandUpdatesTheStatusesWhileAPluginNeverFinishes() async throws {
+        try write("a-endless", waitForRelease)
+        try write("deleted", command("run", ""))
+        try write("edited", command("old", ""))
+        host.reload()
+        try await waitUntil { self.registered("deleted") && self.registered("edited") }
+        XCTAssertEqual(host.statuses.first, PluginStatus(name: "a-endless", state: .loading))
+        XCTAssertEqual(commands("edited").map(\.id.rawValue), ["edited.old"])
+
+        try FileManager.default.removeItem(at: folder.appending(path: "deleted"))
+        try write("edited", command("new", ""))
+        host.invokeReload()
+        XCTAssertEqual(host.statuses.map(\.name), ["a-endless", "edited"])
+        try await waitUntil { self.registered("edited") }
+        XCTAssertEqual(commands("edited").map(\.id.rawValue), ["edited.new"])
+        XCTAssertEqual(host.statuses.first, PluginStatus(name: "a-endless", state: .loading))
+    }
+
+    func testStatusesAreObservable() async throws {
+        try write("review", command("run", ""))
+        host.reload()
+        let changed = expectation(description: "loaded")
+        withObservationTracking { _ = host.statuses } onChange: { changed.fulfill() }
+        await fulfillment(of: [changed], timeout: 10)
+    }
+
+    func testCreatingThePluginsFolder() throws {
+        let new = root.appending(path: "new/plugins", directoryHint: .isDirectory)
+        let host = makeHost(new)
+        for _ in 0..<2 { XCTAssertEqual(try host.createFolder(), new) }
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: new.path(percentEncoded: false), isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+        XCTAssertThrowsError(try makeHost(URL(filePath: holdFile).appending(path: "plugins")).createFolder())
+    }
+
+    func testUnreadablePluginsFolderHasAnError() throws {
+        let file = root.appending(path: "file")
+        try Data().write(to: file)
+        let host = makeHost(file)
+        host.reload()
+        XCTAssertNotNil(host.folderError)
+        XCTAssertEqual(host.statuses, [])
+        try FileManager.default.removeItem(at: file)
+        host.reload()
+        XCTAssertNil(host.folderError)
+    }
+
     func testMissingPluginsFolderHasNoPlugins() {
         let host = makeHost(root.appending(path: "nothing"))
         host.reload()
         XCTAssertEqual(host.errors, [])
+        XCTAssertNil(host.folderError)
     }
 
     func testFixturesAndUnitTestsLoadNoPlugins() {
@@ -384,6 +480,12 @@ final class PluginHostTests: XCTestCase {
 
     private func route(_ key: String, focus: KeyContext, in scene: CommandScene) -> Bool {
         registry.route(KeyStroke(name: key)!, repeating: false, focus: KeyFocus(context: focus), in: scene)
+    }
+
+    /// The commands listed for a loaded plugin.
+    private func commands(_ plugin: String) -> [PluginStatus.Command] {
+        guard case .loaded(let commands, _) = host.statuses.first(where: { $0.name == plugin })?.state else { return [] }
+        return commands
     }
 
     private func failure(_ plugin: String) -> PluginFailure? { host.errors.first { $0.plugin == plugin }?.failure }

@@ -284,6 +284,8 @@ final class CommandRegistry {
         bindings.removeAll { $0.owner == owner }
     }
 
+    func title(of id: CommandID) -> String? { commands[id]?.definition.title }
+
     func isInstalled(_ binding: InstalledBinding) -> Bool {
         registrations[binding.owner]?.instance == binding.instance
     }
