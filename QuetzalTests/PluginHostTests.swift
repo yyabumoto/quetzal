@@ -113,7 +113,7 @@ final class PluginHostTests: XCTestCase {
         try await waitUntil { self.registered("edited") && self.registered("deleted") }
         try write("edited", command("run", append("'new'")))
         try FileManager.default.removeItem(at: folder.appending(path: "deleted"))
-        XCTAssertEqual(registry.invoke(CommandInvocation(id: PluginHost.reloadCommand, arguments: NoArguments()), in: scene), .performed)
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: PluginHost.reloadCommand, arguments: NoArguments()), in: scene), .performed())
         XCTAssertFalse(registered("deleted"))
         try await waitUntil { self.registered("edited") }
         invoke("edited.run")
@@ -471,7 +471,7 @@ final class PluginHostTests: XCTestCase {
     }
 
     private func invoke(_ id: String) {
-        XCTAssertEqual(registry.invoke(CommandInvocation(id: CommandID(rawValue: id), arguments: NoArguments()), in: scene), .scheduled)
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: CommandID(rawValue: id), arguments: NoArguments()), in: scene), .scheduled(nil))
     }
 
     private func route(_ key: String, surface: KeySurface = .composer) -> Bool {

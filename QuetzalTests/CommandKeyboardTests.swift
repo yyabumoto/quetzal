@@ -46,11 +46,11 @@ final class CommandKeyboardTests: XCTestCase {
         try registry.registerBuiltIns(CommandContribution(commands: [
             RegisteredCommand(CommandDefinition<Int>(id: send, title: "Send", scene: .mainWindow) { _, context in
                 sends.append(context.scene.id)
-                return .performed
+                return .performed()
             }),
             RegisteredCommand(CommandDefinition<Int>(id: activate, title: "Activate", scene: .mainWindow) { _, context in
                 activations.append(context.scene.id)
-                return .performed
+                return .performed()
             })
         ], bindings: [
             KeyBinding(KeyStroke(.return, modifiers: .command), scope: KeyScope(scenes: [.mainWindow], surfaces: [.composer]),
@@ -361,7 +361,7 @@ final class CommandKeyboardTests: XCTestCase {
     private func command(_ id: CommandID, perform: @escaping (CommandSceneKind) -> Void) -> RegisteredCommand {
         RegisteredCommand(CommandDefinition<Int>(id: id, title: "Example", scene: .application) { _, context in
             perform(context.scene.kind)
-            return .performed
+            return .performed()
         })
     }
 

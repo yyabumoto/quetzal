@@ -255,7 +255,10 @@ extension CommandRegistry {
             return !composerEscape
         }
         let result = invoke(binding.commandID, arguments: arguments, type: binding.argumentType, in: scene)
-        if composerEscape { return result == .performed || result == .scheduled }
-        return true
+        guard composerEscape else { return true }
+        return switch result {
+        case .performed, .scheduled: true
+        default: false
+        }
     }
 }

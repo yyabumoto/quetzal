@@ -91,7 +91,7 @@ final class PluginHost {
         ) { [weak self] _, _ in
             guard let self else { return .unavailable(.staleTarget) }
             reload()
-            return .performed
+            return .performed()
         })]
     }
 
@@ -188,7 +188,7 @@ final class PluginHost {
                 id: CommandID(rawValue: "\(plugin.name).\(command.name)"), title: command.title, scene: .application
             ) { _, _ in
                 runtime.call(command.function)
-                return .scheduled
+                return .scheduled(nil)
             })
         }
         let bindings = definitions.keys.map { key in

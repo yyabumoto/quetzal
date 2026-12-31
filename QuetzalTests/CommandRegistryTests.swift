@@ -31,13 +31,13 @@ final class CommandRegistryTests: XCTestCase {
         var savedInvoker: CommandInvoker?
         let definition = CommandDefinition<OpenNote>(
             id: note, title: "Open Note", scene: .mainWindow,
-            validate: { $0.selection >= 0 },
+            validate: { $0.selection >= 0 ? nil : "“selection” is negative." },
             isTargetLive: { $0.id == state.target && $1.scene.id == scene.id },
             availability: { _, _ in state.enabled ? .available : .unavailable(.disabled("Note is locked")) }
         ) { arguments, context in
             calls.append(arguments.id)
             savedInvoker = context.invoker
-            return .performed
+            return .performed()
         }
         let key = KeyStroke(.character("n"))
         let binding = KeyBinding(key, scope: sidebar, command: note) { focus in
@@ -49,9 +49,10 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertTrue(try registry.register(contribution, owner: owner).isEmpty)
 
         XCTAssertEqual(registry.availability(of: invocation, in: scene), .available)
-        XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: target), in: scene), .invalidArguments)
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: target), in: scene),
+                       .invalidArguments("The arguments don't have the type that the command takes."))
         XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: OpenNote(id: target, selection: -1)),
-                                       in: scene), .invalidArguments)
+                                       in: scene), .invalidArguments("“selection” is negative."))
         XCTAssertEqual(registry.invoke(invocation, in: CommandScene(.settingsWindow)), .unavailable(.wrongScene))
         XCTAssertEqual(registry.invoke(invocation, in: otherWindow), .unavailable(.staleTarget))
         XCTAssertFalse(registry.route(key, repeating: false, focus: focus, in: CommandScene(.settingsWindow)))
@@ -68,7 +69,7 @@ final class CommandRegistryTests: XCTestCase {
 
         XCTAssertTrue(registry.route(key, repeating: false, focus: focus, in: scene))
         let former = try XCTUnwrap(savedInvoker)
-        XCTAssertEqual(former.invoke(invocation), .performed)
+        XCTAssertEqual(former.invoke(invocation), .performed())
         XCTAssertEqual(calls, [target, target])
         registry.unregister(owner: owner)
         XCTAssertFalse(registry.route(key, repeating: false, focus: focus, in: scene))
@@ -78,7 +79,7 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertTrue(try registry.register(contribution, owner: owner).isEmpty)
         XCTAssertEqual(former.invoke(invocation), .unavailable(.staleRegistration))
         let fresh = try XCTUnwrap(registry.invoker(for: owner, in: scene))
-        XCTAssertEqual(fresh.invoke(invocation), .performed)
+        XCTAssertEqual(fresh.invoke(invocation), .performed())
         scene.invalidate()
         XCTAssertEqual(fresh.invoke(invocation), .unavailable(.staleScene))
         XCTAssertFalse(registry.route(key, repeating: false, focus: focus, in: scene))
@@ -137,7 +138,7 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertThrowsError(try registry.register(CommandContribution(), owner: owner)) {
             XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .duplicateOwner(self.owner))
         }
-        XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: scene), .performed)
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: scene), .performed())
     }
 
     func testNamesCanContainHyphensButNotOtherUnsupportedCharacters() throws {
@@ -145,7 +146,7 @@ final class CommandRegistryTests: XCTestCase {
         let hyphenated = CommandID(rawValue: "my-plugin.open-note")
         XCTAssertTrue(try registry.register(CommandContribution(commands: [integerCommand(hyphenated)]),
                                             owner: CommandOwner(namespace: "my-plugin")).isEmpty)
-        XCTAssertEqual(registry.invoke(CommandInvocation(id: hyphenated, arguments: 1), in: CommandScene(.mainWindow)), .performed)
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: hyphenated, arguments: 1), in: CommandScene(.mainWindow)), .performed())
         for namespace in ["-plugin", "my_plugin", "My-plugin", "my plugin", "my..plugin", ""] {
             let invalid = CommandOwner(namespace: namespace)
             XCTAssertThrowsError(try registry.register(CommandContribution(), owner: invalid), namespace) {
@@ -166,7 +167,7 @@ final class CommandRegistryTests: XCTestCase {
         var calls: [Int] = []
         let command = RegisteredCommand(CommandDefinition<Int>(id: id, title: "Log", scene: .mainWindow) { value, _ in
             calls.append(value)
-            return .performed
+            return .performed()
         })
         let stop = KeyStroke(.character("x"), modifiers: [.command, .option])
         let remove = KeyStroke(.backspace, modifiers: [.command, .option])
@@ -222,10 +223,10 @@ final class CommandRegistryTests: XCTestCase {
         let sendCommand = RegisteredCommand(CommandDefinition<Int>(id: sendID, title: "Send", scene: .mainWindow,
                                                                     availability: { _, _ in .unavailable(.disabled("Empty draft")) }) { _, _ in
             sends += 1
-            return .performed
+            return .performed()
         })
         let focusCommand = RegisteredCommand(CommandDefinition<Int>(id: focusID, title: "Focus", scene: .mainWindow) { _, _ in
-            state.enabled ? .performed : .unavailable(.disabled("Sidebar unavailable"))
+            state.enabled ? .performed() :.unavailable(.disabled("Sidebar unavailable"))
         })
         try registry.registerBuiltIns(CommandContribution(commands: [sendCommand, focusCommand], bindings: [
             integerBinding(send, composer, sendID), integerBinding(escape, composer, focusID)
@@ -301,7 +302,7 @@ final class CommandRegistryTests: XCTestCase {
             availability: { value, _ in value == 1 ? .available : .unavailable(.disabled("Note is locked")) }
         ) { _, _ in
             calls += 1
-            return .performed
+            return .performed()
         }
         XCTAssertTrue(try registry.register(CommandContribution(commands: [RegisteredCommand(definition)], bindings: [
             KeyBinding(unavailable, scope: sidebar, command: note) { _ in 0 },
@@ -375,7 +376,7 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertTrue(registry.route(shared, repeating: false, focus: main(.sidebar), in: scene))
         XCTAssertFalse(registry.route(shared, repeating: false, focus: main(.other), in: scene))
         XCTAssertTrue(registry.route(free, repeating: false, focus: main(.sidebar), in: scene))
-        XCTAssertEqual(registry.invoke(CommandInvocation(id: task, arguments: 1), in: scene), .performed)
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: task, arguments: 1), in: scene), .performed())
         XCTAssertEqual(calls, [note, task, task])
 
         registry.unregister(owner: owner)
@@ -410,11 +411,11 @@ final class CommandRegistryTests: XCTestCase {
         var kinds: [CommandSceneKind] = []
         let everywhere = RegisteredCommand(CommandDefinition<Int>(id: note, title: "Everywhere", scene: .application) { _, context in
             kinds.append(context.scene.kind)
-            return .performed
+            return .performed()
         })
         XCTAssertTrue(try registry.register(CommandContribution(commands: [everywhere, integerCommand(window)]), owner: owner).isEmpty)
         for kind in [CommandSceneKind.mainWindow, .settingsWindow] {
-            XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: CommandScene(kind)), .performed)
+            XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: CommandScene(kind)), .performed())
         }
         XCTAssertEqual(kinds, [.mainWindow, .settingsWindow])
         XCTAssertEqual(registry.invoke(CommandInvocation(id: window, arguments: 1), in: CommandScene(.settingsWindow)),
@@ -503,7 +504,7 @@ final class CommandRegistryTests: XCTestCase {
     private func command(_ id: CommandID, scene: CommandSceneKind = .mainWindow, perform: @escaping () -> Void) -> RegisteredCommand {
         RegisteredCommand(CommandDefinition<Int>(id: id, title: "Example", scene: scene) { _, _ in
             perform()
-            return .performed
+            return .performed()
         })
     }
 

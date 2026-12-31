@@ -46,21 +46,38 @@ final class CommandScene {
     func invalidate() { isLive = false }
 }
 
-enum CommandUnavailableReason: Equatable {
-    case staleRegistration, staleScene, wrongScene, staleTarget
+/// The task of a scheduled command throws it when what the command acts on is gone by then.
+nonisolated enum CommandUnavailableReason: Error, Equatable {
+    case staleRegistration, staleScene, staleConversation, wrongScene, noConversation, staleTarget
     case disabled(String)
+
+    var message: String {
+        switch self {
+        case .staleRegistration: "The command was removed or registered again."
+        case .staleScene: "The window was closed."
+        case .staleConversation: "The session was closed."
+        case .wrongScene: "The command doesn't run in this window."
+        case .noConversation: "The command needs a session, and none was shown."
+        case .staleTarget: "What the command acts on has changed or no longer exists."
+        case .disabled(let reason): reason
+        }
+    }
 }
 
 enum CommandAvailability: Equatable {
     case available
     case unavailable(CommandUnavailableReason)
-    case invalidArguments, unknownCommand
+    case invalidArguments(String), unknownCommand
 }
 
 enum CommandStart: Equatable {
-    case performed, scheduled, cancelled
+    /// The command has finished. null when it has no result.
+    case performed(JSON = .null)
+    /// The task produces the result. nil when nothing can wait for it, as for a plugin's command.
+    case scheduled(Task<JSON, any Error>?)
+    case cancelled
     case unavailable(CommandUnavailableReason)
-    case invalidArguments, unknownCommand
+    case invalidArguments(String), unknownCommand
 }
 
 /// The arguments of a command that takes none.
@@ -80,7 +97,8 @@ struct CommandDefinition<Arguments: Sendable> {
     let id: CommandID
     let title: String
     let scene: CommandSceneKind
-    var validate: @MainActor (Arguments) -> Bool = { _ in true }
+    /// Says what is wrong with the arguments. nil when they are valid.
+    var validate: @MainActor (Arguments) -> String? = { _ in nil }
     var isTargetLive: @MainActor (Arguments, CommandContext) -> Bool = { _, _ in true }
     var availability: @MainActor (Arguments, CommandContext) -> CommandAvailability = { _, _ in .available }
     let perform: @MainActor (Arguments, CommandContext) -> CommandStart
@@ -100,8 +118,11 @@ struct RegisteredCommand {
         scene = definition.scene
         argumentType = ObjectIdentifier(Arguments.self)
         prepare = { value, context in
-            guard let arguments = value as? Arguments, definition.validate(arguments) else {
-                return PreparedCommand(availability: .invalidArguments)
+            guard let arguments = value as? Arguments else {
+                return PreparedCommand(availability: .invalidArguments(wrongArgumentType))
+            }
+            if let problem = definition.validate(arguments) {
+                return PreparedCommand(availability: .invalidArguments(problem))
             }
             guard definition.isTargetLive(arguments, context) else {
                 return PreparedCommand(availability: .unavailable(.staleTarget))
@@ -113,6 +134,8 @@ struct RegisteredCommand {
     }
 }
 
+private let wrongArgumentType = "The arguments don't have the type that the command takes."
+
 @MainActor
 private struct PreparedCommand {
     let availability: CommandAvailability
@@ -122,7 +145,7 @@ private struct PreparedCommand {
         switch availability {
         case .available: return perform?() ?? .unavailable(.staleTarget)
         case .unavailable(let reason): return .unavailable(reason)
-        case .invalidArguments: return .invalidArguments
+        case .invalidArguments(let reason): return .invalidArguments(reason)
         case .unknownCommand: return .unknownCommand
         }
     }
@@ -320,7 +343,9 @@ final class CommandRegistry {
     private func prepare(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene) -> PreparedCommand {
         guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
         guard let entry = commands[id] else { return PreparedCommand(availability: .unknownCommand) }
-        guard entry.definition.argumentType == type else { return PreparedCommand(availability: .invalidArguments) }
+        guard entry.definition.argumentType == type else {
+            return PreparedCommand(availability: .invalidArguments(wrongArgumentType))
+        }
         guard entry.definition.scene.runs(in: scene.kind) else {
             return PreparedCommand(availability: .unavailable(.wrongScene))
         }
