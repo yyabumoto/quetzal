@@ -70,18 +70,11 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 | JavaScriptCore | Part of macOS, but Quetzal would have to provide the file and process functions. |
 | Separate process | Any language, and a crash doesn't affect the app, but it needs a protocol and a runtime on the user's Mac. |
 
-- Each plugin has its own Lua state and its own thread, so a plugin that waits or computes doesn't freeze the UI or other plugins. Calls to the same plugin run one at a time, in order.
+- Each plugin has its own Lua state and its own thread, so a plugin that waits or computes doesn't freeze the UI, and other plugins keep running. Some of Lua's process functions still wait for each other across plugins, as described in the prototype results. Calls to the same plugin run one at a time, in order.
 - Operations on Quetzal run on the main actor, one at a time, while the plugin's thread waits. The state can change between two of them, so each one checks its target again.
 - The main thread never waits for a plugin's thread. This is what keeps them from deadlocking.
-- Plugins have the whole standard library. Quetzal replaces these functions, because in one process Lua's own make a plugin wait for another one's process, also after a reload. Arguments and results stay the same.
-
-  | Function | Why it's replaced | Difference for a plugin |
-  | --- | --- | --- |
-  | `os.execute` | It calls `system`, which on macOS runs one command at a time for the whole process. | The command gets only standard input, output, and error, and no other open file. |
-  | `io.popen` | It first writes out every open file of the process, and waits for those that another thread is using. | The same. The plugin has to call `flush` or `close` on a file before a command reads what it wrote. |
-  | `file:setvbuf` | While a write to a line-buffered file waits, reading an unbuffered or line-buffered file waits too. | `"line"` works like `"no"`: text is written at once. |
-
-- `require` finds Lua modules in the plugin's own folder only, and no C modules. `init.lua` has to be source text, not compiled Lua.
+- Plugins have Lua's standard library as it is. Quetzal doesn't replace, restrict, or guard its functions. What they do to the plugin, to other plugins, and to Quetzal is up to whoever writes the plugin, as in a shell configuration.
+- `require` looks in the plugin's own folder first, and then where Lua looks by default.
 
 ### Commands
 
@@ -117,10 +110,12 @@ The prototype is a command-line program with Homebrew's Lua 5.5.1 and the app's 
 None of the decisions had to change. These points need care:
 
 - **Errors in Lua's C API.** Lua raises errors with `longjmp`. When a Swift function raised one, its `defer` block and the release of its objects were skipped. A small C layer has to raise and catch every error. Swift returns a status and encoded values to it, and calls only Lua functions that can't raise. Its callbacks have to be `nonisolated`.
-- **SIGPIPE.** Writing to a process from `io.popen` that has ended stopped the whole program. The signal can reach any thread, so blocking it on the plugin's thread doesn't help. A handler for the whole process that does nothing turns the write into a Lua error. Processes that the plugin starts still get the signal's default action, which they wouldn't if Quetzal ignored it with `SIG_IGN`.
-- **Processes.** The C layer starts them with `posix_spawn`, `POSIX_SPAWN_CLOEXEC_DEFAULT`, and only the three standard files, so that they don't hold pipes of the app or of other plugins open. With Lua's functions, a plugin waited until another plugin's process ended. With the replacements, no combination of waiting and calling that was tried did. Their results were the same as Lua's for exit codes, signals, missing commands, and invalid arguments. A reload doesn't stop a process that is running.
-- **`os.exit`** ends Quetzal at once, without its quit confirmation and without stopping the agent CLIs.
-- **`os.setlocale`** changes number formatting in every plugin and in C code of the app: `1.5` became `1,5`.
+- **Lua's standard library.** Some functions act on the whole process. Quetzal leaves them as they are, so plugins have to take them into account:
+  - `os.exit` ends Quetzal at once, without its quit confirmation and without stopping the agent CLIs.
+  - Writing to a process from `io.popen` that has ended stops Quetzal with SIGPIPE.
+  - `os.execute` runs one command at a time for the whole process on macOS. While one runs, `os.execute` in other plugins waits, also after a reload.
+  - `io.popen` waits while another plugin is reading from or writing to a process, also after a reload. Closing its file can wait for a command that another plugin started with `os.execute`.
+  - `os.setlocale` changes number formatting in every plugin and in C code of the app: `1.5` became `1,5`.
 - **Stack size.** Lua stopped the deepest recursion at 421 KB of stack, close to the 512 KB that a secondary thread gets by default. Plugin threads get 8 MB.
 - **Working folder.** Relative paths resolve against Quetzal's working folder, not the plugin's. `debug.getinfo(1, "S").source` gives a file's full path.
 - **Error positions.** Lua shortens paths in messages to 60 bytes. The full path and the line come from the stack while the error is handled. Syntax errors have the line only in the message, and memory errors have no position. Errors from the registry name a command or key, so the host keeps the line of each registration.
