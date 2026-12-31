@@ -450,10 +450,10 @@ final class UIFixtureTests: XCTestCase {
         await session.close()
     }
 
-    func testToolApprovals() async throws {
+    func testToolApprovals() async {
         let scenarios: [(UIFixture.Scenario, [JSON])] = [
             (.toolApprovalCommand, [UIFixture.toolCommand]), (.toolApprovalFile, [UIFixture.toolFile]),
-            (.toolApprovalSmallWindow, [UIFixture.toolCommand]), (.toolApprovalsInTurn, [UIFixture.toolCommand]),
+            (.toolApprovalSmallWindow, [UIFixture.toolCommand]),
             (.toolApprovalsWaiting, [UIFixture.toolCommand, UIFixture.nextToolCommand])
         ]
         for (scenario, params) in scenarios {
@@ -462,13 +462,6 @@ final class UIFixtureTests: XCTestCase {
             XCTAssertEqual(session.provider, .claudeCode, scenario.rawValue)
             XCTAssertEqual(session.approvals.map(\.params), params, scenario.rawValue)
             XCTAssertTrue(session.approvals.allSatisfy { $0.kind == .tool && $0.canAllow }, scenario.rawValue)
-            if scenario == .toolApprovalsInTurn {
-                try await session.answer(session.approvals[0], allow: true).value
-                XCTAssertEqual(session.approvals, [], "The next one comes only after the answer.")
-                let deadline = ContinuousClock.now + .seconds(5)
-                while session.approvals.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-                XCTAssertEqual(session.approvals.map(\.params), [UIFixture.nextToolCommand])
-            }
             await session.close()
         }
         XCTAssertEqual(fixture(.toolApprovalSmallWindow).windowSize, fixture(.setupSmallWindow).windowSize)

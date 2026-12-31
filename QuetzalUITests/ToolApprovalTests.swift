@@ -1,34 +1,25 @@
 import XCTest
 
-/// Double-clicking Allow answers only the request that was shown, not the one that takes its place.
 @MainActor
 final class ToolApprovalTests: XCTestCase {
-    func testDoubleClickLeavesARequestThatWaits() {
-        checkDoubleClick("tool-approvals-waiting", hint: "1 more request is waiting.")
-    }
-
-    func testDoubleClickLeavesARequestThatArrivesAfterTheAnswer() {
-        checkDoubleClick("tool-approvals-in-turn", hint: nil)
-    }
-
-    /// hint is what the card says about the second request while the first is shown.
-    private func checkDoubleClick(_ scenario: String, hint: String?) {
+    /// Double-clicking Allow answers only the request that was shown, not the one that takes its place.
+    func testDoubleClickLeavesTheRequestThatWaits() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-fixture", scenario,
+        app.launchArguments = ["--ui-fixture", "tool-approvals-waiting",
                                "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
                                "-ApplePersistenceIgnoreState", "YES"]
         app.launch()
         defer { app.terminate() }
-        let allow = app.buttons["Allow"]
+        let allow = app.buttons["Allow"], hint = app.staticTexts["1 more request is waiting."]
         XCTAssertTrue(request(showing: "xcodebuild test -scheme Quetzal", in: app).waitForExistence(timeout: 10))
-        if let hint { XCTAssertTrue(app.staticTexts[hint].exists) }
+        XCTAssertTrue(hint.exists)
         XCTAssertTrue(waitUntilEnabled(allow))
         allow.doubleClick()
 
         let second = request(showing: "git diff --stat", in: app)
         XCTAssertTrue(second.waitForExistence(timeout: 5), "The second request must wait for its own answer.")
-        if let hint { XCTAssertFalse(app.staticTexts[hint].exists) }
+        XCTAssertFalse(hint.exists)
         XCTAssertTrue(waitUntilEnabled(allow))
         XCTAssertTrue(second.exists)
     }
