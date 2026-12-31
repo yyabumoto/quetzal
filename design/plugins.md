@@ -2,12 +2,11 @@
 
 A plugin is a Lua file that adds commands and key bindings to Quetzal. The first goal is a plugin that combines existing operations into its own command and binds a key to it.
 
-Quetzal loads plugins and runs their commands and keys. These parts of the design aren't implemented:
+Quetzal loads plugins, runs their commands and keys, shows an alert for each error, and lists the plugins in Settings. These parts of the design aren't implemented:
 
 | Part | Issue |
 | --- | --- |
 | Invoking built-in commands with `ctx:invoke`, and keys with `arguments`. `ctx` is an empty table until then. | [#137](https://github.com/yyabumoto/quetzal/issues/137) |
-| Alerts, the **Plugins** tab in Settings, and the menu item for reloading. Errors and lost keys go to the log until then, and `quetzal.plugins.reload` runs only from a plugin's key. | [#138](https://github.com/yyabumoto/quetzal/issues/138) |
 | Events with `quetzal.on` | [#139](https://github.com/yyabumoto/quetzal/issues/139) |
 
 ## Writing a plugin
@@ -63,7 +62,7 @@ The `quetzal.example` commands and the event are placeholders. [#8](https://gith
 - Plugins load when Quetzal starts, each on its own thread at the same time, so a slow one doesn't delay the windows or the others.
 - When two plugins bind the same key, the first one in the order of the folder names keeps it. The other one loads without that key, and the conflict is reported. A plugin that finishes loading after a later-named one takes its key back: the host registers the later-named plugins again after it.
 - Registering a plugin again invalidates the registry's invokers for it, but its running calls have to go on. The host therefore gets a new invoker for every operation, and decides whether a call is from before a reload by the loaded copy of the plugin that it belongs to.
-- A command in the menu bar and in Settings reloads all plugins. It stays available while plugins load, because an `init.lua` may never end. It removes their registrations and reads the files again, without waiting for running calls. Their Lua code can keep running in the background, but their next operation on Quetzal is an error. An operation that has already started isn't undone.
+- The command `quetzal.plugins.reload` reloads all plugins. **Reload Plugins** in the app menu, below **Check for Updates…**, and **Reload** in the **Plugins** tab of Settings both invoke it. They stay available while plugins load, because an `init.lua` may never end. Reloading removes their registrations and reads the files again, without waiting for running calls. Their Lua code can keep running in the background, but their next operation on Quetzal is an error. An operation that has already started isn't undone.
 
 ### Runtime
 
@@ -84,7 +83,7 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 - `require` looks for Lua files in the plugin's own folder first, and then where Lua looks by default.
 - Lua's sources are in `Quetzal/Lua/` and are compiled into the app. [macOS support and builds](macos-build.md) describes how to update them.
 - `PluginLua.c` raises and catches every Lua error. `PluginRuntime` owns a plugin's thread, and `PluginHost` loads, registers, and reloads the plugins on the main actor.
-- UI fixtures and unit tests don't load the user's plugins.
+- UI fixtures and unit tests don't load the user's plugins. The `settings-plugins-reload` fixture loads a plugin that it writes to a temporary folder, and the other fixtures load none.
 
 ### Commands
 
@@ -97,13 +96,29 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 
 ### Failures
 
-- A plugin that fails to load isn't registered, and the others still load. An error while a command runs stops only that command. Quetzal keeps each error until the next reload, with the plugin, file, line, and message, and writes it to the log. An alert for each plugin or error is going to show where and why (#138).
+- A plugin that fails to load isn't registered, and the others still load. An error while a command runs stops only that command. Quetzal keeps each error until the next reload, with the plugin, file, line, and message, and writes it to the log.
 - The file and line of an error are those of the innermost Lua function that comes from a file. For a command or key that the registry rejects, they are those of the call that added it. An error without a known position, such as a memory error, has none.
-- A plugin that lost a key to another plugin is loaded. The log says which plugin has the key, and an alert and the **Plugins** tab are going to show it (#138). Registering a plugin again returns the same conflicts again, so only a conflict that the previous registration didn't have is reported. A reload reports every conflict again.
+- A plugin that lost a key to another plugin is loaded. An alert, the **Plugins** tab, and the log say which plugin has the key. Registering a plugin again returns the same conflicts again, so only a conflict that the previous registration didn't have is reported. A reload reports every conflict again.
+- An alert appears for each plugin that fails to load, each error while a command runs, and each lost key. Its title names the plugin, and its message gives the file, the line, and the reason. The home folder is written as `~`. Errors aren't combined: the alerts open one after another.
+- Alerts belong to the app and not to a window, so they also appear when every window is closed. While one is open, the app's windows and keys don't respond, but plugins, sessions, and other work go on. An alert waits while another modal window, such as the quit confirmation or a folder panel, or a menu is open. Quetzal doesn't come to the front for an alert.
+- Reloading drops the alerts that still wait, because errors that remain are reported again. An alert that is already open stays.
+- An alert's message is cut to 20 lines and 1,000 characters and then ends with `…`, because an alert grows with its text until its button is off the screen. The log has the whole message, and so does the **Plugins** tab for an error from loading.
 
 ### Settings
 
-- Not implemented (#138): a **Plugins** tab lists the plugins with their commands, keys, and load errors, and has buttons to reload them and to open the plugins folder. A plugin is on while its folder is there, so there is no switch.
+- The **Plugins** tab of Settings lists the plugins in the order of their names. A plugin is on while its folder is there, so there is no switch.
+
+  | State | What the plugin's row shows |
+  | --- | --- |
+  | Loading | "Loading plugin…" with a progress indicator. The other plugins show their own state. |
+  | Loaded | Its commands with their titles, IDs, and keys, in the order that `init.lua` defines them, followed by the built-in commands that its keys run |
+  | Key lost to another plugin | The same without that key, and in red its position and the plugin that has it |
+  | Failed to load | The error in red, with the file and line if they are known, and no commands |
+
+- A key is written with the names that `init.lua` uses, and its modifiers always in the order `cmd`, `option`, `shift`, `ctrl`. Places follow in parentheses, such as `j (sidebar, transcript)`. A key without them works in the whole app. Alerts and the log write keys the same way, without the places.
+- An error while a command runs isn't in the list, because the plugin stays loaded.
+- When there are no plugins, the tab says where to put one.
+- **Open Plugins Folder** opens `~/.quetzal/plugins/` in Finder and creates it first if it doesn't exist. **Reload** reloads the plugins. Both are always available. If the folder can't be read or opened, the reason appears in red above them.
 
 ### Events
 
@@ -128,7 +143,7 @@ The prototype is a command-line program with Homebrew's Lua 5.5.1 and the app's 
 - **Stack size.** Lua stopped the deepest recursion at 421 KB of stack, close to the 512 KB that a secondary thread gets by default. Plugin threads get 8 MB.
 - **Working folder.** Relative paths resolve against Quetzal's working folder, not the plugin's. `debug.getinfo(1, "S").source` gives a file's full path.
 - **Error positions.** Lua shortens paths in messages to 60 bytes. The full path and the line come from the stack while the error is handled. Syntax errors have the line only in the message, and memory errors have no position. Errors from the registry name a command or key, so the host keeps the line of each registration.
-- **Alerts.** While an alert runs modally inside a main queue block, no other block on that queue runs, so every plugin's operations wait. Plugin alerts can't be shown that way.
+- **Alerts.** While an alert runs modally inside a main queue block, no other block on that queue runs, so every plugin's operations wait. `PluginAlerts` runs them from a timer in the main run loop's default mode instead, where the main queue goes on. That mode also makes an alert wait for other modal windows and menus.
 - **Calls that never end.** Each reload leaves such a call's thread and memory behind until Quetzal quits. Quitting isn't delayed. How to stop such a call is undecided.
 
 ## Changes to the command registry

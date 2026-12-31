@@ -10,7 +10,7 @@ Built-in IDs start with `quetzal.`. Other contributions use their own lowercase 
 
 An invoker retains the originating scene identity and contribution instance. Closing the scene or removing the contribution invalidates the invoker. Registering that namespace again creates a new instance.
 
-The only built-in command is `quetzal.plugins.reload`, which reloads the [plugins](plugins.md). It has no key.
+The only built-in command is `quetzal.plugins.reload`, which reloads the [plugins](plugins.md). **Reload Plugins** in the app menu and **Reload** in the **Plugins** tab of Settings invoke it. It has no key.
 
 ## Keyboard dispatch
 

@@ -7,7 +7,7 @@ Released copies of Quetzal find, download, and install newer releases with [Spar
 - **Quetzal > Check for Updates…**, directly below **About Quetzal**, checks at once. Sparkle shows the new version with its release notes, says that Quetzal is up to date, or says why the check failed. The item has no keyboard shortcut.
 - The item is disabled while Sparkle can't start a check, such as during another check or a download in the background. While an update window or the permission request is open, choosing the item brings that window to the front.
 - Sparkle asks once, on the second launch, whether to check automatically. Then it checks once a day. An automatic check shows a window only when it finds an update. It shows nothing when there is none or it can't connect.
-- **Automatically check for updates** in the **Updates** section of Settings turns the automatic checks on and off. It is off until the user answers Sparkle's question or turns it on, and Sparkle doesn't ask after the user has changed it. Manual checks work either way. Sparkle stores the setting, and Quetzal keeps no copy of it.
+- **Automatically check for updates** in the **Updates** section of the **General** tab of Settings turns the automatic checks on and off. It is off until the user answers Sparkle's question or turns it on, and Sparkle doesn't ask after the user has changed it. Manual checks work either way. Sparkle stores the setting, and Quetzal keeps no copy of it.
 - If Sparkle can't start, for example because the app's public key is malformed, it shows an alert at launch. The menu item stays disabled, and the rest of Quetzal works.
 - Quetzal shows no badges, banners, or messages about updates in its main window.
 
