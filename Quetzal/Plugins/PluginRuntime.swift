@@ -4,12 +4,20 @@ nonisolated struct PluginPosition: Equatable, Sendable {
     let file: String
     /// nil when Lua doesn't give one, as for a file that can't be read.
     let line: Int?
+
+    /// The file with the home folder as `~`, and the line if there is one.
+    var text: String {
+        let path = (file as NSString).abbreviatingWithTildeInPath
+        return line.map { "\(path), line \($0)" } ?? path
+    }
 }
 
 nonisolated struct PluginFailure: Error, Equatable, Sendable {
     /// nil when Lua doesn't give one, as for a memory error.
     let position: PluginPosition?
     let message: String
+
+    var text: String { [position?.text, message].compactMap(\.self).joined(separator: "\n") }
 }
 
 /// What init.lua added with quetzal.command and quetzal.key.

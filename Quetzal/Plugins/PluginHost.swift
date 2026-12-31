@@ -16,19 +16,27 @@ struct PluginKeyConflict: Equatable {
     let position: PluginPosition?
     /// The plugin that has the key.
     let holder: String
+
+    var text: String {
+        let reason = "“\(stroke.name)” doesn't run “\(commandID.rawValue)”, because the plugin “\(holder)” already uses this key."
+        return [position?.text, reason].compactMap(\.self).joined(separator: "\n")
+    }
 }
 
 /// Loads the plugins in a folder and registers their commands and keys.
-@MainActor
+@MainActor @Observable
 final class PluginHost {
     static let reloadCommand = CommandID(rawValue: "quetzal.plugins.reload")
 
     /// One loaded copy of a plugin. A reload replaces it, and what the former copy still reports is ignored.
-    private final class Plugin {
+    @Observable
+    fileprivate final class Plugin {
         let name: String
         var runtime: PluginRuntime?
         /// nil until init.lua has finished, and when the plugin failed to load.
         var definitions: PluginDefinitions?
+        /// Why the plugin failed to load.
+        var failure: PluginFailure?
         var conflicts: [PluginKeyConflict] = []
 
         init(name: String) { self.name = name }
@@ -38,18 +46,44 @@ final class PluginHost {
 
     private let folder: URL
     private let registry: CommandRegistry
+    private let alerts: PluginAlerts
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Quetzal", category: "plugins")
     /// In the order of their names, which decides who keeps a key.
     private var plugins: [Plugin] = []
     /// Load errors and errors in commands since the last reload.
     private(set) var errors: [PluginError] = []
+    /// Why the plugins folder can't be read. nil when it can, or doesn't exist.
+    private(set) var folderError: String?
+    private let scene = CommandScene(.application)
 
-    init(folder: URL, registry: CommandRegistry) {
+    init(folder: URL, registry: CommandRegistry, alerts: PluginAlerts) {
         self.folder = folder
         self.registry = registry
+        self.alerts = alerts
     }
 
     var conflicts: [PluginKeyConflict] { plugins.flatMap(\.conflicts) }
+
+    /// In the order of the plugins' names.
+    var statuses: [PluginStatus] { plugins.map { PluginStatus(name: $0.name, state: state(of: $0)) } }
+
+    private func state(of plugin: Plugin) -> PluginStatus.State {
+        if let failure = plugin.failure { return .failed(failure) }
+        guard let definitions = plugin.definitions else { return .loading }
+        let lost = Set(plugin.conflicts.map(\.index))
+        let keys = definitions.keys.indices.filter { !lost.contains($0) }.map { definitions.keys[$0] }
+        var commands: [(id: CommandID, title: String)] = definitions.commands.map {
+            (CommandID(rawValue: "\(plugin.name).\($0.name)"), $0.title)
+        }
+        for id in keys.map({ Self.commandID($0.command, in: plugin) }) where !commands.contains(where: { $0.id == id }) {
+            commands.append((id, registry.title(of: id) ?? id.rawValue))
+        }
+        return .loaded(commands.map { command in
+            PluginStatus.Command(id: command.id, title: command.title, keys: keys
+                .filter { Self.commandID($0.command, in: plugin) == command.id }
+                .map { PluginStatus.Key(stroke: $0.stroke, places: $0.places) })
+        }, conflicts: plugin.conflicts)
+    }
 
     var builtInCommands: [RegisteredCommand] {
         [RegisteredCommand(CommandDefinition<NoArguments>(
@@ -61,6 +95,17 @@ final class PluginHost {
         })]
     }
 
+    /// Runs the reload command, for the menu bar and Settings.
+    func invokeReload() {
+        _ = registry.invoke(CommandInvocation(id: Self.reloadCommand, arguments: NoArguments()), in: scene)
+    }
+
+    /// Creates the plugins folder if it doesn't exist, and returns it.
+    func createFolder() throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
     /// Removes the plugins' registrations and reads their files again. Doesn't wait for running calls.
     func reload() {
         for plugin in plugins {
@@ -68,6 +113,8 @@ final class PluginHost {
             plugin.runtime?.stop()
         }
         errors = []
+        folderError = nil
+        alerts.discardWaiting()
         plugins = pluginNames().map(Plugin.init)
         for plugin in plugins { load(plugin) }
     }
@@ -81,6 +128,7 @@ final class PluginHost {
         } catch CocoaError.fileReadNoSuchFile {
             return []
         } catch {
+            folderError = error.localizedDescription
             logger.error("Can't read the plugins folder: \(error.localizedDescription, privacy: .public)")
             return []
         }
@@ -92,7 +140,7 @@ final class PluginHost {
             let message = "“\(plugin.name)” can't be a plugin's name. A name starts with a lowercase letter, contains only "
                 + "lowercase letters, digits, and hyphens, and isn't “quetzal”."
             let position = PluginPosition(file: folder.path(percentEncoded: false), line: nil)
-            return report(PluginFailure(position: position, message: message), of: plugin)
+            return failLoading(plugin, PluginFailure(position: position, message: message))
         }
         // The main queue keeps the order in which a plugin's thread reports.
         let runtime = PluginRuntime(folder: folder) { [weak self, weak plugin] result in
@@ -104,7 +152,9 @@ final class PluginHost {
         } failed: { [weak self, weak plugin] failure in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if let self, let plugin { self.report(failure, of: plugin) }
+                    if let self, let plugin {
+                        self.report(failure, of: plugin, alert: .commandFailed(of: plugin.name, failure))
+                    }
                 }
             }
         }
@@ -120,7 +170,7 @@ final class PluginHost {
         guard let index = plugins.firstIndex(where: { $0 === plugin }) else { return }
         switch result {
         case .failure(let failure):
-            report(failure, of: plugin)
+            failLoading(plugin, failure)
         case .success(let definitions):
             plugin.definitions = definitions
             // The registry gives a key to the plugin registered first, so the later-named ones go after this one.
@@ -164,7 +214,7 @@ final class PluginHost {
             case .binding(let index): definitions.keys[index].position
             case .owner, nil: nil
             }
-            report(PluginFailure(position: position, message: failure?.error.message ?? error.localizedDescription), of: plugin)
+            failLoading(plugin, PluginFailure(position: position, message: failure?.error.message ?? error.localizedDescription))
         }
     }
 
@@ -173,13 +223,20 @@ final class PluginHost {
         CommandID(rawValue: name.hasPrefix(CommandOwner.builtIn.namespace + ".") ? name : "\(plugin.name).\(name)")
     }
 
-    private func report(_ failure: PluginFailure, of plugin: Plugin) {
+    private func failLoading(_ plugin: Plugin, _ failure: PluginFailure) {
+        plugin.failure = failure
+        report(failure, of: plugin, alert: .loadingFailed(plugin.name, failure))
+    }
+
+    private func report(_ failure: PluginFailure, of plugin: Plugin, alert: PluginAlert) {
         guard plugins.contains(where: { $0 === plugin }) else { return }
+        alerts.show(alert)
         errors.append(PluginError(plugin: plugin.name, failure: failure))
         logger.error("\(plugin.name, privacy: .public): \(Self.describe(failure.position), privacy: .public)\(failure.message, privacy: .public)")
     }
 
     private func report(_ conflict: PluginKeyConflict) {
+        alerts.show(.keyLeftOut(conflict))
         logger.warning("\(conflict.plugin, privacy: .public): \(Self.describe(conflict.position), privacy: .public)“\(conflict.holder, privacy: .public)” already has the key “\(conflict.stroke.name, privacy: .public)”")
     }
 

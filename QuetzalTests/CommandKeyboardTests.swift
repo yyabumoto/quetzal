@@ -181,7 +181,7 @@ final class CommandKeyboardTests: XCTestCase {
             .environment(\.commandKeyboard, keyboard)
             .defaultAppStorage(UIFixture.defaults)
             .frame(width: fixture.windowSize.width, height: fixture.windowSize.height))
-        settings.contentView = NSHostingView(rootView: SettingsView()
+        settings.contentView = NSHostingView(rootView: SettingsTabs(plugins: nil)
             .environment(repositories).environment(AppUpdates(fixtureChecksAutomatically: true))
             .environment(\.commandKeyboard, keyboard)
             .defaultAppStorage(UIFixture.defaults))
@@ -255,6 +255,29 @@ final class CommandKeyboardTests: XCTestCase {
         }
         XCTAssertEqual(kinds, [.mainWindow, .mainWindow, .mainWindow, .mainWindow, .settingsWindow, .settingsWindow])
         await windows.close()
+    }
+
+    func testContributionBindingRunsInThePluginsTab() async throws {
+        let registry = CommandRegistry()
+        let keyboard = CommandKeyboard(registry: registry)
+        XCTAssertTrue(try registry.register(CommandContribution(commands: [command(note) { _ in }], bindings: [
+            KeyBinding(KeyStroke(.character("j")), scope: KeyScope(scenes: [.settingsWindow], surfaces: [.other]),
+                       command: note) { _ in 1 }
+        ]), owner: owner).isEmpty)
+        let window = makeWindow(size: CGSize(width: 440, height: 520))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = NSHostingView(rootView: SettingsTabs(plugins: nil, tab: .plugins)
+            .environment(\.commandKeyboard, keyboard))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while views(CommandWindowRegistration.self, in: window.contentView).first?.scene == nil {
+            guard ContinuousClock.now < deadline else { return XCTFail("The window wasn't registered.") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertTrue(keyboard.consumes(try makeKey(kVK_ANSI_J, "j", in: window), modalWindow: nil))
     }
 
     func testMarkedTextKeepsContributionKeys() async throws {

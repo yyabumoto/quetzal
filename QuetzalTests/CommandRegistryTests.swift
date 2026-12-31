@@ -469,6 +469,13 @@ final class CommandRegistryTests: XCTestCase {
         for name in ["", "cmd", "cmd-", "command-r", "rr", "\n"] { XCTAssertNil(KeyStroke(name: name), name) }
     }
 
+    func testKeyStrokeNamesHaveOneOrderOfModifiers() {
+        for name in ["cmd-option-shift-ctrl-r", "ctrl-shift-option-cmd-r", "shift-cmd-ctrl-option-r"] {
+            XCTAssertEqual(KeyStroke(name: name)?.name, "cmd-option-shift-ctrl-r", name)
+        }
+        XCTAssertEqual(KeyStroke(name: "shift-cmd-r")?.name, "cmd-shift-r")
+    }
+
     func testRegistrationFailureSaysWhichPartIsWrong() throws {
         let registry = CommandRegistry()
         let commands = [integerCommand(note), integerCommand(note)]

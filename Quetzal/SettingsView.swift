@@ -1,10 +1,9 @@
-import AppKit
 import SwiftUI
 
+/// The General tab of Settings.
 struct SettingsView: View {
     /// The chosen folder whose alert is open when the view appears.
     var pendingFolder: NewWorktreeFolderChoice? = nil
-    @Environment(\.commandKeyboard) private var commandKeyboard
 
     var body: some View {
         Form {
@@ -19,18 +18,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
-        .background(alignment: .topLeading) {
-            if let commandKeyboard {
-                CommandWindowAnchor(keyboard: commandKeyboard, kind: .settingsWindow, focus: commandFocus)
-                    .frame(width: 0, height: 0)
-            }
-        }
-    }
-
-    private func commandFocus(_ responder: NSResponder?) -> KeyFocus? {
-        let text = responder is NSTextInputClient
-        return KeyFocus(context: KeyContext(scene: .settingsWindow, surface: text ? .settingsField : .other,
-                                            target: text ? .preferenceField : .none))
     }
 }
 

@@ -148,6 +148,21 @@ final class ScreenshotTests: XCTestCase {
     func testModeMenuNothingChosenLight() { captureModeMenuNothingChosen("light") }
     func testModeMenuNothingChosenDark() { captureModeMenuNothingChosen("dark") }
 
+    func testPluginAlertLight() { capturePluginAlert("light") }
+    func testPluginAlertDark() { capturePluginAlert("dark") }
+    func testSettingsPluginsEmptyLight() { captureSettingsPluginsEmpty("light") }
+    func testSettingsPluginsEmptyDark() { captureSettingsPluginsEmpty("dark") }
+    func testSettingsPluginsLoadedLight() { captureSettingsPluginsLoaded("light") }
+    func testSettingsPluginsLoadedDark() { captureSettingsPluginsLoaded("dark") }
+    func testSettingsPluginsFailedLight() { captureSettingsPluginsFailed("light") }
+    func testSettingsPluginsFailedDark() { captureSettingsPluginsFailed("dark") }
+    func testSettingsPluginsKeyLeftOutLight() { captureSettingsPluginsKeyLeftOut("light") }
+    func testSettingsPluginsKeyLeftOutDark() { captureSettingsPluginsKeyLeftOut("dark") }
+    func testSettingsPluginsLoadingLight() { captureSettingsPluginsLoading("light") }
+    func testSettingsPluginsLoadingDark() { captureSettingsPluginsLoading("dark") }
+    func testSettingsPluginsFolderUnreadableLight() { captureSettingsPluginsFolderUnreadable("light") }
+    func testSettingsPluginsFolderUnreadableDark() { captureSettingsPluginsFolderUnreadable("dark") }
+
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
             [.exists(app.buttons["Open Folder…"]),
@@ -361,7 +376,7 @@ final class ScreenshotTests: XCTestCase {
              .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
              .exists(app.staticTexts["Appearance"]),
              .exists(app.staticTexts["Updates"]), .exists(app.staticTexts["Automatically check for updates"]),
-             .enabled(onlyToggle(in: app))]
+             .enabled(onlyToggle(in: app)), .exists(pluginsTab(in: app))]
         }
     }
 
@@ -375,7 +390,8 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureSettingsFolderChosen(_ appearance: String) {
         capture("settings-folder-chosen", appearance) { app in
-            [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Use Default"])]
+            [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Use Default"]),
+             .exists(pluginsTab(in: app))]
         }
     }
 
@@ -398,8 +414,75 @@ final class ScreenshotTests: XCTestCase {
         capture(scenario, appearance) { app in
             [.exists(staticText(title, in: app)), .exists(staticText(message, in: app)),
              .enabled(app.windows.firstMatch.buttons["Use Folder"]), .enabled(app.windows.firstMatch.buttons["Cancel"]),
-             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
+             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
+             .exists(pluginsTab(in: app))]
         }
+    }
+
+    private func capturePluginAlert(_ appearance: String) {
+        capture("plugin-alert", appearance, of: { $0.dialogs.firstMatch }) { app in
+            [.exists(staticText("Couldn't load the plugin “review”", in: app)),
+             .exists(staticText("~/.quetzal/plugins/review/init.lua, line 3\n<name> expected near '='", in: app)),
+             .enabled(app.dialogs.firstMatch.buttons["OK"]), .absent(app.staticTexts["Couldn't load the plugin “notes”"]),
+             .absent(app.staticTexts["Closing this window"])]
+        }
+    }
+
+    private func captureSettingsPluginsEmpty(_ appearance: String) {
+        capture("settings-plugins-empty", appearance) { app in
+            [.exists(app.staticTexts["No Plugins"])] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsLoaded(_ appearance: String) {
+        capture("settings-plugins-loaded", appearance) { app in
+            [.exists(app.staticTexts["Compare with Main"]), .exists(app.staticTexts["branches.compare"]),
+             .exists(app.staticTexts["cmd-shift-b"]), .exists(app.staticTexts["cmd-shift-n, n (sidebar, transcript)"])]
+                + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsFailed(_ appearance: String) {
+        capture("settings-plugins-failed", appearance) { app in
+            [.exists(staticText("Couldn't load this plugin.\n~/.quetzal/plugins/review/init.lua, line 3\n"
+                                + "<name> expected near '='", in: app)),
+             .exists(app.staticTexts["Add Note"])] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsKeyLeftOut(_ appearance: String) {
+        capture("settings-plugins-key-left-out", appearance) { app in
+            [.exists(staticText("~/.quetzal/plugins/review/init.lua, line 8\n“cmd-shift-r” doesn't run “review.open”, "
+                                + "because the plugin “alpha” already uses this key.", in: app)),
+             .exists(app.staticTexts["Open Review"]), .exists(app.staticTexts["cmd-shift-r"])] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsLoading(_ appearance: String) {
+        capture("settings-plugins-loading", appearance) { app in
+            [.exists(element(named: "Loading plugin…", in: app)),.exists(app.staticTexts["Add Note"]),
+             Condition { app.progressIndicators.count + app.activityIndicators.count > 0 }] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsFolderUnreadable(_ appearance: String) {
+        capture("settings-plugins-folder-unreadable", appearance) { app in
+            [.exists(output("Couldn't read the plugins folder: ", in: app)), .exists(app.staticTexts["No Plugins"])]
+                + pluginButtons(in: app)
+        }
+    }
+
+    private func pluginButtons(in app: XCUIApplication) -> [Condition] {
+        [.enabled(app.buttons["Open Plugins Folder"]), .enabled(app.buttons["Reload"])]
+    }
+
+    /// The Plugins tab of Settings, while General is shown.
+    private func pluginsTab(in app: XCUIApplication) -> XCUIElement { element(named: "Plugins", in: app) }
+
+    /// The element of any type, such as a tab or a spinner, whose label or title is name.
+    private func element(named name: String, in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR title == %@", name, name)).firstMatch
     }
 
     private func captureSeveralRepositories(_ appearance: String) {
@@ -668,8 +751,10 @@ final class ScreenshotTests: XCTestCase {
     private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
                                       "-NSTextInsertionPointBlinkPeriodOff", "0"]
 
-    /// name is the screenshot's name, by default the scenario. menu finds a menu to open before waiting for the conditions.
+    /// name is the screenshot's name, by default the scenario. window finds the window to capture, by default the first
+    /// one. menu finds a menu to open before waiting for the conditions.
     private func capture(_ scenario: String, _ appearance: String, named name: String? = nil,
+                         of window: ((XCUIApplication) -> XCUIElement)? = nil,
                          opening menu: ((XCUIApplication) -> XCUIElement)? = nil,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
@@ -686,7 +771,7 @@ final class ScreenshotTests: XCTestCase {
         }
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(name)-\(appearance) did not reach its final state")
-        let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
+        let (png, settled, excluded) = settledScreenshot(of: window?(app) ?? app.windows.firstMatch, in: app, timeout: 5)
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = "\(name)-\(appearance)"
         attachment.lifetime = .keepAlways
@@ -702,9 +787,8 @@ final class ScreenshotTests: XCTestCase {
     // their frames are left out of the comparison. An indeterminate spinner can appear as an
     // activity indicator rather than a progress indicator, so both are left out.
     private func settledScreenshot(
-        of app: XCUIApplication, timeout: TimeInterval
+        of window: XCUIElement, in app: XCUIApplication, timeout: TimeInterval
     ) -> (png: Data, settled: Bool, excluded: Int) {
-        let window = app.windows.firstMatch
         // Query the spinners once: the conditions have already been met, and querying them
         // on every pass would slow each pass.
         let excluded = (app.progressIndicators.allElementsBoundByIndex
