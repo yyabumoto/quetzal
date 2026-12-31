@@ -158,6 +158,8 @@ final class CommandKeyboardTests: XCTestCase {
         let main: TestWindow
         let settings: TestWindow
         let sessions: SessionStore
+        let worktreeStart: WorktreeSessionStart
+        let repositories: RepositoryList
 
         @MainActor func close() async {
             for window in [main, settings] {
@@ -185,7 +187,8 @@ final class CommandKeyboardTests: XCTestCase {
             .environment(repositories).environment(AppUpdates(fixtureChecksAutomatically: true))
             .environment(\.commandKeyboard, keyboard)
             .defaultAppStorage(UIFixture.defaults))
-        let windows = AppWindows(main: main, settings: settings, sessions: sessions)
+        let windows = AppWindows(main: main, settings: settings, sessions: sessions, worktreeStart: worktreeStart,
+                                 repositories: repositories)
 
         let worktree = GitWorktree(directory: UIFixture.folder, isPrunable: false)
         let deadline = ContinuousClock.now + .seconds(10)
@@ -254,6 +257,45 @@ final class CommandKeyboardTests: XCTestCase {
             XCTAssertTrue(keyboard.consumes(try makeKey(kVK_ANSI_J, "j", in: window), modalWindow: nil), "\(place)")
         }
         XCTAssertEqual(kinds, [.mainWindow, .mainWindow, .mainWindow, .mainWindow, .settingsWindow, .settingsWindow])
+        await windows.close()
+    }
+
+    func testTheScenesConversationFollowsTheSelection() async throws {
+        let registry = CommandRegistry()
+        let keyboard = CommandKeyboard(registry: registry)
+        var conversations: [ChatSession?] = []
+        XCTAssertTrue(try registry.register(CommandContribution(commands: [
+            RegisteredCommand(CommandDefinition<Int>(id: note, title: "Example", scene: .application) { _, context in
+                conversations.append(context.conversation?.session)
+                return .performed()
+            })
+        ], bindings: [
+            KeyBinding(KeyStroke(.character("j")), scope: KeyScope(scenes: [.mainWindow, .settingsWindow]), command: note) { _ in 1 }
+        ]), owner: owner).isEmpty)
+        let windows = try await showApp(keyboard)
+        let first = try XCTUnwrap(windows.worktreeStart.selectedSession)
+        let target = try XCTUnwrap(windows.worktreeStart.target)
+        let other = ChatSession(restoring: SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "other",
+                                                         worktree: UIFixture.folder.path, name: "Other"),
+                                settings: UIFixture.settings, namer: .fallbackOnly, readHistory: { _, _, _ in [] })
+        let second = try XCTUnwrap(windows.sessions.adopt(other, in: target.repositoryID,
+                                                          repositoryIdentity: target.repository.identity))
+        func press(in window: TestWindow, line: UInt = #line) throws {
+            XCTAssertTrue(window.makeFirstResponder(nil), line: line)
+            XCTAssertTrue(keyboard.consumes(try makeKey(kVK_ANSI_J, "j", in: window), modalWindow: nil), line: line)
+        }
+
+        try press(in: windows.main)
+        windows.worktreeStart.selectSession(second, in: target)
+        try press(in: windows.main)
+        try press(in: windows.settings)
+        windows.worktreeStart.requestNewSession(in: windows.repositories)
+        try press(in: windows.main)
+        XCTAssertEqual(conversations.count, 4)
+        XCTAssertTrue(conversations[0] === windows.sessions.session(first))
+        XCTAssertTrue(conversations[1] === other)
+        XCTAssertNil(conversations[2], "Settings shows no conversation.")
+        XCTAssertNil(conversations[3], "The setup screen shows no conversation.")
         await windows.close()
     }
 

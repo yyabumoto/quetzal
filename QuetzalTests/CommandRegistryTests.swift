@@ -524,9 +524,10 @@ final class CommandRegistryTests: XCTestCase {
         let scene = CommandScene(.mainWindow)
         XCTAssertTrue(registry.route(KeyStroke(.up), repeating: false, focus: main(.sidebar), in: scene))
         let invoker = try XCTUnwrap(registry.invoker(for: owner, in: scene))
-        XCTAssertEqual(invoker.invoke(note, converting: arguments(second, 2)), .performed())
-        XCTAssertEqual(invoker.invoke(note, converting: .object([:])), .invalidArguments("“id” is missing."))
-        XCTAssertEqual(invoker.invoke(note, converting: arguments(second, -1)), .invalidArguments("“selection” is negative."))
+        func invoke(_ arguments: JSON) -> CommandStart { invoker.invoke(note, converting: arguments, conversation: .shown) }
+        XCTAssertEqual(invoke(arguments(second, 2)), .performed())
+        XCTAssertEqual(invoke(.object([:])), .invalidArguments("“id” is missing."))
+        XCTAssertEqual(invoke(arguments(second, -1)), .invalidArguments("“selection” is negative."))
         XCTAssertEqual(opened, [OpenNote(id: first, selection: 1), OpenNote(id: second, selection: 2)])
     }
 
@@ -550,6 +551,56 @@ final class CommandRegistryTests: XCTestCase {
             XCTAssertEqual(registry.route(KeyStroke(.escape), repeating: false, focus: main(.composer), in: CommandScene(.mainWindow)),
                            isConsumed, "\(start)")
         }
+    }
+
+    func testInvocationsActOnTheShownOrTheCapturedConversation() async throws {
+        let registry = CommandRegistry()
+        let window = CommandID(rawValue: "example.notes.window"), anywhere = CommandID(rawValue: "example.notes.anywhere")
+        let shown = ChatSession(namer: .fallbackOnly), captured = ChatSession(namer: .fallbackOnly)
+        var sessions: [ChatSession?] = []
+        func command(_ id: CommandID, scene: CommandSceneKind = .application, needsConversation: Bool) -> RegisteredCommand {
+            RegisteredCommand(CommandDefinition<NoArguments>(
+                id: id, title: "Example", scene: scene, needsConversation: needsConversation
+            ) { _, context in
+                sessions.append(context.conversation?.session)
+                return .performed()
+            })
+        }
+        XCTAssertTrue(try registry.register(CommandContribution(commands: [
+            command(note, needsConversation: true), command(anywhere, needsConversation: false),
+            command(window, scene: .settingsWindow, needsConversation: false)
+        ]), owner: owner).isEmpty)
+        let scene = CommandScene(.mainWindow) { CommandConversation(shown) }
+        let invoker = try XCTUnwrap(registry.invoker(for: owner, in: scene))
+        func invoke(_ id: CommandID, _ conversation: ConversationSource, _ arguments: JSON = .object([:])) -> CommandStart {
+            invoker.invoke(id, converting: arguments, conversation: conversation)
+        }
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: NoArguments()), in: scene), .performed())
+        XCTAssertEqual(invoke(note, .shown), .performed())
+        let conversation = CommandConversation(captured)
+        XCTAssertEqual(invoke(note, .captured(conversation)), .performed())
+        XCTAssertEqual(sessions.map { $0 === shown }, [true, true, false])
+        XCTAssertTrue(sessions[2] === captured)
+
+        // Captured without a conversation, so the one shown now isn't used.
+        XCTAssertEqual(invoke(note, .captured(nil)), .unavailable(.noConversation))
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: NoArguments()), in: CommandScene(.mainWindow)),
+                       .unavailable(.noConversation))
+        XCTAssertEqual(invoke(anywhere, .captured(nil)), .performed())
+        XCTAssertNil(try XCTUnwrap(sessions.last))
+
+        // A closed conversation comes before anything else that is wrong.
+        await captured.close()
+        XCTAssertFalse(conversation.isLive)
+        for id in [note, anywhere, window, CommandID(rawValue: "example.notes.nothing")] {
+            XCTAssertEqual(invoke(id, .captured(conversation), .array([])), .unavailable(.staleConversation), id.rawValue)
+        }
+        XCTAssertEqual(registry.invoke(CommandInvocation(id: anywhere, arguments: 1), in: scene, conversation: .captured(conversation)),
+                       .unavailable(.staleConversation))
+        scene.invalidate()
+        XCTAssertNil(scene.conversation)
+        XCTAssertEqual(invoke(note, .captured(conversation)), .unavailable(.staleScene))
+        XCTAssertEqual(sessions.count, 4)
     }
 
     private let settingsFocus = KeyFocus(context: KeyContext(scene: .settingsWindow, surface: .other))

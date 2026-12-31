@@ -92,6 +92,39 @@ final class ChatSessionResumeTests: XCTestCase {
         XCTAssertFalse(session.canSend)
     }
 
+    func testClosingEndsTheConversationThatACommandCapturedAndADisconnectDoesnt() async throws {
+        let queue = ClientQueue()
+        let session = try await started(queue)
+        func resume() async throws {
+            let count = queue.clients.count + 1
+            let sending = Task { await session.send("again") }
+            try await waitFor { queue.clients.count == count }
+            let client = queue.clients[count - 1]
+            _ = await client.waitForStart()
+            await client.resumeStart(.success("thread"))
+            _ = await client.waitForTurn()
+            await client.resumeTurn(.success("turn"))
+            let accepted = await sending.value
+            XCTAssertTrue(accepted)
+        }
+        let conversation = CommandConversation(session)
+        queue.clients[0].finish(throwing: CodexFailure.disconnected)
+        try await waitFor { session.phase == .disconnected }
+        XCTAssertTrue(conversation.isLive)
+        try await resume()
+        XCTAssertTrue(conversation.isLive)
+
+        await session.closeKeepingRecord()
+        XCTAssertFalse(conversation.isLive)
+        let closed = CommandConversation(session)
+        XCTAssertTrue(closed.isLive)
+        try await resume()
+        XCTAssertFalse(conversation.isLive)
+        XCTAssertTrue(closed.isLive)
+        await session.close()
+        XCTAssertFalse(closed.isLive)
+    }
+
     func testSendingAfterDisconnectResumesOnANewConnection() async throws {
         let queue = ClientQueue()
         let session = try await started(queue)

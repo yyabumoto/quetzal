@@ -61,11 +61,14 @@ final class CommandWindowRegistration: NSView {
     private let kind: CommandSceneKind
     private weak var registeredWindow: NSWindow?
     private(set) var scene: CommandScene?
+    var conversation: () -> CommandConversation?
     var focus: (NSResponder?) -> KeyFocus?
 
-    init(keyboard: CommandKeyboard, kind: CommandSceneKind, focus: @escaping (NSResponder?) -> KeyFocus?) {
+    init(keyboard: CommandKeyboard, kind: CommandSceneKind, conversation: @escaping () -> CommandConversation? = { nil },
+         focus: @escaping (NSResponder?) -> KeyFocus?) {
         self.keyboard = keyboard
         self.kind = kind
+        self.conversation = conversation
         self.focus = focus
         super.init(frame: .zero)
     }
@@ -102,7 +105,7 @@ final class CommandWindowRegistration: NSView {
     }
 
     private func attachScene(to window: NSWindow) {
-        scene = CommandScene(kind)
+        scene = CommandScene(kind) { [weak self] in self?.conversation() }
         keyboard.attach(self, to: window)
     }
 
@@ -116,13 +119,16 @@ final class CommandWindowRegistration: NSView {
 struct CommandWindowAnchor: NSViewRepresentable {
     let keyboard: CommandKeyboard
     let kind: CommandSceneKind
+    /// The conversation that the window shows. nil when it shows none.
+    var conversation: () -> CommandConversation? = { nil }
     let focus: (NSResponder?) -> KeyFocus?
 
     func makeNSView(context: Context) -> CommandWindowRegistration {
-        CommandWindowRegistration(keyboard: keyboard, kind: kind, focus: focus)
+        CommandWindowRegistration(keyboard: keyboard, kind: kind, conversation: conversation, focus: focus)
     }
 
     func updateNSView(_ view: CommandWindowRegistration, context: Context) {
+        view.conversation = conversation
         view.focus = focus
     }
 

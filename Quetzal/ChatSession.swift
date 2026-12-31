@@ -88,6 +88,8 @@ final class ChatSession {
     private var sendsOnlyResults = false
     var draft = ""
     @ObservationIgnored var onTitleChange: ((String?) -> Void)?
+    /// Changes when the session is closed. A disconnect and resuming after it keep it.
+    @ObservationIgnored private(set) var lifetime = UUID()
 
     @ObservationIgnored private let connect: Connect
     @ObservationIgnored private let readHistory: ReadHistory
@@ -528,6 +530,7 @@ final class ChatSession {
     @discardableResult
     func closeKeepingRecordImmediately() -> Task<Void, Never> {
         guard phase != .setup, phase != .connecting, isActive else { return Task {} }
+        lifetime = UUID()
         let token = UUID()
         generation = token
         historyToken = UUID()
@@ -568,6 +571,7 @@ final class ChatSession {
     /// Returns the session to setup right away and returns the task that closes the connection.
     @discardableResult
     func closeImmediately() -> Task<Void, Never> {
+        lifetime = UUID()
         generation = UUID()
         historyToken = UUID()
         cancelNaming()
