@@ -34,11 +34,42 @@ nonisolated struct PluginDefinitions: Sendable {
         let command: String
         /// nil when the key names no place, so it works in the whole app.
         let places: Set<KeySurface>?
+        let arguments: JSON
         let position: PluginPosition?
     }
 
     var commands: [Command] = []
     var keys: [Key] = []
+}
+
+/// One run of a plugin's command, with the window and conversation that it was invoked in.
+nonisolated struct PluginCall: Sendable {
+    let function: Int32
+    let scene: CommandScene
+    let conversation: CommandConversation?
+}
+
+/// One ctx:invoke of a call.
+nonisolated struct PluginOperation: Sendable {
+    let command: String
+    let arguments: JSON
+    let call: PluginCall
+}
+
+/// The error that ctx:invoke raises.
+nonisolated struct PluginInvocationError: Error, Equatable {
+    /// The raw value is the code that plugins get.
+    enum Code: String {
+        case unknownCommand = "unknown-command", invalidArguments = "invalid-arguments", unavailable
+        case targetGone = "target-gone", cancelled, failed, reloaded
+    }
+
+    static let reloaded = Self(code: .reloaded, message: "The plugins were reloaded.")
+
+    let code: Code
+    let message: String
+
+    fileprivate var json: JSON { .object(["code": .string(code.rawValue), "message": .string(message)]) }
 }
 
 /// Runs one plugin's Lua code on a thread of its own, one call at a time and in order. Nothing waits for that thread.
@@ -49,19 +80,27 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
     private let folder: URL
     private let loaded: @Sendable (Result<PluginDefinitions, PluginFailure>) -> Void
     private let failed: @Sendable (PluginFailure) -> Void
+    private let startOperation: @Sendable (PluginOperation) -> Void
+    /// Only the plugin's thread waits for it.
     private let condition = NSCondition()
     // Guarded by condition.
-    private var calls: [Int32] = []
+    private var calls: [PluginCall] = []
     private var isStopped = false
+    /// The result of the operation in progress. nil until it has arrived.
+    private var result: Result<JSON, PluginInvocationError>?
     // Used only on the plugin's thread.
     private var definitions = PluginDefinitions()
+    private var runningCall: PluginCall?
+    /// What PluginLua.c reads after an operation, kept until the next one.
+    private var luaResult: PluginLuaResult?
 
-    /// Both closures run on the plugin's thread.
+    /// The closures run on the plugin's thread. invoke starts an operation without waiting for it, and finish ends it.
     init(folder: URL, loaded: @escaping @Sendable (Result<PluginDefinitions, PluginFailure>) -> Void,
-         failed: @escaping @Sendable (PluginFailure) -> Void) {
+         failed: @escaping @Sendable (PluginFailure) -> Void, invoke: @escaping @Sendable (PluginOperation) -> Void) {
         self.folder = folder
         self.loaded = loaded
         self.failed = failed
+        startOperation = invoke
     }
 
     func start() {
@@ -71,15 +110,25 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
         thread.start()
     }
 
-    func call(_ function: Int32) {
+    func call(_ call: PluginCall) {
         condition.withLock {
             guard !isStopped else { return }
-            calls.append(function)
+            calls.append(call)
             condition.signal()
         }
     }
 
-    /// Drops the waiting calls. A running one goes on, and the thread ends after it.
+    /// Ends the wait of the operation in progress. Does nothing after stop.
+    func finish(_ result: Result<JSON, PluginInvocationError>) {
+        condition.withLock {
+            guard !isStopped else { return }
+            self.result = result
+            condition.signal()
+        }
+    }
+
+    /// Drops the waiting calls. A running one goes on, but its operations fail, also one that it waits for. The thread
+    /// ends after it.
     func stop() {
         condition.withLock {
             isStopped = true
@@ -88,7 +137,7 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
         }
     }
 
-    private func nextCall() -> Int32? {
+    private func nextCall() -> PluginCall? {
         condition.withLock {
             while calls.isEmpty, !isStopped { condition.wait() }
             return isStopped ? nil : calls.removeFirst()
@@ -97,7 +146,7 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
 
     private func run() {
         let callbacks = PluginLuaCallbacks(context: Unmanaged.passUnretained(self).toOpaque(),
-                                           addCommand: pluginAddCommand, addKey: pluginAddKey)
+                                           addCommand: pluginAddCommand, addKey: pluginAddKey, invoke: pluginInvoke)
         guard let lua = PluginLuaCreate(callbacks) else {
             return loaded(.failure(PluginFailure(position: nil, message: "not enough memory")))
         }
@@ -111,10 +160,50 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
             return loaded(.failure(PluginFailure(error)))
         }
         loaded(.success(definitions))
-        while let function = nextCall() {
+        while let call = nextCall() {
+            runningCall = call
             autoreleasepool {
-                if !PluginLuaRun(lua, function, &error) { failed(PluginFailure(error)) }
+                if !PluginLuaRun(lua, call.function, &error) { failed(PluginFailure(error)) }
             }
+            runningCall = nil
+        }
+    }
+
+    private func perform(_ command: String, _ arguments: UnsafeBufferPointer<PluginLuaValue>) -> Result<JSON, PluginInvocationError> {
+        let isStopped = condition.withLock {
+            result = nil
+            return self.isStopped
+        }
+        guard !isStopped, let runningCall else { return .failure(.reloaded) }
+        do {
+            let arguments = try PluginValueReader.arguments(arguments)
+            startOperation(PluginOperation(command: command, arguments: arguments, call: runningCall))
+        } catch {
+            return .failure(PluginInvocationError(code: .invalidArguments, message: error.reason))
+        }
+        return condition.withLock {
+            while true {
+                if self.isStopped { return .failure(.reloaded) }
+                if let result { return result }
+                condition.wait()
+            }
+        }
+    }
+
+    /// Returns whether the command succeeded, and its result or the error for PluginLua.c.
+    fileprivate func invoke(_ command: String, _ arguments: UnsafeBufferPointer<PluginLuaValue>)
+        -> (succeeded: Bool, values: UnsafePointer<PluginLuaValue>) {
+        // One call can run any number of operations.
+        autoreleasepool {
+            let result = perform(command, arguments)
+            let values: PluginLuaResult
+            let succeeded: Bool
+            switch result {
+            case .success(let json): (values, succeeded) = (PluginLuaResult(json), true)
+            case .failure(let error): (values, succeeded) = (PluginLuaResult(error.json), false)
+            }
+            luaResult = values
+            return (succeeded, values.start)
         }
     }
 
@@ -136,7 +225,8 @@ private nonisolated func pluginAddCommand(
 /// Runs below Lua frames, so it reports a problem by its result and never raises a Lua error.
 private nonisolated func pluginAddKey(
     context: UnsafeMutableRawPointer, key: PluginLuaText, command: PluginLuaText, places: UnsafePointer<PluginLuaText>?,
-    placeCount: Int, position: PluginLuaPosition, message: UnsafeMutablePointer<CChar>
+    placeCount: Int, arguments: UnsafePointer<PluginLuaValue>, argumentCount: Int, position: PluginLuaPosition,
+    message: UnsafeMutablePointer<CChar>
 ) -> Bool {
     let name = String(key)
     guard let stroke = KeyStroke(name: name) else {
@@ -155,16 +245,28 @@ private nonisolated func pluginAddKey(
             surfaces?.insert(surface)
         }
     }
+    let converted: JSON
+    do {
+        converted = try PluginValueReader.arguments(UnsafeBufferPointer(start: arguments, count: argumentCount))
+    } catch {
+        strlcpy(message, error.reason, Int(PluginLuaMessageSize))
+        return false
+    }
     Unmanaged<PluginRuntime>.fromOpaque(context).takeUnretainedValue()
-        .add(PluginDefinitions.Key(stroke: stroke, command: String(command), places: surfaces,
+        .add(PluginDefinitions.Key(stroke: stroke, command: String(command), places: surfaces, arguments: converted,
                                    position: PluginPosition(position)))
     return true
 }
 
-private extension String {
-    nonisolated init(_ text: PluginLuaText) {
-        self.init(decoding: UnsafeRawBufferPointer(start: text.bytes, count: text.length), as: UTF8.self)
-    }
+/// Runs below Lua frames, so it reports a problem by its result and never raises a Lua error.
+private nonisolated func pluginInvoke(
+    context: UnsafeMutableRawPointer, command: PluginLuaText, arguments: UnsafePointer<PluginLuaValue>, argumentCount: Int,
+    result: UnsafeMutablePointer<UnsafePointer<PluginLuaValue>?>
+) -> Bool {
+    let (succeeded, values) = Unmanaged<PluginRuntime>.fromOpaque(context).takeUnretainedValue()
+        .invoke(String(command), UnsafeBufferPointer(start: arguments, count: argumentCount))
+    result.pointee = values
+    return succeeded
 }
 
 private extension PluginPosition {

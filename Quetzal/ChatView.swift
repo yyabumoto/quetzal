@@ -8,6 +8,7 @@ struct ChatView: View {
     /// Open in Terminal.
     let onOpenCommand: (CommandRun) -> Void
     @State private var following = EndFollowing()
+    @Environment(\.commandRegistry) private var commandRegistry
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
     @AppStorage(ChatTextWidth.key) private var textWidth = ChatTextWidth.normal
@@ -94,8 +95,8 @@ struct ChatView: View {
                         .padding(.leading, isUser ? 32 : 0)
                         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
                     }
-                    ForEach(session.approvals) { request in
-                        approvalCard(request)
+                    ForEach(session.approvalSnapshots, id: \.request.id) { snapshot in
+                        approvalCard(snapshot)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -184,14 +185,15 @@ struct ChatView: View {
         Task { await session.send(session.draft) }
     }
 
-    private func approvalCard(_ request: ApprovalRequest) -> some View {
-        GroupBox {
+    private func approvalCard(_ snapshot: ApprovalSnapshot) -> some View {
+        let request = snapshot.request
+        return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Text(request.title).font(.headline)
                 Text(verbatim: request.details.joined(separator: "\n")).textSelection(.enabled)
                 HStack {
-                    Button("Decline") { Task { await session.answer(request.id, allow: false) } }
-                    Button("Allow") { Task { await session.answer(request.id, allow: true, reviewed: request) } }
+                    Button("Decline") { commandRegistry?.answer(snapshot, allow: false, in: session) }
+                    Button("Allow") { commandRegistry?.answer(snapshot, allow: true, in: session) }
                         .disabled(!request.canAllow)
                 }
                 .disabled(session.answering.contains(request.id))

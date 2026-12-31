@@ -20,8 +20,11 @@ struct QuetzalApp: App {
                 }
             }
             .environment(\.commandKeyboard, delegate.commandKeyboard)
+            .environment(\.commandRegistry, delegate.commands)
 #else
-            mainContent.environment(\.commandKeyboard, delegate.commandKeyboard)
+            mainContent
+                .environment(\.commandKeyboard, delegate.commandKeyboard)
+                .environment(\.commandRegistry, delegate.commands)
 #endif
         }
 #if DEBUG
@@ -83,14 +86,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         commandKeyboard.start()
         updates.start()
-        if let plugins {
-            do {
-                try commands.registerBuiltIns(CommandContribution(commands: plugins.builtInCommands))
-            } catch {
-                assertionFailure("The built-in commands are invalid: \(error)")
-            }
-            plugins.reload()
+        do {
+            try commands.registerBuiltIns(CommandContribution(commands: Self.builtInCommands(plugins: plugins)))
+        } catch {
+            assertionFailure("The built-in commands are invalid: \(error)")
         }
+        plugins?.reload()
 #if DEBUG
         // An interrupted UI test run never terminates the app it launched. A fixture has nothing to save or stop, so
         // exit without the quit confirmation.
@@ -99,6 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             testRunnerExit = UIFixture.onExit(of: runner) { exit(0) }
         }
 #endif
+    }
+
+    /// Every built-in command. A plugin can invoke each of them.
+    static func builtInCommands(plugins: PluginHost?) -> [RegisteredCommand] {
+        ApprovalCommands.all + (plugins?.builtInCommands ?? [])
     }
 
     func applicationWillTerminate(_ notification: Notification) {

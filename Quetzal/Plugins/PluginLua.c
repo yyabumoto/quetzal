@@ -15,13 +15,28 @@ struct PluginLua {
     char *errorFile;
     int errorLine;
     bool hasErrorPosition;
+    /// Numbers the calls of PluginLuaRun, so that a ctx works only during its own. runningCall is 0 between them.
+    lua_Integer lastCall, runningCall;
+    /// Whether a result of the invoke callback is awaited or read.
+    bool isInvoking;
+    /// The values that the last callback got. Kept here, because a Lua error skips the code that would free them.
+    PluginLuaValue *values;
+    size_t valueCount, valueCapacity;
 };
+
+/// The type of the errors that ctx:invoke raises.
+static const char *const errorType = "quetzal.error";
 
 typedef struct {
     PluginLua *plugin;
     const char *folder;
     const char *file;
 } LoadArguments;
+
+typedef struct {
+    PluginLua *plugin;
+    int function;
+} RunArguments;
 
 static void setErrorPosition(PluginLua *plugin, const char *file, int line) {
     free(plugin->errorFile);
@@ -78,6 +93,142 @@ static PluginLuaText textArgument(lua_State *L, int index) {
     return textAt(L, index);
 }
 
+static void append(lua_State *L, PluginLua *plugin, PluginLuaValue value) {
+    if (plugin->valueCount == plugin->valueCapacity) {
+        size_t capacity = plugin->valueCapacity ? plugin->valueCapacity * 2 : 32;
+        PluginLuaValue *values = realloc(plugin->values, capacity * sizeof(PluginLuaValue));
+        if (!values) luaL_error(L, "not enough memory");
+        plugin->values = values;
+        plugin->valueCapacity = capacity;
+    }
+    plugin->values[plugin->valueCount++] = value;
+}
+
+/// Copies the value at index, which isn't relative to the top, without calling metamethods. Its text stays in Lua.
+/// Returns false after a value that can't be converted, which is then the last one.
+static bool appendValue(lua_State *L, PluginLua *plugin, int index, int depth) {
+    PluginLuaValue value = {PluginLuaNil};
+    switch (lua_type(L, index)) {
+        case LUA_TNONE:
+        case LUA_TNIL:
+            break;
+        case LUA_TBOOLEAN:
+            value.kind = PluginLuaBoolean;
+            value.boolean = lua_toboolean(L, index);
+            break;
+        case LUA_TNUMBER:
+            if (lua_isinteger(L, index)) {
+                value.kind = PluginLuaInteger;
+                value.integer = lua_tointeger(L, index);
+            } else {
+                value.kind = PluginLuaNumber;
+                value.number = lua_tonumber(L, index);
+            }
+            break;
+        case LUA_TSTRING:
+            value.kind = PluginLuaString;
+            value.text = textAt(L, index);
+            break;
+        case LUA_TTABLE:
+            value.kind = PluginLuaTable;
+            break;
+        default:
+            value.kind = PluginLuaUnsupported;
+            value.text.bytes = luaL_typename(L, index);
+            value.text.length = strlen(value.text.bytes);
+            break;
+    }
+    size_t position = plugin->valueCount;
+    append(L, plugin, value);
+    if (value.kind == PluginLuaUnsupported) return false;
+    if (value.kind != PluginLuaTable) return true;
+    if (depth > PluginLuaMaxDepth) return false;
+
+    luaL_checkstack(L, 3, "too many nested tables");
+    lua_pushnil(L);
+    while (lua_next(L, index)) {
+        plugin->values[position].integer++;
+        int field = lua_gettop(L);
+        if (!appendValue(L, plugin, field - 1, depth + 1) || !appendValue(L, plugin, field, depth + 1)) return false;
+        lua_pop(L, 1);
+    }
+    return true;
+}
+
+/// Pushes the value at *next and moves next behind it.
+static void pushValue(lua_State *L, const PluginLuaValue **next) {
+    const PluginLuaValue *value = (*next)++;
+    luaL_checkstack(L, 3, "too many nested tables");
+    switch (value->kind) {
+        case PluginLuaBoolean:
+            lua_pushboolean(L, value->boolean);
+            break;
+        case PluginLuaInteger:
+            lua_pushinteger(L, value->integer);
+            break;
+        case PluginLuaNumber:
+            lua_pushnumber(L, value->number);
+            break;
+        case PluginLuaString:
+            lua_pushlstring(L, value->text.bytes, value->text.length);
+            break;
+        case PluginLuaTable:
+            lua_newtable(L);
+            for (int64_t field = 0; field < value->integer; field++) {
+                pushValue(L, next);
+                pushValue(L, next);
+                lua_rawset(L, -3);
+            }
+            break;
+        case PluginLuaNil:
+        case PluginLuaUnsupported:
+            lua_pushnil(L);
+            break;
+    }
+}
+
+static int raiseInvocationError(lua_State *L, const char *code, const char *message) {
+    lua_newtable(L);
+    lua_pushstring(L, code);
+    lua_setfield(L, -2, "code");
+    lua_pushstring(L, message);
+    lua_setfield(L, -2, "message");
+    luaL_setmetatable(L, errorType);
+    return lua_error(L);
+}
+
+static int invocationErrorText(lua_State *L) {
+    lua_getfield(L, 1, "message");
+    return 1;
+}
+
+/// ctx.invoke. Its upvalues are the plugin and the number of the call that ctx belongs to.
+static int invoke(lua_State *L) {
+    PluginLua *plugin = lua_touserdata(L, lua_upvalueindex(1));
+    if (!lua_istable(L, 1) || lua_type(L, 2) != LUA_TSTRING) {
+        return raiseInvocationError(L, "invalid-arguments", "Call it as ctx:invoke(\"<command>\", { <arguments> }).");
+    }
+    if (lua_tointeger(L, lua_upvalueindex(2)) != plugin->runningCall) {
+        return raiseInvocationError(L, "unavailable", "ctx works only while its command runs.");
+    }
+    // Pushing a result can run a finalizer, whose own result would replace the one that is being read.
+    if (plugin->isInvoking) {
+        return raiseInvocationError(L, "unavailable", "A finalizer can't invoke a command while another one runs.");
+    }
+    lua_settop(L, 3);
+    plugin->valueCount = 0;
+    appendValue(L, plugin, 3, 1);
+
+    const PluginLuaValue *result = NULL;
+    plugin->isInvoking = true;
+    bool succeeded = plugin->callbacks.invoke(plugin->callbacks.context, textAt(L, 2), plugin->values, plugin->valueCount, &result);
+    pushValue(L, &result);
+    plugin->isInvoking = false;
+    if (succeeded) return 1;
+    luaL_setmetatable(L, errorType);
+    return lua_error(L);
+}
+
 static PluginLua *loadingPlugin(lua_State *L, const char *function) {
     PluginLua *plugin = lua_touserdata(L, lua_upvalueindex(1));
     if (!plugin->isLoading) luaL_error(L, "quetzal.%s works only while init.lua runs", function);
@@ -127,10 +278,16 @@ static int addKey(lua_State *L) {
         } else if (type != LUA_TNIL) {
             return luaL_argerror(L, 3, "place must be a name or a list of names");
         }
+        lua_getfield(L, 3, "arguments");
+    } else {
+        lua_pushnil(L);
     }
+    plugin->valueCount = 0;
+    appendValue(L, plugin, lua_gettop(L), 1);
 
     char message[PluginLuaMessageSize] = "";
-    if (!plugin->callbacks.addKey(plugin->callbacks.context, key, command, places, placeCount, callPosition(L), message)) {
+    if (!plugin->callbacks.addKey(plugin->callbacks.context, key, command, places, placeCount, plugin->values,
+                                  plugin->valueCount, callPosition(L), message)) {
         return luaL_error(L, "%s", message);
     }
     return 0;
@@ -156,6 +313,10 @@ static int load(lua_State *L) {
     PluginLua *plugin = arguments->plugin;
     luaL_openlibs(L);
 
+    luaL_newmetatable(L, errorType);
+    lua_pushcfunction(L, invocationErrorText);
+    lua_setfield(L, -2, "__tostring");
+
     lua_getglobal(L, "package");
     lua_getfield(L, -1, "path");
     lua_pushfstring(L, "%s/?.lua;%s/?/init.lua;%s", arguments->folder, arguments->folder, lua_tostring(L, -1));
@@ -176,9 +337,13 @@ static int load(lua_State *L) {
 }
 
 static int run(lua_State *L) {
-    int *function = lua_touserdata(L, 1);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, *function);
+    RunArguments *arguments = lua_touserdata(L, 1);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, arguments->function);
     lua_newtable(L);
+    lua_pushlightuserdata(L, arguments->plugin);
+    lua_pushinteger(L, arguments->plugin->runningCall);
+    lua_pushcclosure(L, invoke, 2);
+    lua_setfield(L, -2, "invoke");
     lua_call(L, 1, 0);
     return 0;
 }
@@ -229,6 +394,7 @@ PluginLua *PluginLuaCreate(PluginLuaCallbacks callbacks) {
 void PluginLuaClose(PluginLua *plugin) {
     lua_close(plugin->state);
     free(plugin->errorFile);
+    free(plugin->values);
     free(plugin);
 }
 
@@ -241,5 +407,11 @@ bool PluginLuaLoad(PluginLua *plugin, const char *folder, const char *file, Plug
 }
 
 bool PluginLuaRun(PluginLua *plugin, int function, PluginLuaError *error) {
-    return call(plugin, run, &function, error);
+    RunArguments arguments = {plugin, function};
+    // Stays set when running out of memory interrupts the reading of a result.
+    plugin->isInvoking = false;
+    plugin->runningCall = ++plugin->lastCall;
+    bool succeeded = call(plugin, run, &arguments, error);
+    plugin->runningCall = 0;
+    return succeeded;
 }

@@ -320,7 +320,7 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(session.messages.map(\.author), [.user, .claude])
         let request = session.approvals[0]
         XCTAssertEqual(request.title, "Run command")
-        await session.answer(request.id, allow: true, reviewed: request)
+        try await session.answer(request, allow: true).value
         XCTAssertTrue(session.approvals.isEmpty)
         try await waitFor { session.phase == .ready }
         XCTAssertEqual(session.messages.map(\.text), ["1", "Hello!"])

@@ -23,6 +23,16 @@ actor ControlledAgentClient: AgentClient {
     /// The settings start or resume was called with.
     private(set) var startedSettings: ModelSettings?
 
+    struct Answer: Equatable {
+        let request: ApprovalRequest
+        let allow: Bool
+    }
+    /// Everything answer was called with. Unlike a CLI's client, it doesn't refuse outdated or incomplete requests, so a
+    /// test sees when a check before it is missing.
+    private(set) var answers: [Answer] = []
+    private var holdsAnswers = false
+    private var answerCalls: [CheckedContinuation<Void, Error>] = []
+
     init() {
         (events, stream) = AsyncThrowingStream.makeStream()
     }
@@ -65,7 +75,20 @@ actor ControlledAgentClient: AgentClient {
 
     func interrupt(threadID: String, turnID: String) async throws {}
 
-    func answer(_ request: ApprovalRequest, allow: Bool) async throws {}
+    func answer(_ request: ApprovalRequest, allow: Bool) async throws {
+        answers.append(Answer(request: request, allow: allow))
+        guard holdsAnswers else { return }
+        try await withCheckedThrowingContinuation { answerCalls.append($0) }
+    }
+
+    /// Makes each later answer wait for resumeAnswer, also after close.
+    func holdAnswers() { holdsAnswers = true }
+
+    /// Returns the answer call that has waited longest. Does nothing if none is waiting.
+    func resumeAnswer(_ result: Result<Void, Error>) {
+        guard !answerCalls.isEmpty else { return }
+        answerCalls.removeFirst().resume(with: result)
+    }
 
     /// Returns the worktree start or resume was called with, waiting until it is called. nil if the client closed first.
     func waitForStart() async -> URL? {
