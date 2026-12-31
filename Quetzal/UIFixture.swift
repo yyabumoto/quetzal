@@ -21,10 +21,12 @@ struct UIFixture: Equatable {
         case markdownReply = "markdown-reply"
         case markdownReplyNarrow = "markdown-reply-narrow"
         case pendingApproval = "pending-approval"
+        case pendingApprovalInvisibleCharacters = "pending-approval-invisible-characters"
         case toolApprovalCommand = "tool-approval-command"
         case toolApprovalFile = "tool-approval-file"
         case toolApprovalSmallWindow = "tool-approval-small-window"
         case toolApprovalsWaiting = "tool-approvals-waiting"
+        case toolApprovalInvisibleCharacters = "tool-approval-invisible-characters"
         case errorNotice = "error-notice"
         case settings
         case severalRepositories = "several-repositories"
@@ -282,6 +284,11 @@ struct UIFixture: Equatable {
         "cwd": .string(folder.path),
         "reason": .string("Run the unit tests")
     ])
+    static let invisibleCharactersApprovalParams: JSON = .object([
+        "command": .string("rm a\u{202E}txt.b"),
+        "cwd": .string(folder.path),
+        "reason": .string("מחיקת הקובץ הישן מהתיקייה")
+    ])
 
     /// Requests of Claude Code with the fields that version 2.1.358 sends.
     static let toolCommand = toolApproval("Bash", description: "Run the unit tests", input: [
@@ -318,6 +325,9 @@ struct UIFixture: Equatable {
     ], ["permission_suggestions": .array([
         .object(["type": .string("setMode"), "mode": .string("acceptEdits"), "destination": .string("session")])
     ])])
+    static let toolInvisibleCharacters = toolApproval("mcp__files__write\u{200B}", description: "Write a file", input: [
+        "path": .string("\(folder.path)/a\u{202E}txt.b"), "text": .string("שלום עולם, מה שלומך?")
+    ])
 
     private static func toolApproval(_ tool: String, description: String, input: [String: JSON],
                                      _ others: [String: JSON] = [:]) -> JSON {
@@ -439,6 +449,12 @@ struct UIFixture: Equatable {
             return [(Self.markdownPrompt, FixtureTurn(reply: Self.markdownReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
+        case .pendingApprovalInvisibleCharacters:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
+                                                             approval: Self.invisibleCharactersApprovalParams))]
+        case .toolApprovalInvisibleCharacters:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
+                                                             toolApprovals: [Self.toolInvisibleCharacters]))]
         case .toolApprovalCommand, .toolApprovalSmallWindow:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolCommand]))]
         case .toolApprovalFile:
@@ -697,6 +713,7 @@ struct UIFixture: Equatable {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown,
              .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .toolApprovalCommand, .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
+             .pendingApprovalInvisibleCharacters, .toolApprovalInvisibleCharacters,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
@@ -1071,7 +1088,8 @@ struct UIFixture: Equatable {
     private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
         let usesClaude = [.claudeCodeRunning, .thinkingInProgress, .toolCallsFinished, .toolCallsInterrupted, .toolApprovalCommand,
-                          .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting].contains(scenario)
+                          .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
+                          .toolApprovalInvisibleCharacters].contains(scenario)
         await session.start(worktree: Self.folder, settings: usesClaude ? Self.claudeSettings : Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: usesClaude ? .claudeCode : .codex)
         if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
@@ -1100,7 +1118,7 @@ struct UIFixture: Equatable {
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull, .toolApprovalCommand,
-                 .toolApprovalFile, .toolApprovalSmallWindow:
+                 .toolApprovalFile, .toolApprovalSmallWindow, .pendingApprovalInvisibleCharacters, .toolApprovalInvisibleCharacters:
                 session.phase == .running && session.approvals.count == 1
             case .toolApprovalsWaiting: session.phase == .running && session.approvals.count == 2
             case .errorNotice: session.phase == .disconnected

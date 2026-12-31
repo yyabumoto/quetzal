@@ -47,6 +47,8 @@ final class ScreenshotTests: XCTestCase {
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
     func testPendingApprovalDark() { capturePendingApproval("dark") }
+    func testPendingApprovalInvisibleCharactersLight() { capturePendingApprovalInvisibleCharacters("light") }
+    func testPendingApprovalInvisibleCharactersDark() { capturePendingApprovalInvisibleCharacters("dark") }
     func testToolApprovalCommandLight() { captureToolApprovalCommand("light") }
     func testToolApprovalCommandDark() { captureToolApprovalCommand("dark") }
     func testToolApprovalFileLight() { captureToolApprovalFile("light") }
@@ -55,6 +57,8 @@ final class ScreenshotTests: XCTestCase {
     func testToolApprovalSmallWindowDark() { captureToolApprovalSmallWindow("dark") }
     func testToolApprovalsWaitingLight() { captureToolApprovalsWaiting("light") }
     func testToolApprovalsWaitingDark() { captureToolApprovalsWaiting("dark") }
+    func testToolApprovalInvisibleCharactersLight() { captureToolApprovalInvisibleCharacters("light") }
+    func testToolApprovalInvisibleCharactersDark() { captureToolApprovalInvisibleCharacters("dark") }
     func testErrorNoticeLight() { captureErrorNotice("light") }
     func testErrorNoticeDark() { captureErrorNotice("dark") }
     func testSettingsLight() { captureSettings("light") }
@@ -422,6 +426,12 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    private func capturePendingApprovalInvisibleCharacters(_ appearance: String) {
+        capture("pending-approval-invisible-characters", appearance) { app in
+            [.enabled(app.buttons["Allow"]), .exists(output(#"rm a\u{202E}txt.b"#, in: app))]
+        }
+    }
+
     private func captureToolApprovalCommand(_ appearance: String) {
         capture("tool-approval-command", appearance) { app in
             [.clickable(app.buttons["Allow"]), .clickable(app.buttons["Decline"]),
@@ -451,6 +461,13 @@ final class ScreenshotTests: XCTestCase {
         capture("tool-approvals-waiting", appearance) { app in
             [.clickable(app.buttons["Allow"]), .exists(request(showing: "xcodebuild test -scheme Quetzal", in: app)),
              .exists(app.staticTexts["1 more request is waiting."])]
+        }
+    }
+
+    private func captureToolApprovalInvisibleCharacters(_ appearance: String) {
+        capture("tool-approval-invisible-characters", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(output(#"Use mcp__files__write\u{200B}"#, in: app)),
+             .exists(request(showing: #"/a\u{202E}txt.b"#, in: app))]
         }
     }
 
