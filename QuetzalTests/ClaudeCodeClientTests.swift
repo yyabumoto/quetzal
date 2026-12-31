@@ -44,8 +44,8 @@ struct ClaudeMockServer {
             expected +=["--permission-prompt-tool","stdio","--include-partial-messages"]
             expected += ["--session-id",sid] if resume is None else ["--resume",resume]
             expected += ["--disallowedTools","AskUserQuestion","--setting-sources","user"]
-            if settings is None: assert args == expected, args
-            else: assert args[:-1] == expected + ["--settings"] and json.loads(args[-1]) == settings, args
+            settings = dict(settings or {}, showThinkingSummaries=True)
+            assert args[:-1] == expected + ["--settings"] and json.loads(args[-1]) == settings, args
             assert os.path.samefile(os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))
             with open("sid", "w") as marker: marker.write(sid)
             req = read()
@@ -75,6 +75,17 @@ struct ClaudeMockServer {
         def assistant(msg, text, model="claude-test", parent=None):
             content = [{"type":"text","text":text}]
             return {"type":"assistant","message":{"id":msg,"model":model,"role":"assistant","content":content},"parent_tool_use_id":parent,"session_id":sid}
+        def think_block(index): return stream({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}})
+        def think(index, text, parent=None):
+            return stream({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":text}}, parent)
+        def content(msg, *blocks, parent=None): return dict(assistant(msg, "", parent=parent), message={"id":msg,"model":"claude-test","content":list(blocks)})
+        def thought(msg, text, parent=None): return content(msg, {"type":"thinking","thinking":text,"signature":"x"}, parent=parent)
+        def use(msg, id, name, input, parent=None): return content(msg, {"type":"tool_use","id":id,"name":name,"input":input}, parent=parent)
+        def used(id, text, is_error=False, meta=None, parent=None):
+            line = {"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":text,"is_error":is_error}]},"parent_tool_use_id":parent,"session_id":sid}
+            if meta is not None: line["tool_result_meta"] = [dict(meta, id=id)]
+            return line
         def result(subtype="success", is_error=False, **extra):
             return dict({"type":"result","subtype":subtype,"is_error":is_error,"session_id":sid}, **extra)
         def ask(request_id, tool, input, **extra):
@@ -107,6 +118,10 @@ func describe(_ event: AgentEvent) -> String {
     }
     switch event {
     case let .message(key, text, final): return "message \(key.turn) \(key.item) \(text)\(final ? " final" : "")"
+    case let .thinking(key, text, final): return "thinking \(key.turn) \(key.item) \(text)\(final ? " final" : "")"
+    case let .tool(key, call):
+        return "tool \(key.turn) \(key.item) \(call.name) \(call.summary) \(call.status)"
+            + (call.result.text.isEmpty ? "" : ": \(call.result.text)")
     case let .completed(_, turn, status, error): return "completed \(turn) \(status)" + (error.map { " \($0)" } ?? "")
     case let .approval(request): return "approval \(request.key.turn) \(name(request.id))"
     case let .resolved(_, id): return "resolved \(name(id))"
@@ -381,6 +396,124 @@ final class ClaudeCodeClientTests: XCTestCase {
         }
         XCTAssertEqual(seen, ["message 2 m5:0 two", "message 2 m5:0 two! final", "completed 2 completed"])
         await withinDeadline("Close session") { await client.close() }
+    }
+
+    /// The events of a turn in which the CLI sends messages, a list in Python, before the result.
+    private func events(of messages: String) async throws -> [String] {
+        let server = try ClaudeMockServer("start()\nuser(1)\nburst(\(messages), result())\nwait()")
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        var seen: [String] = []
+        while true {
+            let event = try await next(&events)
+            if case .completed = event { break }
+            seen.append(describe(event))
+        }
+        await withinDeadline("Close session") { await client.close() }
+        return seen
+    }
+
+    func testThinkingIsSeparateFromTheReply() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), think_block(0), think(0,"Let me"), think(0," see.\n\n"), thought("m","Let me see!\n\n"), block(1), delta(1,"Hi"),
+        assistant("m","Hi.")
+        """#)
+        XCTAssertEqual(seen, ["thinking 1 m:0 Let me", "thinking 1 m:0 Let me see.", "thinking 1 m:0 Let me see! final",
+                              "message 1 m:1 Hi", "message 1 m:1 Hi. final"])
+    }
+
+    func testInterleavedThinkingAndRepliesKeepTheirItems() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), think_block(0), think(0,"a"), block(1), delta(1,"b"), think_block(2), think(2,"c"), block(3), delta(3,"d"),
+        thought("m","A"), assistant("m","B"), thought("m","C"), assistant("m","D")
+        """#)
+        XCTAssertEqual(seen, ["thinking 1 m:0 a", "message 1 m:1 b", "thinking 1 m:2 c", "message 1 m:3 d",
+                              "thinking 1 m:0 A final", "message 1 m:1 B final", "thinking 1 m:2 C final", "message 1 m:3 D final"])
+    }
+
+    func testThinkingWithoutDeltasOrInOneDelta() async throws {
+        let seen = try await events(of: #"""
+        thought("m1","only final"), begin("m2"), think_block(0), think(0,"at once"), thought("m2","at once")
+        """#)
+        XCTAssertEqual(seen, ["thinking 1 m1:final-1 only final final", "thinking 1 m2:0 at once", "thinking 1 m2:0 at once final"])
+    }
+
+    func testThinkingWithoutTextIsLeftOut() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), think_block(0), think(0,""), thought("m",""), think_block(1), think(1," \n"), thought("m"," \n"),
+        stream({"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"x"}}),
+        content("m",{"type":"redacted_thinking","data":"x"}), block(3), delta(3,"Hi"), assistant("m","Hi!"),
+        think_block(4), think(4,"kept"), thought("m","")
+        """#)
+        XCTAssertEqual(seen, ["message 1 m:3 Hi", "message 1 m:3 Hi! final", "thinking 1 m:4 kept", "thinking 1 m:4 kept final"])
+    }
+
+    func testToolCallsAndTheirResults() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), use("m","a","Bash",{"command":"ls"}), use("m","b","Read",{"file_path":os.getcwd() + "/x/y.txt"}),
+        used("b","text"), used("a",[{"type":"text","text":"No such file"}],is_error=True)
+        """#)
+        XCTAssertEqual(seen, ["tool 1 a Bash ls running", "tool 1 b Read x/y.txt running", "tool 1 b Read x/y.txt finished: text",
+                              "tool 1 a Bash ls failed: No such file"])
+    }
+
+    func testToolCallsRejectedByTheCLIAndInterruptedOnes() async throws {
+        // An interrupted call has the same non_execution_kind as one that the settings reject.
+        let seen = try await events(of: #"""
+        use("m","a","Bash",{"command":"ls /"}),
+        used("a","Blocked",True,{"non_execution_kind":"user-rejected","permission_decision":{"decision":"reject","source":"config"}}),
+        use("m","b","Bash",{"command":"sleep 30"}),
+        used("b","Stopped",True,{"non_execution_kind":"user-rejected","call_ended":"stopped_during_run"}),
+        use("m","c","Bash",{"command":"false"}), used("c","",True,{"permission_decision":{"decision":"accept"}})
+        """#)
+        XCTAssertEqual(seen, ["tool 1 a Bash ls / running", "tool 1 a Bash ls / declined: Blocked",
+                              "tool 1 b Bash sleep 30 running", "tool 1 b Bash sleep 30 failed: Stopped",
+                              "tool 1 c Bash false running", "tool 1 c Bash false failed"])
+    }
+
+    func testToolCallTheUserDeclined() async throws {
+        let server = try ClaudeMockServer(#"""
+        start()
+        user(1)
+        send(use("m","use-a","Write",{"file_path":"/x","content":"hi"}))
+        send(ask("a","Write",{"file_path":"/x","content":"hi"}))
+        read()
+        send(used("use-a","The user declined this tool use.",True))
+        send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        try await expect(&events, "tool 1 use-a Write /x running")
+        guard case .approval(let request) = try await next(&events) else { return XCTFail("Expected an approval") }
+        try await client.answer(request, allow: false)
+        try await expect(&events, "tool 1 use-a Write /x declined: The user declined this tool use.")
+        try await expect(&events, "completed 1 completed")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testSubagentActivityIsLeftOut() async throws {
+        let seen = try await events(of: #"""
+        use("m","task","Agent",{"prompt":"Look"}), begin("m"), think_block(0), think(0,"sub",parent="task"),
+        thought("s","sub",parent="task"), use("s","x","Bash",{"command":"ls"},parent="task"), used("x","sub",parent="task"),
+        used("task","Done")
+        """#)
+        XCTAssertEqual(seen, ["tool 1 task Agent Look running", "tool 1 task Agent Look finished: Done"])
+    }
+
+    func testUnexpectedToolShapesKeepTheSession() async throws {
+        let seen = try await events(of: #"""
+        content("m",{"type":"tool_use","name":"Bash","input":{}}), content("m",{"type":"tool_use","id":"a","input":{}}),
+        content("m",{"type":"tool_use","id":"b","name":"New"}), used("unknown","x"), used("b",{"x":1}),
+        {"type":"user","message":{"role":"user","content":"text"},"parent_tool_use_id":None}, {"type":"user"}, assistant("m","Hi")
+        """#)
+        XCTAssertEqual(seen, ["tool 1 b New  running", "tool 1 b New  finished", "message 1 m:final-1 Hi final"])
     }
 
     func testResultRightAfterRequestBelongsToTurn() async throws {
@@ -758,7 +891,8 @@ final class ClaudeCodeClientTests: XCTestCase {
         let resumed = ClaudeCodeArguments.make(settings: settings, session: .resume("saved"), project: ClaudeCodeProject())
         XCTAssertEqual(new, ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--model", "opus",
                              "--permission-prompt-tool", "stdio", "--include-partial-messages", "--session-id", "fresh",
-                             "--disallowedTools", "AskUserQuestion", "--setting-sources", "user"])
+                             "--disallowedTools", "AskUserQuestion", "--setting-sources", "user",
+                             "--settings", #"{"showThinkingSummaries":true}"#])
         XCTAssertEqual(resumed, new.map { $0 == "--session-id" ? "--resume" : $0 == "fresh" ? "saved" : $0 })
         XCTAssertFalse(resumed.contains("--session-id"))
     }

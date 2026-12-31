@@ -394,6 +394,49 @@ final class UIFixtureTests: XCTestCase {
         await session.close()
     }
 
+    func testThinkingAndToolCalls() async {
+        typealias Row = (summary: String?, status: ToolCall.Status?, isExpanded: Bool)
+        let cases: [(scenario: UIFixture.Scenario, phase: ChatSession.Phase, rows: [Row])] = [
+            (.thinkingInProgress, .running, [
+                ("Tests/SettingsTests.swift", .finished, false), ("swift test --filter SettingsTests", .running, false),
+                (nil, nil, true)
+            ]),
+            (.toolCallsFinished, .ready, [
+                (nil, nil, false), ("Tests/SettingsTests.swift", .finished, false),
+                ("swift test --filter SettingsTests", .finished, true), ("swift test --parallel", .failed, false)
+            ]),
+            (.toolCallsInterrupted, .ready, [
+                (nil, nil, true), ("defaults delete com.example.Settings", .declined, false),
+                ("swift test --parallel", .stopped, false)
+            ])
+        ]
+        for (scenario, phase, rows) in cases {
+            let session = await prepared(scenario).session
+            XCTAssertEqual(session.phase, phase, scenario.rawValue)
+            XCTAssertEqual(session.provider, .claudeCode)
+            let activity = session.messages.filter { $0.activity != nil }
+            XCTAssertEqual(activity.count, rows.count, scenario.rawValue)
+            for (message, row) in zip(activity, rows) {
+                switch message.activity {
+                case .tool(let call):
+                    XCTAssertEqual(call.summary, row.summary)
+                    XCTAssertEqual(call.status, row.status, "\(scenario.rawValue) \(call.summary)")
+                default:
+                    XCTAssertNil(row.summary)
+                    XCTAssertEqual(message.text, UIFixture.activityThinking)
+                }
+                XCTAssertEqual(message.isExpanded, row.isExpanded, "\(scenario.rawValue) \(row.summary ?? "thinking")")
+            }
+            let last = switch scenario {
+            case .toolCallsFinished: UIFixture.activityReply
+            case .toolCallsInterrupted: "Turn interrupted."
+            default: UIFixture.activityThinking
+            }
+            XCTAssertEqual(session.messages.last?.text, last)
+            await session.close()
+        }
+    }
+
     func testPendingApproval() async {
         let models = await prepared(.pendingApproval)
         let session = models.session

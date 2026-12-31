@@ -57,6 +57,9 @@ struct UIFixture: Equatable {
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
         case claudeCodeSetup = "claude-code-setup"
         case claudeCodeRunning = "claude-code-running"
+        case thinkingInProgress = "thinking-in-progress"
+        case toolCallsFinished = "tool-calls-finished"
+        case toolCallsInterrupted = "tool-calls-interrupted"
         case folderSelected = "folder-selected"
         case folderSession = "folder-session"
         case removeFolder = "remove-folder"
@@ -293,6 +296,24 @@ struct UIFixture: Equatable {
         + "\n\n```bash\nmkdir -p site && cd site\nnpm init\n```"
     static let logoutPrompt = "Meanwhile, check whether the logout test has the same problem."
     static let logoutReply = "I'll look at LogoutTests.swift first."
+    static let activityPrompt = "Why does the settings test fail sometimes?"
+    static let activityThinking = "The test fails only when the suite runs in parallel, so the two cases probably share the same "
+        + "defaults suite. I'll check how the store is created before changing the test."
+    static let activityResult = "Test Suite 'SettingsTests' passed.\nExecuted 12 tests, with 0 failures"
+    static let activityReply = "Both cases write to the same defaults suite, so they overwrite each other when they run in "
+        + "parallel. Giving each case its own suite fixes it."
+
+    private static func tool(_ name: String, _ key: String, _ value: String, _ status: ToolCall.Status,
+                             result: String = "") -> FixtureActivity {
+        var call = ToolCall(name: name, arguments: .object([key: .string(value)]), worktree: folder)
+        call.status = status
+        call.result = ToolText(endOf: result)
+        return .tool(call)
+    }
+
+    private static let readTests = tool("Read", "file_path", folder.path + "/Tests/SettingsTests.swift", .finished,
+                                        result: "import XCTest")
+
     private static let buildOutput = ["Building for debugging...", "[42/118] Compiling Quetzal LoginView.swift"]
     private static let longOutput: [String] = {
         let files = ["AgentProtocol", "ChatSession", "ChatView", "ChildProcess", "ClaudeCodeClient", "CodexClient",
@@ -347,6 +368,23 @@ struct UIFixture: Equatable {
             return []
         case .claudeCodeRunning:
             return [(Self.message, FixtureTurn(reply: Self.copyReply, holds: true))]
+        case .thinkingInProgress:
+            return [(Self.activityPrompt, FixtureTurn(reply: "", holds: true, activity: [
+                Self.readTests, Self.tool("Bash", "command", "swift test --filter SettingsTests", .running),
+                .thinking(Self.activityThinking, final: false)
+            ]))]
+        case .toolCallsFinished:
+            return [(Self.activityPrompt, FixtureTurn(reply: Self.activityReply, activity: [
+                .thinking(Self.activityThinking, final: true), Self.readTests,
+                Self.tool("Bash", "command", "swift test --filter SettingsTests", .finished, result: Self.activityResult),
+                Self.tool("Bash", "command", "swift test --parallel", .failed, result: "Executed 12 tests, with 1 failure")
+            ]))]
+        case .toolCallsInterrupted:
+            return [(Self.activityPrompt, FixtureTurn(reply: "", activity: [
+                .thinking(Self.activityThinking, final: true),
+                Self.tool("Bash", "command", "defaults delete com.example.Settings", .declined, result: "The user declined this tool use."),
+                Self.tool("Bash", "command", "swift test --parallel", .running)
+            ], status: "interrupted"))]
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
         case .markdownReply:
@@ -606,7 +644,8 @@ struct UIFixture: Equatable {
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
-             .textWidthFull, .claudeCodeSetup, .claudeCodeRunning: return []
+             .textWidthFull, .claudeCodeSetup, .claudeCodeRunning, .thinkingInProgress, .toolCallsFinished,
+             .toolCallsInterrupted: return []
         case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
              .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload: return []
         }
@@ -975,7 +1014,7 @@ struct UIFixture: Equatable {
     /// Starts session in target's worktree and selects its row, as a first request accepted on the setup screen does.
     private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
-        let usesClaude = scenario == .claudeCodeRunning
+        let usesClaude = [.claudeCodeRunning, .thinkingInProgress, .toolCallsFinished, .toolCallsInterrupted].contains(scenario)
         await session.start(worktree: Self.folder, settings: usesClaude ? Self.claudeSettings : Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: usesClaude ? .claudeCode : .codex)
         if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
@@ -998,6 +1037,9 @@ struct UIFixture: Equatable {
             case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
                  .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload: true
             case .claudeCodeRunning: session.phase == .running && session.messages.count == 2
+            case .thinkingInProgress: session.phase == .running && session.messages.count == 4
+            case .toolCallsFinished: session.phase == .ready && session.messages.count == 6
+            case .toolCallsInterrupted: session.phase == .ready && session.messages.count == 5
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
@@ -1007,6 +1049,13 @@ struct UIFixture: Equatable {
                  .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2
             }
         }
+        // The row that the user opened.
+        let opened: ChatSession.Message? = switch scenario {
+        case .toolCallsFinished: session.messages.dropLast(2).last
+        case .toolCallsInterrupted: session.messages.dropFirst().first
+        default: nil
+        }
+        if let opened { session.setExpanded(true, message: opened.id) }
     }
 
     private func wait(until deadline: ContinuousClock.Instant, for condition: () -> Bool) async -> Bool {
@@ -1025,6 +1074,15 @@ nonisolated struct FixtureTurn: Sendable {
     var approval: JSON? = nil
     /// Keeps the turn running without an approval.
     var holds = false
+    /// What the agent does before it replies.
+    var activity: [FixtureActivity] = []
+    /// How the turn ends.
+    var status = "completed"
+}
+
+nonisolated enum FixtureActivity: Sendable {
+    case thinking(String, final: Bool)
+    case tool(ToolCall)
 }
 
 actor FixtureAgentClient: AgentClient {
@@ -1060,6 +1118,13 @@ actor FixtureAgentClient: AgentClient {
         let turn = turns[sent]
         sent += 1
         let id = "turn-\(sent)"
+        for (index, activity) in turn.activity.enumerated() {
+            let key = ItemKey(thread: threadID, turn: id, item: "activity-\(index)")
+            switch activity {
+            case let .thinking(text, final): continuation.yield(.thinking(key, text: text, final: final))
+            case let .tool(call): continuation.yield(.tool(key, call))
+            }
+        }
         if !turn.reply.isEmpty {
             continuation.yield(.message(ItemKey(thread: threadID, turn: id, item: "reply"), text: turn.reply, final: true))
         }
@@ -1068,7 +1133,7 @@ actor FixtureAgentClient: AgentClient {
             continuation.yield(.approval(ApprovalRequest(id: .string("approval-\(sent)"), kind: .command,
                                                          key: key, params: approval)))
         } else if !turn.holds {
-            continuation.yield(.completed(thread: threadID, turn: id, status: "completed", error: nil))
+            continuation.yield(.completed(thread: threadID, turn: id, status: turn.status, error: nil))
         }
         if sent == turns.count, let disconnectAfterLastTurn {
             continuation.finish(throwing: CodexFailure(disconnectAfterLastTurn))

@@ -62,13 +62,11 @@ nonisolated enum ClaudeCodeArguments {
         var permissions: [String: JSON] = [:]
         if !project.deny.isEmpty { permissions["deny"] = .array(project.deny.map(JSON.string)) }
         if !project.ask.isEmpty { permissions["ask"] = .array(project.ask.map(JSON.string)) }
-        if !permissions.isEmpty {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            if let data = try? encoder.encode(JSON.object(["permissions": .object(permissions)])) {
-                arguments += ["--settings", String(decoding: data, as: UTF8.self)]
-            }
-        }
+        // Without it, thinking arrives without its text. A CLI that doesn't know the setting ignores it, while an unknown
+        // option such as --thinking-display would keep it from starting.
+        var overrides: [String: JSON] = ["showThinkingSummaries": .bool(true)]
+        if !permissions.isEmpty { overrides["permissions"] = .object(permissions) }
+        arguments += ["--settings", JSON.object(overrides).compact]
         return arguments
     }
 }
@@ -154,6 +152,8 @@ nonisolated enum ClaudeCodeMessage {
     case hook(id: String, started: Bool)
     case stream(JSON)
     case assistant(JSON)
+    /// The whole line, because what the CLI decided about each tool is outside the message.
+    case toolResults(JSON)
     case result(JSON)
     case ignored
 
@@ -195,6 +195,7 @@ nonisolated enum ClaudeCodeMessage {
         case "stream_event" where mainThread: self = .stream(message["event"])
         case "assistant" where mainThread && message["message"]["model"].text != "<synthetic>":
             self = .assistant(message["message"])
+        case "user" where mainThread: self = .toolResults(message)
         case "result": self = .result(message)
         default: self = .ignored
         }
@@ -211,42 +212,102 @@ nonisolated enum ClaudeCodeMessage {
     }
 }
 
-/// ストリームの文字の差分と、後から届く完成したブロックを同じ項目に対応づける。
-nonisolated struct ClaudeTextBlocks {
+/// Matches streamed text and thinking with the complete blocks that follow, and tool calls with their results.
+nonisolated struct ClaudeBlocks {
+    enum Output: Equatable {
+        case text(String, final: Bool)
+        /// All of the thinking so far, also when it isn't final.
+        case thinking(String, final: Bool)
+        case tool(ToolCall)
+    }
+
     private var message: String?
-    private var waiting: [String: [String]] = [:]
+    /// The streamed blocks of each message whose complete block hasn't arrived.
+    private var waiting: [String: [(item: String, type: String)]] = [:]
+    private var thinking: [String: String] = [:]
+    /// The calls that wait for their results.
+    private var calls: [String: ToolCall] = [:]
     private var extra = 0
 
-    mutating func stream(_ event: JSON) -> (item: String, text: String)? {
-        switch event["type"].text {
-        case "message_start":
-            message = event["message"]["id"].text
-        case "content_block_start" where event["content_block"]["type"].text == "text":
-            guard let message, case .integer(let index) = event["index"] else { return nil }
-            waiting[message, default: []].append("\(message):\(index)")
-        case "content_block_delta" where event["delta"]["type"].text == "text_delta":
-            guard let message, case .integer(let index) = event["index"], let text = event["delta"]["text"].text else { return nil }
-            return ("\(message):\(index)", text)
+    mutating func stream(_ event: JSON) -> (item: String, output: Output)? {
+        guard let kind = event["type"].text else { return nil }
+        if kind == "message_start" { message = event["message"]["id"].text }
+        guard let message, case .integer(let index) = event["index"] else { return nil }
+        let item = "\(message):\(index)"
+        switch kind {
+        case "content_block_start":
+            guard let type = event["content_block"]["type"].text, ["text", "thinking"].contains(type) else { return nil }
+            waiting[message, default: []].append((item, type))
+        case "content_block_delta":
+            let delta = event["delta"]
+            if delta["type"].text == "text_delta", let text = delta["text"].text { return (item, .text(text, final: false)) }
+            guard delta["type"].text == "thinking_delta", let added = delta["thinking"].text else { return nil }
+            thinking[item, default: ""] += added
+            let text = Self.trimmed(thinking[item])
+            return text.isEmpty ? nil : (item, .thinking(text, final: false))
         default: break
         }
         return nil
     }
 
-    mutating func assistant(_ message: JSON) -> [(item: String, text: String)] {
+    mutating func assistant(_ message: JSON, worktree: URL?) -> [(item: String, output: Output)] {
         guard let id = message["id"].text else { return [] }
         return (message["content"].elements ?? []).compactMap { block in
-            guard block["type"].text == "text", let text = block["text"].text else { return nil }
-            if let item = waiting[id]?.first {
-                waiting[id]?.removeFirst()
-                return (item, text)
+            switch block["type"].text {
+            case "text":
+                guard let text = block["text"].text else { return nil }
+                return (streamedItem("text", of: id) ?? newItem(of: id), .text(text, final: true))
+            case "thinking":
+                let streamed = streamedItem("thinking", of: id)
+                let text = [block["thinking"].text, streamed.flatMap { thinking.removeValue(forKey: $0) }]
+                    .map(Self.trimmed).first { !$0.isEmpty }
+                guard let text else { return nil }
+                return (streamed ?? newItem(of: id), .thinking(text, final: true))
+            case "tool_use":
+                guard let use = block["id"].text, let name = block["name"].text else { return nil }
+                let call = ToolCall(name: name, arguments: block["input"], worktree: worktree)
+                calls[use] = call
+                return (use, .tool(call))
+            default: return nil
             }
-            extra += 1
-            return ("\(id):final-\(extra)", text)
+        }
+    }
+
+    /// The calls that a "user" line ends. declined holds the calls the user declined.
+    mutating func results(_ line: JSON, declined: Set<String>) -> [(item: String, output: Output)] {
+        let rejected = (line["tool_result_meta"].elements ?? [])
+            .filter { $0["permission_decision"]["decision"].text == "reject" }.compactMap { $0["id"].text }
+        return (line["message"]["content"].elements ?? []).compactMap { block in
+            guard block["type"].text == "tool_result", let use = block["tool_use_id"].text,
+                  var call = calls.removeValue(forKey: use) else { return nil }
+            if declined.contains(use) || rejected.contains(use) {
+                call.status = .declined
+            } else {
+                call.status = block["is_error"] == .bool(true) ? .failed : .finished
+            }
+            call.result = ToolText(endOf: ToolCall.resultText(block["content"]))
+            return (use, .tool(call))
         }
     }
 
     mutating func reset() {
         message = nil
         waiting.removeAll()
+        thinking.removeAll()
+        calls.removeAll()
+    }
+
+    private mutating func streamedItem(_ type: String, of message: String) -> String? {
+        guard let index = waiting[message]?.firstIndex(where: { $0.type == type }) else { return nil }
+        return waiting[message]?.remove(at: index).item
+    }
+
+    private mutating func newItem(of message: String) -> String {
+        extra += 1
+        return "\(message):final-\(extra)"
+    }
+
+    private static func trimmed(_ text: String?) -> String {
+        text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 }

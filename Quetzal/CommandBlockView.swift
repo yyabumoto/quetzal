@@ -56,13 +56,22 @@ struct CommandBlockView: View {
     }
 }
 
-/// A command's output, at most 12 lines high. Stays at the end while text grows, unless the user scrolled up.
-private struct CommandOutputView: View {
+/// Monospaced text, such as a command's output, at most 12 lines high. With startsAtEnd it stays at the end while text
+/// grows, unless the user scrolled up.
+struct CommandOutputView: View {
     let text: String
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var follows = true
+    private let startsAtEnd: Bool
+    @State private var position: ScrollPosition
+    @State private var follows: Bool
     @State private var contentHeight: CGFloat = 0
     @State private var maxHeight: CGFloat = 0
+
+    init(text: String, startsAtEnd: Bool = true) {
+        self.text = text
+        self.startsAtEnd = startsAtEnd
+        _position = State(initialValue: ScrollPosition(edge: startsAtEnd ? .bottom : .top))
+        _follows = State(initialValue: startsAtEnd)
+    }
 
     var body: some View {
         ScrollView {
@@ -73,7 +82,7 @@ private struct CommandOutputView: View {
         .scrollPosition($position)
         .onScrollGeometryChange(for: OutputGeometry.self, of: { OutputGeometry($0) }) { old, new in
             // Growing text also leaves the end until it is scrolled to, so only a smaller offset means the user scrolled up.
-            if new.isAtEnd { follows = true } else if new.offset < old.offset { follows = false }
+            if new.isAtEnd { follows = startsAtEnd } else if new.offset < old.offset { follows = false }
         }
         .onChange(of: text) { if follows { position.scrollTo(edge: .bottom) } }
         // At the end of longer output, one point less hides the bottom edge of the line above the first visible one.
@@ -96,7 +105,7 @@ private nonisolated struct OutputGeometry: Equatable {
     }
 }
 
-private extension View {
+extension View {
     /// With the default line height, selectable text in this font is drawn lower than it is measured, which cuts off the
     /// bottom of its last line.
     func commandFont() -> some View {
