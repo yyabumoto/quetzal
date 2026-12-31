@@ -106,7 +106,7 @@ nonisolated struct SessionIndex: Equatable, Sendable {
     }
 }
 
-nonisolated private extension Provider {
+nonisolated extension Provider {
     // Stored values stay fixed when the display names change.
     var storedValue: String {
         switch self {

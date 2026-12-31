@@ -51,8 +51,8 @@ nonisolated struct PluginValueReader {
     }
 }
 
-/// Owns the values that PluginLua.c reads after a callback has returned.
-nonisolated final class PluginLuaResult {
+/// Owns values that PluginLua.c reads.
+nonisolated final class PluginLuaValues {
     private let texts: [NSData]
     private let values: UnsafeMutableBufferPointer<PluginLuaValue>
     let start: UnsafePointer<PluginLuaValue>

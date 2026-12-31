@@ -21,7 +21,7 @@ nonisolated struct ApprovalSnapshot: Equatable, Sendable {
 
     /// What a plugin gets. An answer takes only the identifiers back, because the details don't survive the conversion
     /// to a Lua table.
-    fileprivate var json: JSON {
+    var json: JSON {
         .object([
             "snapshot": .string(id.uuidString), "approval": .string(approval.uuidString),
             "title": .string(request.title), "details": .array(request.details.map(JSON.string)),

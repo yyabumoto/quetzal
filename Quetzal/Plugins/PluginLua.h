@@ -56,7 +56,7 @@ typedef struct {
 /// Room for a callback's message, including the null at its end.
 enum { PluginLuaMessageSize = 512 };
 
-/// A callback that returns false makes a Lua error at the call. addCommand and addKey write its message first.
+/// A callback that returns false makes a Lua error at the call. Those that take message write it first.
 typedef struct {
     void *context;
     /// function identifies the command's Lua function for PluginLuaRun.
@@ -66,6 +66,8 @@ typedef struct {
     bool (*addKey)(void *context, PluginLuaText key, PluginLuaText command, const PluginLuaText *_Nullable places,
                    size_t placeCount, const PluginLuaValue *arguments, size_t argumentCount, PluginLuaPosition position,
                    char *message);
+    /// function identifies the event's Lua function for PluginLuaRun.
+    bool (*addHandler)(void *context, PluginLuaText event, int function, char *message);
     /// Waits for the built-in command. result is the command's result or, when it returns false, the error's table. It
     /// stays valid until the next call of a callback.
     bool (*invoke)(void *context, PluginLuaText command, const PluginLuaValue *arguments, size_t argumentCount,
@@ -76,10 +78,12 @@ typedef struct {
 PluginLua *_Nullable PluginLuaCreate(PluginLuaCallbacks callbacks);
 void PluginLuaClose(PluginLua *plugin);
 
-/// Runs file with folder as the first place where require looks. addCommand and addKey are called only while it runs.
+/// Runs file with folder as the first place where require looks. addCommand, addKey, and addHandler are called only
+/// while it runs.
 bool PluginLuaLoad(PluginLua *plugin, const char *folder, const char *file, PluginLuaError *error);
-/// Calls function with a ctx whose invoke works until the function ends.
-bool PluginLuaRun(PluginLua *plugin, int function, PluginLuaError *error);
+/// Calls function with a ctx whose invoke works until the function ends. event is the table with the fields that ctx
+/// also has, or null. It has to stay valid until this returns.
+bool PluginLuaRun(PluginLua *plugin, int function, const PluginLuaValue *_Nullable event, PluginLuaError *error);
 
 #pragma clang assume_nonnull end
 

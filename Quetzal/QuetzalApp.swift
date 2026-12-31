@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PluginHost(folder: $0, registry: commands, alerts: PluginAlerts { $0.runModal() })
         }
         super.init()
+        plugins?.receiveEvents(from: sessions)
     }
 
     private static func pluginsFolder(for process: ProcessInfo) -> URL? {
