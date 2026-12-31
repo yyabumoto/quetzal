@@ -48,6 +48,14 @@ struct ChatView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
+                let toolApprovals = session.approvalSnapshots.filter { $0.request.kind == .tool }
+                if let snapshot = toolApprovals.first {
+                    ToolApprovalCard(snapshot: snapshot, waiting: toolApprovals.count - 1,
+                                     isAnswering: session.answering.contains(snapshot.request.id)) { allow in
+                        commandRegistry?.answer(snapshot, allow: allow, in: session)
+                    }
+                    .id(snapshot.request.id)
+                }
                 if let notice = session.notice {
                     Text(verbatim: notice).foregroundStyle(.red).textSelection(.enabled)
                 }
@@ -73,6 +81,8 @@ struct ChatView: View {
             .frame(maxWidth: textWidth.maxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding()
+            // A tool approval takes the height it needs from the conversation.
+            .layoutPriority(1)
         }
         // Selecting a closed session, or closing the one shown, reads its history from the CLI.
         .onChange(of: session.history, initial: true) { _, history in
@@ -95,7 +105,7 @@ struct ChatView: View {
                         .padding(.leading, isUser ? 32 : 0)
                         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
                     }
-                    ForEach(session.approvalSnapshots, id: \.request.id) { snapshot in
+                    ForEach(session.approvalSnapshots.filter { $0.request.kind != .tool }, id: \.request.id) { snapshot in
                         approvalCard(snapshot)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -114,7 +124,10 @@ struct ChatView: View {
             }
             // Thinking and tool calls would pull back a user who scrolled up to read, so they only follow the end.
             .onChange(of: session.messages.last { $0.activity == nil }?.text) { scrollToEnd(scroll) }
-            .onChange(of: session.approvals.map(\.id)) { scrollToEnd(scroll) }
+            .onChange(of: session.approvals.filter { $0.kind != .tool }.map(\.id)) { scrollToEnd(scroll) }
+            // Only when the card appears or goes. When one request takes the place of another, the conversation can be at its
+            // end and stay the same, and scrolling to the end then makes SwiftUI scroll too little for the next rows.
+            .onChange(of: session.approvals.contains { $0.kind == .tool }) { scrollToEnd(scroll) }
         }
     }
 

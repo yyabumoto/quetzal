@@ -44,7 +44,7 @@ Plugins can invoke these commands with `ctx:invoke`, and keys can run them:
 | Command | Arguments | Result | Needs a conversation |
 | --- | --- | --- | --- |
 | `quetzal.plugins.reload` | None | None. The call that invokes it gets the error `reloaded`. | No |
-| `quetzal.approval.list` | None | A list of the conversation's pending approvals, in the order of their cards. It is empty when there are none. | Yes |
+| `quetzal.approval.list` | None | A list of the conversation's pending approvals, in the order they arrived. It is empty when there are none. | Yes |
 | `quetzal.approval.allow` | `snapshot`: the identifier from the list | None. Waits until the CLI has the answer. | Yes |
 | `quetzal.approval.decline` | `approval`: the identifier from the list | None. Waits until the CLI has the answer. | Yes |
 
@@ -54,7 +54,7 @@ An approval in the list has these fields:
 | --- | --- |
 | `snapshot` | The identifier of these details. It changes whenever they change. |
 | `approval` | The identifier of the approval. It stays the same until the approval is answered or withdrawn, or the CLI disconnects. |
-| `title`, `details` | The text of the approval card. `details` is a list of its lines. It leaves out parts of some requests, such as whether a command from Claude Code runs in the background. |
+| `title`, `details` | The text of the approval card. `details` is a list of its lines. For Claude Code, the lines that Quetzal words, such as the command or the path, come first. After them comes every other field of the request as `name: value`, such as `run_in_background: true`. When a value has several lines, it starts on the line after the name, and each of its lines is indented by four spaces. A command can contain a line that looks like a field, so check `parameters` instead of searching `details`. |
 | `canAllow` | Whether the details that allowing requires are there |
 | `kind` | The kind of request, which decides what `parameters` contains: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `execCommandApproval`, or `applyPatchApproval` from Codex, or `can_use_tool` from Claude Code |
 | `parameters` | What the CLI sent. Null and empty lists look like missing fields and empty tables. |

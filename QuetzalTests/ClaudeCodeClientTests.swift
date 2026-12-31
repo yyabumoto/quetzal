@@ -789,23 +789,26 @@ final class ClaudeCodeClientTests: XCTestCase {
         let bash = tool("Bash", .object(["command": .string("ls -a"), "description": .string("List files")]),
                         ["decision_reason": .string("Not in the allow list"), "blocked_path": .string("/etc")])
         XCTAssertEqual(bash.title, "Run command")
-        XCTAssertEqual(bash.details, ["ls -a", "List files", "Not in the allow list", "Blocked path: /etc"])
+        XCTAssertEqual(bash.details, ["ls -a", "List files", "Not in the allow list", "Blocked path: /etc",
+                                      "tool_name: Bash", "tool_use_id: use"])
         for name in ["Write", "Edit", "MultiEdit"] {
             let change = tool(name, .object(["file_path": .string("/w/a.swift"), "content": .string("x")]))
             XCTAssertEqual(change.title, "Change files")
-            XCTAssertEqual(change.details, ["/w/a.swift"])
+            XCTAssertEqual(change.details, ["/w/a.swift", "content: x", "tool_name: \(name)", "tool_use_id: use"])
         }
         let notebook = tool("NotebookEdit", .object(["notebook_path": .string("/w/n.ipynb")]))
         XCTAssertEqual(notebook.title, "Change files")
-        XCTAssertEqual(notebook.details, ["/w/n.ipynb"])
+        XCTAssertEqual(notebook.details, ["/w/n.ipynb", "tool_name: NotebookEdit", "tool_use_id: use"])
         let input: JSON = .object(["url": .string("https://example.test/a")])
-        let other = tool("WebFetch", input)
-        XCTAssertEqual(other.title, "Use WebFetch")
-        XCTAssertEqual(other.details, [input.formatted])
+        for name in ["WebFetch", "mcp__docs__fetch"] {
+            let other = tool(name, input)
+            XCTAssertEqual(other.title, "Use \(name)")
+            XCTAssertEqual(other.details, [input.formatted, "tool_use_id: use"])
+        }
         let warning = "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself."
         XCTAssertEqual(tool("Skill", .object(["skill": .string("deploy"), "args": .string("--prod")])).details,
-                       ["Skill: deploy", "Arguments: --prod", warning])
-        XCTAssertEqual(tool("Skill", .object(["skill": .string("deploy")])).details, ["Skill: deploy", warning])
+                       ["Skill: deploy", "Arguments: --prod", warning, "tool_use_id: use"])
+        XCTAssertEqual(tool("Skill", .object(["skill": .string("deploy")])).details, ["Skill: deploy", warning, "tool_use_id: use"])
         XCTAssertTrue(bash.canAllow)
         XCTAssertEqual(try bash.result(allow: true), .object([
             "behavior": .string("allow"), "updatedInput": bash.params["input"], "toolUseID": .string("use")
@@ -818,6 +821,121 @@ final class ClaudeCodeClientTests: XCTestCase {
             XCTAssertThrowsError(try request.result(allow: true))
             XCTAssertEqual(try request.result(allow: false)["behavior"], .string("deny"))
         }
+    }
+
+    /// A tool request with the params that a CLI sends as json.
+    private func toolRequest(_ json: String) throws -> ApprovalRequest {
+        ApprovalRequest(id: .string("r"), kind: .tool, key: ItemKey(thread: "s", turn: "1", item: "use"),
+                        params: try JSONDecoder().decode(JSON.self, from: Data(json.utf8)))
+    }
+
+    // The requests in this test have the fields that Claude Code 2.1.358 sent.
+    func testToolApprovalDetailsListEveryField() throws {
+        let background = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+         "input":{"command":"touch a.txt","timeout":60000,"description":"Create a file","run_in_background":true},
+         "description":"Create a file","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash",
+         "ruleContent":"touch a.txt"}],"behavior":"allow","destination":"localSettings"},{"type":"addDirectories",
+         "directories":["/w"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"/w/a.txt","tool_use_id":"toolu_1"}
+        """#)
+        XCTAssertEqual(background.details, [
+            "touch a.txt", "Create a file", "Blocked path: /w/a.txt", "run_in_background: true", "timeout: 60000",
+            "description: Create a file", "display_name: Bash", "subtype: can_use_tool", "tool_name: Bash", "tool_use_id: toolu_1",
+            #"permission_suggestions: [{"behavior":"allow","destination":"localSettings","rules":[{"ruleContent":"touch a.txt","#
+                + #""toolName":"Bash"}],"type":"addRules"},{"destination":"session","directories":["/w"],"type":"addDirectories"},"#
+                + #"{"destination":"session","mode":"acceptEdits","type":"setMode"}]"#
+        ])
+        let unsandboxed = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+         "input":{"command":"touch a.txt","description":"Create a file","dangerouslyDisableSandbox":true},
+         "description":"Create a file","decision_reason_type":"sandboxOverride","tool_use_id":"toolu_2"}
+        """#)
+        XCTAssertEqual(unsandboxed.details, [
+            "touch a.txt", "Create a file", "dangerouslyDisableSandbox: true", "decision_reason_type: sandboxOverride",
+            "description: Create a file", "display_name: Bash", "subtype: can_use_tool", "tool_name: Bash", "tool_use_id: toolu_2"
+        ])
+        let outer = #""permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"t""#
+        let outerLines = [#"permission_suggestions: [{"destination":"session","mode":"acceptEdits","type":"setMode"}]"#,
+                          "subtype: can_use_tool"]
+        let write = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Write","display_name":"Write",
+         "input":{"file_path":"/w/new.txt","content":"one\ntwo\n"},"description":"new.txt",\#(outer)}
+        """#)
+        XCTAssertEqual(write.details, ["/w/new.txt", "content:\n    one\n    two\n    ", "description: new.txt", "display_name: Write"]
+            + outerLines + ["tool_name: Write", "tool_use_id: t"])
+        let edit = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Edit","display_name":"Edit",
+         "input":{"file_path":"/w/a.txt","old_string":"old","new_string":"new","replace_all":true},"description":"a.txt",\#(outer)}
+        """#)
+        XCTAssertEqual(edit.details, ["/w/a.txt", "new_string: new", "old_string: old", "replace_all: true", "description: a.txt",
+                                      "display_name: Edit"] + outerLines + ["tool_name: Edit", "tool_use_id: t"])
+
+        let several = try toolRequest(#"""
+        {"tool_name":"MultiEdit","input":{"file_path":"/w/a","edits":[{"old_string":"a\nb","new_string":"c"}]}}
+        """#)
+        XCTAssertEqual(several.details, ["/w/a", #"edits: [{"new_string":"c","old_string":"a\nb"}]"#, "tool_name: MultiEdit"])
+        let notebook = try toolRequest(#"{"tool_name":"NotebookEdit","input":{"notebook_path":"/w/n","new_source":"a\nb"}}"#)
+        XCTAssertEqual(notebook.details, ["/w/n", "new_source:\n    a\n    b", "tool_name: NotebookEdit"])
+    }
+
+    func testToolApprovalDetailsKeepFieldsQuetzalDoesntKnowOrExpect() throws {
+        func check(_ json: String, _ details: [String], line: UInt = #line) throws {
+            XCTAssertEqual(try toolRequest(json).details, details, line: line)
+        }
+        try check(#"{"tool_name":"Bash","input":{"command":"ls","a":null,"b":false,"c":[1,"x"],"d":{"e":0.5}},"new":{"f":[]},"off":false}"#,
+                  ["ls", "a: null", "b: false", #"c: [1,"x"]"#, #"d: {"e":0.5}"#, #"new: {"f":[]}"#, "off: false", "tool_name: Bash"])
+        try check(#"{"tool_name":"Bash","input":{"command":["ls","-a"]}}"#, [#"command: ["ls","-a"]"#, "tool_name: Bash"])
+        for blank in ["", "  "] {
+            try check(#"{"tool_name":"Bash","input":{"command":"\#(blank)"}}"#, [blank, #"command: "\#(blank)""#, "tool_name: Bash"])
+        }
+        try check(#"{"tool_name":"Edit","input":{"file_path":"/a","notebook_path":"/b"}}"#, ["/a", "notebook_path: /b", "tool_name: Edit"])
+        try check(#"{"tool_name":"Bash","input":"ls"}"#, ["input: ls", "tool_name: Bash"])
+        try check(#"{"tool_name":"Bash","input":{}}"#, ["input: {}", "tool_name: Bash"])
+        try check(#"{"tool_name":"Bash","input":{"command":"ls"},"decision_reason":{"type":"rule"},"blocked_path":7}"#,
+                  ["ls", "blocked_path: 7", #"decision_reason: {"type":"rule"}"#, "tool_name: Bash"])
+        try check(#"{"tool_name":7,"input":{"a":1}}"#, ["{\n  \"a\" : 1\n}", "tool_name: 7"])
+        try check(#"{"tool_name":"Skill","input":{"skill":"deploy","args":["--prod"]}}"#, [
+            "Skill: deploy",
+            "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
+            #"args: ["--prod"]"#
+        ])
+    }
+
+    func testAToolApprovalFieldCantLookLikeAnother() throws {
+        let value = "a\nrun_in_background: false\r\nb\rc\u{2028}d\n"
+        let line = ApprovalField("content", .string(value)).line
+        XCTAssertEqual(line, "content:\n    a\n    run_in_background: false\r\n    b\r    c\u{2028}    d\n    ")
+        let name = ApprovalField("a: b\n\u{2028}\"é", .bool(true)).line
+        XCTAssertEqual(name, #""a: b\n\u{2028}\"\u{00E9}": true"#)
+        XCTAssertEqual(ApprovalField("", .null).line, #""": null"#)
+        XCTAssertEqual(["true", "1", "null", #"{"a":1}"#, "\u{2028}", "yes"].map { ApprovalField("x", .string($0)).value },
+                       [#""true""#, #""1""#, #""null""#, #""{\"a\":1}""#, "\"\u{2028}\"", "yes"])
+        XCTAssertEqual(ApprovalField("x", .bool(true)).value, "true")
+        XCTAssertEqual([200, 201].map { ApprovalField("x", .string(String(repeating: "a", count: $0))).isLong }, [false, true])
+    }
+
+    func testToolApprovalFieldsKeepTheirOrder() throws {
+        let long = String(repeating: "a", count: 201)
+        let fields: [(String, JSON)] = [("command", .string("ls")), ("a", .string(long)), ("b", .string("1\n2")), ("y", .bool(true)),
+                                        ("z", .integer(1))]
+        for fields in [fields, fields.reversed()] {
+            var input: [String: JSON] = [:]
+            for (name, value) in fields { input[name] = value }
+            let request = ApprovalRequest(id: .string("r"), kind: .tool, key: ItemKey(thread: "s", turn: "1", item: "use"),
+                                          params: .object(["tool_name": .string("Bash"), "input": .object(input)]))
+            XCTAssertEqual(request.details, ["ls", "y: true", "z: 1", "a: \(long)", "b:\n    1\n    2", "tool_name: Bash"])
+        }
+    }
+
+    func testUnknownFieldsDontChangeTheAnswerToAToolApproval() throws {
+        let request = try toolRequest(#"{"tool_name":"Bash","input":{"command":"ls","new":[null]},"other":1,"tool_use_id":"use"}"#)
+        XCTAssertEqual(try request.result(allow: true), .object([
+            "behavior": .string("allow"), "toolUseID": .string("use"),
+            "updatedInput": .object(["command": .string("ls"), "new": .array([.null])])
+        ]))
+        XCTAssertEqual(try request.result(allow: false), .object([
+            "behavior": .string("deny"), "message": .string("The user declined this tool use."), "toolUseID": .string("use")
+        ]))
     }
 
     func testProjectLoad() throws {

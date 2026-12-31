@@ -9,6 +9,8 @@ final class ScreenshotTests: XCTestCase {
         static func exists(_ element: XCUIElement) -> Self { Self { element.exists } }
         static func enabled(_ element: XCUIElement) -> Self { Self { element.exists && element.isEnabled } }
         static func disabled(_ element: XCUIElement) -> Self { Self { element.exists && !element.isEnabled } }
+        /// Enabled and in view, so that a click reaches it without scrolling.
+        static func clickable(_ element: XCUIElement) -> Self { Self { element.exists && element.isEnabled && element.isHittable } }
         static func absent(_ element: XCUIElement) -> Self { Self { !element.exists } }
     }
 
@@ -45,6 +47,14 @@ final class ScreenshotTests: XCTestCase {
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
     func testPendingApprovalDark() { capturePendingApproval("dark") }
+    func testToolApprovalCommandLight() { captureToolApprovalCommand("light") }
+    func testToolApprovalCommandDark() { captureToolApprovalCommand("dark") }
+    func testToolApprovalFileLight() { captureToolApprovalFile("light") }
+    func testToolApprovalFileDark() { captureToolApprovalFile("dark") }
+    func testToolApprovalSmallWindowLight() { captureToolApprovalSmallWindow("light") }
+    func testToolApprovalSmallWindowDark() { captureToolApprovalSmallWindow("dark") }
+    func testToolApprovalsWaitingLight() { captureToolApprovalsWaiting("light") }
+    func testToolApprovalsWaitingDark() { captureToolApprovalsWaiting("dark") }
     func testErrorNoticeLight() { captureErrorNotice("light") }
     func testErrorNoticeDark() { captureErrorNotice("dark") }
     func testSettingsLight() { captureSettings("light") }
@@ -410,6 +420,45 @@ final class ScreenshotTests: XCTestCase {
         capture("pending-approval", appearance) { app in
             [.enabled(app.buttons["Allow"]), .enabled(app.buttons["Interrupt"])]
         }
+    }
+
+    private func captureToolApprovalCommand(_ appearance: String) {
+        capture("tool-approval-command", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .clickable(app.buttons["Decline"]),
+             .exists(request(showing: "dangerouslyDisableSandbox: true", in: app)),
+             .exists(request(showing: "run_in_background: true", in: app)), .absent(app.staticTexts[Self.scrollHint])]
+        }
+    }
+
+    private func captureToolApprovalFile(_ appearance: String) {
+        capture("tool-approval-file", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "final class SettingsTests: XCTestCase {", in: app)),
+             .exists(app.staticTexts[Self.scrollHint])]
+        }
+    }
+
+    private func captureToolApprovalSmallWindow(_ appearance: String) {
+        capture("tool-approval-small-window", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "dangerouslyDisableSandbox: true", in: app)),
+             Condition {
+                 let title = app.staticTexts["Run command"]
+                 return title.exists && title.isHittable
+             }]
+        }
+    }
+
+    private func captureToolApprovalsWaiting(_ appearance: String) {
+        capture("tool-approvals-waiting", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "xcodebuild test -scheme Quetzal", in: app)),
+             .exists(app.staticTexts["1 more request is waiting."])]
+        }
+    }
+
+    private static let scrollHint = "Scroll to see all of it."
+
+    /// The content of a tool approval's card containing text, also where it isn't scrolled into view.
+    private func request(showing text: String, in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
     }
 
     private func captureErrorNotice(_ appearance: String) {
