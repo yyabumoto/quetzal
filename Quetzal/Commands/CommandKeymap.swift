@@ -176,17 +176,40 @@ struct KeyBinding {
     let commandID: CommandID
     let argumentType: ObjectIdentifier
     let arguments: (KeyFocus) -> (any Sendable)?
+    /// What the arguments are converted from. nil when they already have their type.
+    private var unconverted: JSON?
 
     init<Arguments: Sendable>(
         _ stroke: KeyStroke, scope: KeyScope, repeatRule: RepeatRule = .suppress,
         command: CommandID, arguments: @escaping (KeyFocus) -> Arguments?
     ) {
+        self.init(stroke, scope: scope, repeatRule: repeatRule, command: command,
+                  argumentType: ObjectIdentifier(Arguments.self), arguments: arguments)
+    }
+
+    /// arguments are converted for the command when the binding is registered.
+    init(_ stroke: KeyStroke, scope: KeyScope, command: CommandID, converting arguments: JSON) {
+        self.init(stroke, scope: scope, repeatRule: .suppress, command: command,
+                  argumentType: ObjectIdentifier(JSON.self), arguments: { _ in nil })
+        unconverted = arguments
+    }
+
+    private init(_ stroke: KeyStroke, scope: KeyScope, repeatRule: RepeatRule, command: CommandID,
+                 argumentType: ObjectIdentifier, arguments: @escaping (KeyFocus) -> (any Sendable)?) {
         self.stroke = stroke
         self.scope = scope
         self.repeatRule = repeatRule
         commandID = command
-        argumentType = ObjectIdentifier(Arguments.self)
+        self.argumentType = argumentType
         self.arguments = arguments
+    }
+
+    /// The binding with arguments of the type that command takes.
+    func converted(for command: RegisteredCommand) throws(CommandArgumentError) -> KeyBinding {
+        guard let unconverted else { return self }
+        let arguments = try command.convert(unconverted)
+        return KeyBinding(stroke, scope: scope, repeatRule: repeatRule, command: commandID,
+                          argumentType: command.argumentType) { _ in arguments }
     }
 
     func isReserved(in context: KeyContext, owner: CommandOwner) -> Bool {

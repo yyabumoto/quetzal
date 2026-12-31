@@ -10,7 +10,7 @@ final class CommandRegistryTests: XCTestCase {
     private let sidebar = KeyScope(scenes: [.mainWindow], surfaces: [.sidebar])
     private let everywhere = KeyScope(scenes: [.mainWindow, .settingsWindow])
 
-    private struct OpenNote: Sendable {
+    private nonisolated struct OpenNote: Codable, Equatable, Sendable {
         let id: UUID
         let selection: Int
     }
@@ -106,7 +106,10 @@ final class CommandRegistryTests: XCTestCase {
             (CommandContribution(bindings: [integerBinding(key, sidebar, foreign)]), .foreignBindingCommand(foreign)),
             (CommandContribution(commands: [integerCommand(note)], bindings: [
                 KeyBinding(KeyStroke(.up), scope: sidebar, command: note) { _ in "wrong type" }
-            ]), .wrongBindingArguments(note)),
+            ]), .wrongBindingArguments(note, "The arguments don't have the type that the command takes.")),
+            (CommandContribution(commands: [integerCommand(note)], bindings: [
+                KeyBinding(KeyStroke(.up), scope: sidebar, command: note, converting: .array([]))
+            ]), .wrongBindingArguments(note, "The arguments must be a table with named fields.")),
             (CommandContribution(commands: [integerCommand(note)], bindings: [
                 integerBinding(key, base, note),
                 integerBinding(KeyStroke(.character("k"), modifiers: [.command, .option]), sidebar, note)
@@ -490,6 +493,62 @@ final class CommandRegistryTests: XCTestCase {
         ]), owner: owner)) {
             XCTAssertEqual($0 as? CommandRegistrationFailure,
                            CommandRegistrationFailure(error: .reservedStroke(reserved), part: .binding(1)))
+        }
+    }
+
+    func testConvertedArgumentsReachTheCommandFromAKeyAndAnInvoker() throws {
+        let registry = CommandRegistry()
+        var opened: [OpenNote] = []
+        let command = RegisteredCommand(CommandDefinition<OpenNote>(
+            id: note, title: "Open Note", scene: .mainWindow,
+            validate: { $0.selection >= 0 ? nil : "“selection” is negative." }
+        ) { arguments, _ in
+            opened.append(arguments)
+            return .performed()
+        })
+        func arguments(_ id: UUID, _ selection: Int64) -> JSON {
+            .object(["id": .string(id.uuidString), "selection": .integer(selection)])
+        }
+        func contribution(_ arguments: JSON) -> CommandContribution {
+            CommandContribution(commands: [command], bindings: [
+                KeyBinding(KeyStroke(.up), scope: sidebar, command: note, converting: arguments)
+            ])
+        }
+        let first = UUID(), second = UUID()
+        XCTAssertThrowsError(try registry.register(contribution(arguments(first, -1)), owner: owner)) {
+            XCTAssertEqual($0 as? CommandRegistrationFailure, CommandRegistrationFailure(
+                error: .wrongBindingArguments(self.note, "“selection” is negative."), part: .binding(0)
+            ))
+        }
+        XCTAssertTrue(try registry.register(contribution(arguments(first, 1)), owner: owner).isEmpty)
+        let scene = CommandScene(.mainWindow)
+        XCTAssertTrue(registry.route(KeyStroke(.up), repeating: false, focus: main(.sidebar), in: scene))
+        let invoker = try XCTUnwrap(registry.invoker(for: owner, in: scene))
+        XCTAssertEqual(invoker.invoke(note, converting: arguments(second, 2)), .performed())
+        XCTAssertEqual(invoker.invoke(note, converting: .object([:])), .invalidArguments("“id” is missing."))
+        XCTAssertEqual(invoker.invoke(note, converting: arguments(second, -1)), .invalidArguments("“selection” is negative."))
+        XCTAssertEqual(opened, [OpenNote(id: first, selection: 1), OpenNote(id: second, selection: 2)])
+    }
+
+    func testBuiltInCommandsAreListedInTheOrderOfTheirIDs() throws {
+        let registry = CommandRegistry()
+        let ids = ["quetzal.c", "quetzal.a.b", "quetzal.b", "quetzal.d", "quetzal.a.a"].map(CommandID.init)
+        XCTAssertTrue(try registry.register(CommandContribution(commands: [integerCommand(note)]), owner: owner).isEmpty)
+        try registry.registerBuiltIns(CommandContribution(commands: ids.map(integerCommand)))
+        XCTAssertEqual(registry.builtInCommands.map(\.id.rawValue),
+                       ["quetzal.a.a", "quetzal.a.b", "quetzal.b", "quetzal.c", "quetzal.d"])
+    }
+
+    func testComposerEscapeIsConsumedByAScheduledCommand() throws {
+        let focus = CommandID(rawValue: "quetzal.sidebar.focus")
+        for (start, isConsumed) in [(CommandStart.scheduled(nil), true), (.performed(.bool(true)), true), (.cancelled, false)] {
+            let registry = CommandRegistry()
+            try registry.registerBuiltIns(CommandContribution(
+                commands: [RegisteredCommand(CommandDefinition<Int>(id: focus, title: "Focus", scene: .mainWindow) { _, _ in start })],
+                bindings: [integerBinding(KeyStroke(.escape), KeyScope(scenes: [.mainWindow], surfaces: [.composer]), focus)]
+            ))
+            XCTAssertEqual(registry.route(KeyStroke(.escape), repeating: false, focus: main(.composer), in: CommandScene(.mainWindow)),
+                           isConsumed, "\(start)")
         }
     }
 
