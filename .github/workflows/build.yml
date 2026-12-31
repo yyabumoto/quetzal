@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - '**/*.swift'
+      - '**/*.c'
+      - '**/*.h'
       - 'Quetzal.xcodeproj/**'
       - '.github/workflows/build.yml'
 

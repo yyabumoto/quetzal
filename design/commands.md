@@ -6,14 +6,18 @@ Quetzal owns one process-local command registry. The main and Settings windows s
 
 A definition specifies a stable ID, title, scene kind, and Swift argument type. A command defined for the application runs in the main and Settings windows. Any other command runs only in its own kind of window. Its argument validator checks the value, its target check resolves the captured identity against current scene state, and its availability predicate checks whether the action can run. Dispatch runs these checks and begins execution synchronously on the main actor. A scheduled operation revalidates its captured target when asynchronous work resumes.
 
-Built-in IDs start with `quetzal.`. Other contributions use their own lowercase dotted namespace, which can contain hyphens, as can their command IDs. Registration validates the whole contribution before publishing its definitions and bindings. A binding can refer to a command in the same contribution or to any built-in command. An invoker retains the originating scene identity and contribution instance. Closing the scene or removing the contribution invalidates the invoker. Registering that namespace again creates a new instance.
+Built-in IDs start with `quetzal.`. Other contributions use their own lowercase dotted namespace, which can contain hyphens, as can their command IDs. Registration validates the whole contribution before publishing its definitions and bindings. A binding can refer to a command in the same contribution or to any built-in command. A registration error says which command or binding caused it, by its position in the contribution, and has a readable message. A handler receives the scene that the command was invoked in.
+
+An invoker retains the originating scene identity and contribution instance. Closing the scene or removing the contribution invalidates the invoker. Registering that namespace again creates a new instance.
+
+The only built-in command is `quetzal.plugins.reload`, which reloads the [plugins](plugins.md). It has no key.
 
 ## Keyboard dispatch
 
 A single-stroke binding declares its modifiers, repeat rule, and eligible scene, focus surface, phase, and target classes. A binding applies in the places of its scope where its command runs. Registration compares these places for each matching stroke. Disjoint places can share a stroke. Argument factories run after a match and can capture a stable target from the current focus.
 
 - A contribution's binding takes priority over a built-in binding for the same stroke, also when its command is unavailable. The built-in binding works again when the contribution is removed.
-- When two contributions bind the same stroke and any of their places overlap, the one registered first keeps it. The later one is registered without that binding, and registration returns the binding and the contribution that has the key. Removing the first contribution doesn't restore the binding; registering the later one again does.
+- When two contributions bind the same stroke and any of their places overlap, the one registered first keeps it. The later one is registered without that binding, and registration returns the binding, its position in the contribution, and the contribution that has the key. Removing the first contribution doesn't restore the binding; registering the later one again does.
 - An overlap within one contribution, or between built-in bindings, is a registration error.
 - A contribution's binding can apply in text fields and focused terminals, and can use the keys they use, including plain characters. Built-in bindings can't use the keys of text fields and don't run in a focused terminal.
 

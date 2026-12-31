@@ -32,7 +32,7 @@ final class CommandRegistryTests: XCTestCase {
         let definition = CommandDefinition<OpenNote>(
             id: note, title: "Open Note", scene: .mainWindow,
             validate: { $0.selection >= 0 },
-            isTargetLive: { $0.id == state.target && $1.sceneID == scene.id },
+            isTargetLive: { $0.id == state.target && $1.scene.id == scene.id },
             availability: { _, _ in state.enabled ? .available : .unavailable(.disabled("Note is locked")) }
         ) { arguments, context in
             calls.append(arguments.id)
@@ -120,22 +120,22 @@ final class CommandRegistryTests: XCTestCase {
         let scene = CommandScene(.mainWindow)
         for (contribution, expected) in attempts {
             XCTAssertThrowsError(try registry.register(contribution, owner: owner)) {
-                XCTAssertEqual($0 as? CommandRegistrationError, expected)
+                XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, expected)
             }
             XCTAssertNil(registry.invoker(for: owner, in: scene))
             XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: scene), .unknownCommand)
             XCTAssertEqual(registry.bindings.count, 2)
         }
         XCTAssertThrowsError(try registry.register(CommandContribution(), owner: .builtIn)) {
-            XCTAssertEqual($0 as? CommandRegistrationError, .invalidOwner(.builtIn))
+            XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .invalidOwner(.builtIn))
         }
         let reservedOwner = CommandOwner(namespace: "quetzal.notes")
         XCTAssertThrowsError(try registry.register(CommandContribution(), owner: reservedOwner)) {
-            XCTAssertEqual($0 as? CommandRegistrationError, .invalidOwner(reservedOwner))
+            XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .invalidOwner(reservedOwner))
         }
         XCTAssertTrue(try registry.register(CommandContribution(commands: [integerCommand(note)]), owner: owner).isEmpty)
         XCTAssertThrowsError(try registry.register(CommandContribution(), owner: owner)) {
-            XCTAssertEqual($0 as? CommandRegistrationError, .duplicateOwner(self.owner))
+            XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .duplicateOwner(self.owner))
         }
         XCTAssertEqual(registry.invoke(CommandInvocation(id: note, arguments: 1), in: scene), .performed)
     }
@@ -149,13 +149,13 @@ final class CommandRegistryTests: XCTestCase {
         for namespace in ["-plugin", "my_plugin", "My-plugin", "my plugin", "my..plugin", ""] {
             let invalid = CommandOwner(namespace: namespace)
             XCTAssertThrowsError(try registry.register(CommandContribution(), owner: invalid), namespace) {
-                XCTAssertEqual($0 as? CommandRegistrationError, .invalidOwner(invalid), namespace)
+                XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .invalidOwner(invalid), namespace)
             }
         }
         for name in ["-open", "open_note", "open note"] {
             let invalid = CommandID(rawValue: "example.notes.\(name)")
             XCTAssertThrowsError(try registry.register(CommandContribution(commands: [integerCommand(invalid)]), owner: owner), name) {
-                XCTAssertEqual($0 as? CommandRegistrationError, .invalidID(invalid), name)
+                XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .invalidID(invalid), name)
             }
         }
     }
@@ -207,7 +207,7 @@ final class CommandRegistryTests: XCTestCase {
             XCTAssertThrowsError(try registry.register(CommandContribution(
                 commands: [integerCommand(note)], bindings: [integerBinding(key, scope, note)]
             ), owner: owner)) {
-                XCTAssertEqual($0 as? CommandRegistrationError, .reservedStroke(key))
+                XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .reservedStroke(key))
             }
         }
         let outsideComposer = KeyScope(scenes: [.mainWindow], surfaces: Set(KeySurface.allCases).subtracting([.composer]))
@@ -324,7 +324,7 @@ final class CommandRegistryTests: XCTestCase {
             XCTAssertThrowsError(try registry.registerBuiltIns(CommandContribution(
                 commands: [integerCommand(builtIn)], bindings: [integerBinding(key, composer, builtIn)]
             ))) {
-                XCTAssertEqual($0 as? CommandRegistrationError, .reservedStroke(key))
+                XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .reservedStroke(key))
             }
             XCTAssertTrue(try registry.register(CommandContribution(
                 commands: [integerCommand(note)], bindings: [integerBinding(key, composer, note)]
@@ -341,7 +341,7 @@ final class CommandRegistryTests: XCTestCase {
             commands: [integerCommand(builtIn)],
             bindings: [integerBinding(key, KeyScope(scenes: [.mainWindow], surfaces: [.terminal]), builtIn)]
         ))) {
-            XCTAssertEqual($0 as? CommandRegistrationError, .invalidScope(builtIn))
+            XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .invalidScope(builtIn))
         }
         try registry.registerBuiltIns(CommandContribution(
             commands: [integerCommand(builtIn)],
@@ -366,6 +366,7 @@ final class CommandRegistryTests: XCTestCase {
         let later = CommandContribution(commands: [command(task) { calls.append(task) }],
                                         bindings: [integerBinding(shared, wider, task), integerBinding(free, sidebar, task)])
         let conflicts = try registry.register(later, owner: tasks)
+        XCTAssertEqual(conflicts.map(\.index), [0])
         XCTAssertEqual(conflicts.map(\.binding.stroke), [shared])
         XCTAssertEqual(conflicts.map(\.binding.commandID), [task])
         XCTAssertEqual(conflicts.map(\.owner), [owner])
@@ -408,7 +409,7 @@ final class CommandRegistryTests: XCTestCase {
         let window = CommandID(rawValue: "example.notes.window")
         var kinds: [CommandSceneKind] = []
         let everywhere = RegisteredCommand(CommandDefinition<Int>(id: note, title: "Everywhere", scene: .application) { _, context in
-            kinds.append(context.sceneKind)
+            kinds.append(context.scene.kind)
             return .performed
         })
         XCTAssertTrue(try registry.register(CommandContribution(commands: [everywhere, integerCommand(window)]), owner: owner).isEmpty)
@@ -428,7 +429,7 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertThrowsError(try registry.register(CommandContribution(
             commands: [integerCommand(note)], bindings: [integerBinding(key, settings, note)]
         ), owner: owner)) {
-            XCTAssertEqual($0 as? CommandRegistrationError, .invalidScope(self.note))
+            XCTAssertEqual(($0 as? CommandRegistrationFailure)?.error, .invalidScope(self.note))
         }
         XCTAssertTrue(try registry.register(CommandContribution(
             commands: [integerCommand(note)], bindings: [integerBinding(key, both, note)]
@@ -453,6 +454,35 @@ final class CommandRegistryTests: XCTestCase {
         XCTAssertNil(KeyStroke(keyCode: UInt16(kVK_ANSI_J), flags: [], characters: "j", baseCharacters: "jj"))
         XCTAssertEqual(KeyStroke(keyCode: UInt16(kVK_ANSI_J), flags: .capsLock, characters: "Й", baseCharacters: "й"),
                        KeyStroke(.character("й")))
+    }
+
+    func testKeyStrokesAreReadFromTheirNames() {
+        for (name, stroke) in [("cmd-shift-r", KeyStroke(.character("r"), modifiers: [.command, .shift])),
+                               ("shift-cmd-R", KeyStroke(.character("r"), modifiers: [.command, .shift])),
+                               ("ctrl-option-page-up", KeyStroke(.pageUp, modifiers: [.control, .option])),
+                               ("cmd--", KeyStroke(.character("-"), modifiers: .command)),
+                               ("-", KeyStroke(.character("-"))), ("space", KeyStroke(.character(" "))),
+                               ("escape", KeyStroke(.escape)), ("й", KeyStroke(.character("й")))] {
+            XCTAssertEqual(KeyStroke(name: name), stroke, name)
+            XCTAssertEqual(KeyStroke(name: stroke.name), stroke, name)
+        }
+        for name in ["", "cmd", "cmd-", "command-r", "rr", "\n"] { XCTAssertNil(KeyStroke(name: name), name) }
+    }
+
+    func testRegistrationFailureSaysWhichPartIsWrong() throws {
+        let registry = CommandRegistry()
+        let commands = [integerCommand(note), integerCommand(note)]
+        XCTAssertThrowsError(try registry.register(CommandContribution(commands: commands), owner: owner)) {
+            XCTAssertEqual($0 as? CommandRegistrationFailure,
+                           CommandRegistrationFailure(error: .duplicateCommand(note), part: .command(1)))
+        }
+        let reserved = KeyStroke(.tab)
+        XCTAssertThrowsError(try registry.register(CommandContribution(commands: [integerCommand(note)], bindings: [
+            integerBinding(KeyStroke(.up), sidebar, note), integerBinding(reserved, sidebar, note)
+        ]), owner: owner)) {
+            XCTAssertEqual($0 as? CommandRegistrationFailure,
+                           CommandRegistrationFailure(error: .reservedStroke(reserved), part: .binding(1)))
+        }
     }
 
     private let settingsFocus = KeyFocus(context: KeyContext(scene: .settingsWindow, surface: .other))

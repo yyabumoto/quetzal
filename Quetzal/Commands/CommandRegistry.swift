@@ -63,14 +63,16 @@ enum CommandStart: Equatable {
     case invalidArguments, unknownCommand
 }
 
+/// The arguments of a command that takes none.
+nonisolated struct NoArguments: Hashable, Sendable {}
+
 struct CommandInvocation<Arguments: Sendable> {
     let id: CommandID
     let arguments: Arguments
 }
 
 struct CommandContext {
-    let sceneID: UUID
-    let sceneKind: CommandSceneKind
+    let scene: CommandScene
     let invoker: CommandInvoker
 }
 
@@ -133,6 +135,8 @@ struct CommandContribution {
 
 /// A binding left out of a registration, because another contribution already has its key.
 struct KeyBindingConflict {
+    /// The binding's position in the contribution.
+    let index: Int
     let binding: KeyBinding
     /// The contribution that keeps the key.
     let owner: CommandOwner
@@ -143,6 +147,34 @@ nonisolated enum CommandRegistrationError: Error, Equatable {
     case duplicateCommand(CommandID), unknownBindingCommand(CommandID), foreignBindingCommand(CommandID)
     case wrongBindingArguments(CommandID), invalidScope(CommandID), invalidStroke(KeyStroke)
     case reservedStroke(KeyStroke), conflictingStroke(KeyStroke)
+
+    var message: String {
+        switch self {
+        case .invalidOwner(let owner): "“\(owner.namespace)” can't be used as a namespace."
+        case .duplicateOwner(let owner): "“\(owner.namespace)” is already registered."
+        case .invalidID(let id):
+            "“\(id.rawValue)” can't be used as a command ID. Each part between dots starts with a lowercase letter and "
+                + "contains only letters, digits, and hyphens."
+        case .emptyTitle(let id): "The command “\(id.rawValue)” has no title."
+        case .duplicateCommand(let id): "The command “\(id.rawValue)” is defined twice."
+        case .unknownBindingCommand(let id): "There is no command “\(id.rawValue)” for this key."
+        case .foreignBindingCommand(let id): "A key can't run “\(id.rawValue)”, because another contribution defines it."
+        case .wrongBindingArguments(let id): "The key's arguments don't fit the command “\(id.rawValue)”."
+        case .invalidScope(let id): "The command “\(id.rawValue)” doesn't run in any of the places of its key."
+        case .invalidStroke(let stroke): "“\(stroke.name)” isn't a key."
+        case .reservedStroke(let stroke): "The key “\(stroke.name)” is reserved in at least one of its places."
+        case .conflictingStroke(let stroke): "The key “\(stroke.name)” is bound twice in the same place."
+        }
+    }
+}
+
+/// Says which part of a contribution kept it from being registered.
+nonisolated struct CommandRegistrationFailure: Error, Equatable {
+    /// Positions in the contribution's commands and bindings.
+    enum Part: Equatable { case owner, command(Int), binding(Int) }
+
+    let error: CommandRegistrationError
+    let part: Part
 }
 
 @MainActor
@@ -166,7 +198,7 @@ final class CommandRegistry {
 
     /// Returns the bindings left out because contributions registered earlier have their keys.
     func register(_ contribution: CommandContribution, owner: CommandOwner) throws -> [KeyBindingConflict] {
-        guard owner != .builtIn else { throw CommandRegistrationError.invalidOwner(owner) }
+        guard owner != .builtIn else { throw CommandRegistrationFailure(error: .invalidOwner(owner), part: .owner) }
         return try registerValidated(contribution, owner: owner)
     }
 
@@ -175,17 +207,22 @@ final class CommandRegistry {
     }
 
     private func registerValidated(_ contribution: CommandContribution, owner: CommandOwner) throws -> [KeyBindingConflict] {
-        guard owner.isValid else { throw CommandRegistrationError.invalidOwner(owner) }
-        guard registrations[owner] == nil else { throw CommandRegistrationError.duplicateOwner(owner) }
+        guard owner.isValid else { throw CommandRegistrationFailure(error: .invalidOwner(owner), part: .owner) }
+        guard registrations[owner] == nil else {
+            throw CommandRegistrationFailure(error: .duplicateOwner(owner), part: .owner)
+        }
         var proposed = commands
-        for command in contribution.commands {
+        for (index, command) in contribution.commands.enumerated() {
+            func failure(_ error: CommandRegistrationError) -> CommandRegistrationFailure {
+                CommandRegistrationFailure(error: error, part: .command(index))
+            }
             guard command.id.isValid, command.id.rawValue.hasPrefix(owner.namespace + ".") else {
-                throw CommandRegistrationError.invalidID(command.id)
+                throw failure(.invalidID(command.id))
             }
             guard !command.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw CommandRegistrationError.emptyTitle(command.id)
+                throw failure(.emptyTitle(command.id))
             }
-            guard proposed[command.id] == nil else { throw CommandRegistrationError.duplicateCommand(command.id) }
+            guard proposed[command.id] == nil else { throw failure(.duplicateCommand(command.id)) }
             proposed[command.id] = (owner, command)
         }
 
@@ -193,15 +230,18 @@ final class CommandRegistry {
         var proposedBindings = bindings
         var conflicts: [KeyBindingConflict] = []
         var own: [(stroke: KeyStroke, contexts: [KeyContext])] = []
-        for binding in contribution.bindings {
+        for (index, binding) in contribution.bindings.enumerated() {
+            func failure(_ error: CommandRegistrationError) -> CommandRegistrationFailure {
+                CommandRegistrationFailure(error: error, part: .binding(index))
+            }
             guard let command = proposed[binding.commandID] else {
-                throw CommandRegistrationError.unknownBindingCommand(binding.commandID)
+                throw failure(.unknownBindingCommand(binding.commandID))
             }
             guard command.owner == owner || command.owner == .builtIn else {
-                throw CommandRegistrationError.foreignBindingCommand(binding.commandID)
+                throw failure(.foreignBindingCommand(binding.commandID))
             }
             guard command.definition.argumentType == binding.argumentType else {
-                throw CommandRegistrationError.wrongBindingArguments(binding.commandID)
+                throw failure(.wrongBindingArguments(binding.commandID))
             }
             // A focused terminal keeps every key that only a built-in binding matches.
             let scoped = KeyContext.valid.filter {
@@ -209,21 +249,21 @@ final class CommandRegistry {
             }
             let contexts = scoped.filter { command.definition.scene.runs(in: $0.scene) }
             guard !contexts.isEmpty, owner != .builtIn || contexts.count == scoped.count else {
-                throw CommandRegistrationError.invalidScope(binding.commandID)
+                throw failure(.invalidScope(binding.commandID))
             }
-            guard binding.stroke.isValid else { throw CommandRegistrationError.invalidStroke(binding.stroke) }
+            guard binding.stroke.isValid else { throw failure(.invalidStroke(binding.stroke)) }
             guard !scoped.contains(where: { binding.isReserved(in: $0, owner: owner) }) else {
-                throw CommandRegistrationError.reservedStroke(binding.stroke)
+                throw failure(.reservedStroke(binding.stroke))
             }
             guard !own.contains(where: { $0.stroke == binding.stroke && $0.contexts.contains(where: contexts.contains) }) else {
-                throw CommandRegistrationError.conflictingStroke(binding.stroke)
+                throw failure(.conflictingStroke(binding.stroke))
             }
             // Includes bindings left out below, so whether a contribution is valid doesn't depend on the others.
             own.append((binding.stroke, contexts))
             if owner != .builtIn, let holder = bindings.first(where: {
                 $0.owner != .builtIn && $0.binding.stroke == binding.stroke && $0.contexts.contains(where: contexts.contains)
             }) {
-                conflicts.append(KeyBindingConflict(binding: binding, owner: holder.owner))
+                conflicts.append(KeyBindingConflict(index: index, binding: binding, owner: holder.owner))
                 continue
             }
             proposedBindings.append(InstalledBinding(owner: owner, instance: registration.instance, binding: binding,
@@ -285,7 +325,7 @@ final class CommandRegistry {
         guard let invoker = invoker(for: entry.owner, in: scene) else {
             return PreparedCommand(availability: .unavailable(.staleRegistration))
         }
-        let prepared = entry.definition.prepare(arguments, CommandContext(sceneID: scene.id, sceneKind: scene.kind, invoker: invoker))
+        let prepared = entry.definition.prepare(arguments, CommandContext(scene: scene, invoker: invoker))
         guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
         guard registrations[entry.owner]?.instance == invoker.instance else {
             return PreparedCommand(availability: .unavailable(.staleRegistration))

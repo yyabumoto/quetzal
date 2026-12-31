@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions: SessionStore
     let terminals = TerminalStore { ShellConnection() }
     let commands = CommandRegistry()
+    /// nil when no plugins are loaded.
+    let plugins: PluginHost?
     let updates = AppUpdates.forThisBuild()
     lazy var commandKeyboard = CommandKeyboard(registry: commands)
 #if DEBUG
@@ -61,12 +63,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sessions = SessionStore(index: Self.sessionIndex(arguments: process.arguments, environment: process.environment)) {
             ChatSession(restoring: $0, settings: .defaults(for: $0.provider), namer: .live)
         }
+        let commands = commands
+        plugins = PluginHost.folder(arguments: process.arguments, environment: process.environment).map {
+            PluginHost(folder: $0, registry: commands)
+        }
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         commandKeyboard.start()
         updates.start()
+        if let plugins {
+            do {
+                try commands.registerBuiltIns(CommandContribution(commands: plugins.builtInCommands))
+            } catch {
+                assertionFailure("The built-in commands are invalid: \(error)")
+            }
+            plugins.reload()
+        }
 #if DEBUG
         // An interrupted UI test run never terminates the app it launched. A fixture has nothing to save or stop, so
         // exit without the quit confirmation.
