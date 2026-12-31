@@ -19,7 +19,8 @@ quetzal.command("allow", {
   run = function(ctx)
     -- Waits for the operation and returns its result.
     for _, approval in ipairs(ctx:invoke("quetzal.approval.list")) do
-      if approval.canAllow and approval.details[1] == "swift test" then
+      -- What the details contain depends on the kind of request. For a file change, the first line is a path.
+      if approval.canAllow and approval.title == "Run command" and approval.details[1] == "swift test" then
         -- A failed operation is a Lua error. Without pcall it ends the command.
         local ok, err = pcall(ctx.invoke, ctx, "quetzal.approval.allow", { snapshot = approval.snapshot })
         if not ok and err.code ~= "target-gone" then error(err) end
