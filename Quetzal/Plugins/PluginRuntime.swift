@@ -20,7 +20,7 @@ nonisolated struct PluginFailure: Error, Equatable, Sendable {
     var text: String { [position?.text, message].compactMap(\.self).joined(separator: "\n") }
 }
 
-/// What init.lua added with quetzal.command and quetzal.key.
+/// What init.lua added with quetzal.command, quetzal.key, and quetzal.on.
 nonisolated struct PluginDefinitions: Sendable {
     struct Command: Sendable {
         let name: String
@@ -38,15 +38,24 @@ nonisolated struct PluginDefinitions: Sendable {
         let position: PluginPosition?
     }
 
+    struct Handler: Sendable {
+        let event: PluginEvent.Name
+        let function: Int32
+    }
+
     var commands: [Command] = []
     var keys: [Key] = []
+    /// In the order of the quetzal.on calls.
+    var handlers: [Handler] = []
 }
 
-/// One run of a plugin's command, with the window and conversation that it was invoked in.
+/// One run of a plugin's command or of its function for an event, with the window and conversation that it acts on.
 nonisolated struct PluginCall: Sendable {
     let function: Int32
     let scene: CommandScene
     let conversation: CommandConversation?
+    /// nil for a command.
+    var event: PluginEvent?
 }
 
 /// One ctx:invoke of a call.
@@ -79,7 +88,7 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
 
     private let folder: URL
     private let loaded: @Sendable (Result<PluginDefinitions, PluginFailure>) -> Void
-    private let failed: @Sendable (PluginFailure) -> Void
+    private let failed: @Sendable (PluginFailure, PluginEvent.Name?) -> Void
     private let startOperation: @Sendable (PluginOperation) -> Void
     /// Only the plugin's thread waits for it.
     private let condition = NSCondition()
@@ -92,11 +101,13 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
     private var definitions = PluginDefinitions()
     private var runningCall: PluginCall?
     /// What PluginLua.c reads after an operation, kept until the next one.
-    private var luaResult: PluginLuaResult?
+    private var luaResult: PluginLuaValues?
 
-    /// The closures run on the plugin's thread. invoke starts an operation without waiting for it, and finish ends it.
+    /// The closures run on the plugin's thread. failed gets the event of the call, or nil for a command. invoke starts an
+    /// operation without waiting for it, and finish ends it.
     init(folder: URL, loaded: @escaping @Sendable (Result<PluginDefinitions, PluginFailure>) -> Void,
-         failed: @escaping @Sendable (PluginFailure) -> Void, invoke: @escaping @Sendable (PluginOperation) -> Void) {
+         failed: @escaping @Sendable (PluginFailure, PluginEvent.Name?) -> Void,
+         invoke: @escaping @Sendable (PluginOperation) -> Void) {
         self.folder = folder
         self.loaded = loaded
         self.failed = failed
@@ -146,7 +157,8 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
 
     private func run() {
         let callbacks = PluginLuaCallbacks(context: Unmanaged.passUnretained(self).toOpaque(),
-                                           addCommand: pluginAddCommand, addKey: pluginAddKey, invoke: pluginInvoke)
+                                           addCommand: pluginAddCommand, addKey: pluginAddKey,
+                                           addHandler: pluginAddHandler, invoke: pluginInvoke)
         guard let lua = PluginLuaCreate(callbacks) else {
             return loaded(.failure(PluginFailure(position: nil, message: "not enough memory")))
         }
@@ -163,7 +175,9 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
         while let call = nextCall() {
             runningCall = call
             autoreleasepool {
-                if !PluginLuaRun(lua, call.function, &error) { failed(PluginFailure(error)) }
+                let event = call.event.map { PluginLuaValues($0.values) }
+                let succeeded = withExtendedLifetime(event) { PluginLuaRun(lua, call.function, event?.start, &error) }
+                if !succeeded { failed(PluginFailure(error), call.event?.name) }
             }
             runningCall = nil
         }
@@ -196,11 +210,11 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
         // One call can run any number of operations.
         autoreleasepool {
             let result = perform(command, arguments)
-            let values: PluginLuaResult
+            let values: PluginLuaValues
             let succeeded: Bool
             switch result {
-            case .success(let json): (values, succeeded) = (PluginLuaResult(json), true)
-            case .failure(let error): (values, succeeded) = (PluginLuaResult(error.json), false)
+            case .success(let json): (values, succeeded) = (PluginLuaValues(json), true)
+            case .failure(let error): (values, succeeded) = (PluginLuaValues(error.json), false)
             }
             luaResult = values
             return (succeeded, values.start)
@@ -209,6 +223,7 @@ nonisolated final class PluginRuntime: @unchecked Sendable {
 
     fileprivate func add(_ command: PluginDefinitions.Command) { definitions.commands.append(command) }
     fileprivate func add(_ key: PluginDefinitions.Key) { definitions.keys.append(key) }
+    fileprivate func add(_ handler: PluginDefinitions.Handler) { definitions.handlers.append(handler) }
 }
 
 /// Runs below Lua frames, so it reports a problem by its result and never raises a Lua error.
@@ -255,6 +270,20 @@ private nonisolated func pluginAddKey(
     Unmanaged<PluginRuntime>.fromOpaque(context).takeUnretainedValue()
         .add(PluginDefinitions.Key(stroke: stroke, command: String(command), places: surfaces, arguments: converted,
                                    position: PluginPosition(position)))
+    return true
+}
+
+/// Runs below Lua frames, so it reports a problem by its result and never raises a Lua error.
+private nonisolated func pluginAddHandler(
+    context: UnsafeMutableRawPointer, event: PluginLuaText, function: Int32, message: UnsafeMutablePointer<CChar>
+) -> Bool {
+    let name = String(event)
+    guard let event = PluginEvent.Name(rawValue: name) else {
+        strlcpy(message, "“\(name)” isn't an event", Int(PluginLuaMessageSize))
+        return false
+    }
+    Unmanaged<PluginRuntime>.fromOpaque(context).takeUnretainedValue()
+        .add(PluginDefinitions.Handler(event: event, function: function))
     return true
 }
 

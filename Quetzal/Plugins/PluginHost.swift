@@ -23,7 +23,7 @@ struct PluginKeyConflict: Equatable {
     }
 }
 
-/// Loads the plugins in a folder and registers their commands and keys.
+/// Loads the plugins in a folder, registers their commands and keys, and calls their functions for events.
 @MainActor @Observable
 final class PluginHost {
     static let reloadCommand = CommandID(rawValue: "quetzal.plugins.reload")
@@ -50,7 +50,7 @@ final class PluginHost {
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Quetzal", category: "plugins")
     /// In the order of their names, which decides who keeps a key.
     private var plugins: [Plugin] = []
-    /// Load errors and errors in commands since the last reload.
+    /// Load errors and errors in commands and functions for events since the last reload.
     private(set) var errors: [PluginError] = []
     /// Why the plugins folder can't be read. nil when it can, or doesn't exist.
     private(set) var folderError: String?
@@ -98,6 +98,22 @@ final class PluginHost {
     /// Runs the reload command, for the menu bar and Settings.
     func invokeReload() {
         _ = registry.invoke(CommandInvocation(id: Self.reloadCommand, arguments: NoArguments()), in: scene)
+    }
+
+    /// Calls the functions that plugins registered for the events of sessions.
+    func receiveEvents(from sessions: SessionStore) {
+        sessions.onEvent = { [weak self] in self?.notify($0, of: $1, conversation: $2) }
+    }
+
+    /// Doesn't wait for the functions. A plugin that is loading, or failed to, has none.
+    private func notify(_ event: SessionEvent, of record: SessionRecord, conversation: CommandConversation) {
+        let event = PluginEvent(event, of: record)
+        for plugin in plugins {
+            guard let definitions = plugin.definitions, let runtime = plugin.runtime else { continue }
+            for handler in definitions.handlers where handler.event == event.name {
+                runtime.call(PluginCall(function: handler.function, scene: scene, conversation: conversation, event: event))
+            }
+        }
     }
 
     /// Creates the plugins folder if it doesn't exist, and returns it.
@@ -149,11 +165,13 @@ final class PluginHost {
                     if let self, let plugin { self.finishLoading(plugin, result) }
                 }
             }
-        } failed: { [weak self, weak plugin] failure in
+        } failed: { [weak self, weak plugin] failure, event in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if let self, let plugin {
-                        self.report(failure, of: plugin, alert: .commandFailed(of: plugin.name, failure))
+                        let alert: PluginAlert = event.map { .eventFailed($0, of: plugin.name, failure) }
+                            ?? .commandFailed(of: plugin.name, failure)
+                        self.report(failure, of: plugin, alert: alert)
                     }
                 }
             }

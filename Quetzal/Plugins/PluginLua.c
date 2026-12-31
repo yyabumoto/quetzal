@@ -15,7 +15,7 @@ struct PluginLua {
     char *errorFile;
     int errorLine;
     bool hasErrorPosition;
-    /// Numbers the calls of PluginLuaRun, so that a ctx works only during its own. runningCall is 0 between them.
+    /// Numbers the calls of PluginLuaRun, so that a ctx or event works only during its own. runningCall is 0 between them.
     lua_Integer lastCall, runningCall;
     /// Whether a result of the invoke callback is awaited or read.
     bool isInvoking;
@@ -36,6 +36,7 @@ typedef struct {
 typedef struct {
     PluginLua *plugin;
     int function;
+    const PluginLuaValue *event;
 } RunArguments;
 
 static void setErrorPosition(PluginLua *plugin, const char *file, int line) {
@@ -209,7 +210,7 @@ static int invoke(lua_State *L) {
         return raiseInvocationError(L, "invalid-arguments", "Call it as ctx:invoke(\"<command>\", { <arguments> }).");
     }
     if (lua_tointeger(L, lua_upvalueindex(2)) != plugin->runningCall) {
-        return raiseInvocationError(L, "unavailable", "ctx works only while its command runs.");
+        return raiseInvocationError(L, "unavailable", "ctx and event work only while their function runs.");
     }
     // Pushing a result can run a finalizer, whose own result would replace the one that is being read.
     if (plugin->isInvoking) {
@@ -293,6 +294,20 @@ static int addKey(lua_State *L) {
     return 0;
 }
 
+static int addHandler(lua_State *L) {
+    PluginLua *plugin = loadingPlugin(L, "on");
+    PluginLuaText event = textArgument(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    lua_settop(L, 2);
+    int function = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    char message[PluginLuaMessageSize] = "";
+    if (!plugin->callbacks.addHandler(plugin->callbacks.context, event, function, message)) {
+        return luaL_error(L, "%s", message);
+    }
+    return 0;
+}
+
 /// Lua gives the position of a syntax error only in its message, after the file's path, which it shortens.
 static void takeSyntaxErrorPosition(lua_State *L, PluginLua *plugin, const char *file) {
     setErrorPosition(plugin, file, 0);
@@ -322,7 +337,7 @@ static int load(lua_State *L) {
     lua_pushfstring(L, "%s/?.lua;%s/?/init.lua;%s", arguments->folder, arguments->folder, lua_tostring(L, -1));
     lua_setfield(L, -3, "path");
 
-    static const luaL_Reg functions[] = {{"command", addCommand}, {"key", addKey}, {NULL, NULL}};
+    static const luaL_Reg functions[] = {{"command", addCommand}, {"key", addKey}, {"on", addHandler}, {NULL, NULL}};
     luaL_newlibtable(L, functions);
     lua_pushlightuserdata(L, plugin);
     luaL_setfuncs(L, functions, 1);
@@ -339,7 +354,12 @@ static int load(lua_State *L) {
 static int run(lua_State *L) {
     RunArguments *arguments = lua_touserdata(L, 1);
     lua_rawgeti(L, LUA_REGISTRYINDEX, arguments->function);
-    lua_newtable(L);
+    if (arguments->event) {
+        const PluginLuaValue *next = arguments->event;
+        pushValue(L, &next);
+    } else {
+        lua_newtable(L);
+    }
     lua_pushlightuserdata(L, arguments->plugin);
     lua_pushinteger(L, arguments->plugin->runningCall);
     lua_pushcclosure(L, invoke, 2);
@@ -406,8 +426,8 @@ bool PluginLuaLoad(PluginLua *plugin, const char *folder, const char *file, Plug
     return succeeded;
 }
 
-bool PluginLuaRun(PluginLua *plugin, int function, PluginLuaError *error) {
-    RunArguments arguments = {plugin, function};
+bool PluginLuaRun(PluginLua *plugin, int function, const PluginLuaValue *event, PluginLuaError *error) {
+    RunArguments arguments = {plugin, function, event};
     // Stays set when running out of memory interrupts the reading of a result.
     plugin->isInvoking = false;
     plugin->runningCall = ++plugin->lastCall;

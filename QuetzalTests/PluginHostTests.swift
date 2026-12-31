@@ -17,6 +17,8 @@ final class PluginHostTests: XCTestCase {
     private var start = CommandStart.performed()
     /// What quetzal.test.hook waits for.
     private var hook: @MainActor () async throws -> Void = {}
+    /// The sessions whose events the host receives.
+    private var sessions: SessionStore!
 
     private nonisolated struct Echo: Codable, Equatable, Sendable { var value: JSON }
 
@@ -55,6 +57,10 @@ final class PluginHostTests: XCTestCase {
         try Data().write(to: URL(filePath: holdFile))
         registry = CommandRegistry()
         host = makeHost(folder)
+        sessions = SessionStore(index: nil) {
+            ChatSession(restoring: $0, settings: ModelSettings(model: nil, effort: nil), namer: .fallbackOnly)
+        }
+        host.receiveEvents(from: sessions)
         try registry.registerBuiltIns(CommandContribution(commands: AppDelegate.builtInCommands(plugins: host) + testCommands))
     }
 
@@ -649,7 +655,7 @@ final class PluginHostTests: XCTestCase {
         \(command("coroutine", "coroutine.wrap(function() \(append("ctx:invoke('quetzal.test.hook')")) end)()"))
         """)
         let logged = try await run("keep", "late", "dot", "coroutine")
-        XCTAssertEqual(logged, ["kept", "unavailable: ctx works only while its command runs.", "invalid-arguments", "hooked"])
+        XCTAssertEqual(logged, ["kept", "unavailable: ctx and event work only while their function runs.", "invalid-arguments", "hooked"])
         XCTAssertEqual(echoed, [])
     }
 
@@ -1036,6 +1042,319 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(logged, ["read", "ok"])
         let answers = await approvals.client.answers
         XCTAssertEqual(answers, [Answer(request: changed, allow: false)])
+        await approvals.session.close()
+    }
+
+    // MARK: Events
+
+    /// Lets the store take the session, which starts its events.
+    @discardableResult
+    private func adopt(_ approvals: ApprovalSession) throws -> SessionID {
+        try XCTUnwrap(sessions.adopt(approvals.session, in: RepositoryID(), repositoryIdentity: .folder("/temporary/work")))
+    }
+
+    private func on(_ event: String, _ body: String) -> String { "quetzal.on('\(event)', function(event) \(body) end)" }
+
+    func testAPluginReceivesEachEventWithItsValues() async throws {
+        let approvals = try await ApprovalSession()
+        try await load("review", PluginEvent.Name.allCases.map { name in
+            on(name.rawValue, """
+            local fields = {}
+            for key, value in pairs(event) do if key ~= "invoke" then fields[key] = value end end
+            event:invoke("quetzal.test.echo", { value = { name = "\(name.rawValue)", fields = fields } })
+            """)
+        }.joined(separator: "\n") + "\n" + on("approval-waiting", """
+        event:invoke("quetzal.test.echo", { value = event:invoke("quetzal.approval.list")[1] })
+        """))
+        func expect(_ name: String, _ fields: [String: JSON], sessionName: String? = "question", line: UInt = #line) {
+            var fields = fields
+            fields["agent"] = .string("codex")
+            fields["worktree"] = .string("/temporary/work")
+            fields["sessionName"] = sessionName.map(JSON.string)
+            XCTAssertEqual(echoed.first, .object(["name": .string(name), "fields": .object(fields)]), line: line)
+        }
+
+        let id = try adopt(approvals)
+        try await waitUntil { self.echoed.count == 1 }
+        expect("session-started", [:], sessionName: nil)
+
+        try await approvals.respond("turn")
+        try await waitUntil { self.sessions.record(id)?.name != nil }
+        for (command, isUpdate) in [("ls", false), ("rm", true)] {
+            echoed = []
+            try await approvals.emit(ApprovalSession.request(command))
+            try await waitUntil { self.echoed.count == 2 }
+            let snapshot = approvals.session.approvalSnapshots[0]
+            let approval = JSON.object([
+                "snapshot": .string(snapshot.id.uuidString), "approval": .string(snapshot.approval.uuidString),
+                "title": .string("Run command"), "details": .array([.string(command)]), "canAllow": .bool(true),
+                "kind": .string("item/commandExecution/requestApproval"),
+                "parameters": .object(["command": .string(command)]), "changes": .object([:])
+            ])
+            expect("approval-waiting", ["approval": approval, "isUpdate": .bool(isUpdate)])
+            XCTAssertEqual(echoed.last, approval)
+        }
+
+        let error = "a\0b \"c\" 'd'\n$(e)\\"
+        for (index, (status, reason)) in [("failed", error), ("completed", nil), ("interrupted", nil)].enumerated() {
+            echoed = []
+            try await approvals.complete(index == 0 ? "turn" : "t\(index)", status, error: reason)
+            try await waitUntil { self.echoed.count == 1 }
+            var fields = ["status": JSON.string(status)]
+            fields["error"] = reason.map(JSON.string)
+            expect("response-finished", fields)
+        }
+
+        echoed = []
+        try await approvals.disconnect()
+        try await waitUntil { self.echoed.count == 1 }
+        expect("session-closed", ["reason": .string("disconnected")])
+        XCTAssertEqual(host.errors, [])
+
+        let claude = SessionRecord(id: SessionID(), provider: .claudeCode, cliSessionID: "thread", worktree: "/temporary/work", name: nil)
+        XCTAssertEqual(PluginEvent(.started, of: claude).values["agent"], .string("claude-code"))
+        await approvals.session.close()
+    }
+
+    func testABusyFunctionDelaysNeitherTheSessionNorOtherPlugins() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try write("other", on("response-finished", "event:invoke('quetzal.test.echo', { value = event.status })"))
+        try await load("busy", on("response-finished", "\(append("'start ' .. event.status")) \(waitForRelease) \(append("'end'"))"))
+        try await waitUntil { self.registered("other") }
+        try await approvals.respond("t1")
+        try await approvals.complete("t1")
+        try await waitForLog("start completed\n")
+        try await approvals.respond("t2")
+        try await approvals.complete("t2", "failed")
+        XCTAssertEqual(approvals.session.phase, .ready)
+        try await waitUntil { self.echoed.count == 2 }
+        XCTAssertEqual(echoed, [.string("completed"), .string("failed")])
+        XCTAssertEqual(try log(), "start completed\n")
+        try release()
+        try await waitForLog("start completed\nend\nstart failed\nend\n")
+        await approvals.session.close()
+    }
+
+    func testAFailingFunctionStopsNeitherTheNextOneNorLaterEvents() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try await load("review", """
+        \(on("response-finished", "event.status = 'changed'; event.invoke = nil; error('broken')"))
+        \(on("response-finished", append("event.status .. ' ' .. type(event.invoke)")))
+        """)
+        try await approvals.complete("t1")
+        try await approvals.complete("t2", "failed")
+        try await waitForLog("completed function\nfailed function\n")
+        try await waitUntil { self.alerts.count == 2 }
+        let failure = PluginError(plugin: "review", failure: PluginFailure(position: position("review", 1), message: "broken"))
+        XCTAssertEqual(host.errors, [failure, failure])
+        let alert = PluginAlert(title: "The plugin “review” failed on the event “response-finished”",
+                                message: "\(position("review", 1).file), line 1\nbroken")
+        XCTAssertEqual(alerts, [alert, alert])
+        await approvals.session.close()
+    }
+
+    func testAnEventsOperationsUseItsConversationAndNotTheShownOne() async throws {
+        let a = try await ApprovalSession(), b = try await ApprovalSession()
+        try adopt(a)
+        try adopt(b)
+        let other = ApprovalSession.request("in b")
+        try await b.emit(other)
+        try await load("review", """
+        \(defineTry)
+        \(on("approval-waiting", """
+        \(append("event:invoke('quetzal.approval.list')[1].details[1]"))
+        \(append("try(event, 'quetzal.approval.allow', { snapshot = event.approval.snapshot })"))
+        """))
+        """)
+        let first = ApprovalSession.request("first"), second = ApprovalSession.request("second", id: "b")
+        shown = b.session
+        try await a.emit(first)
+        try await waitForLog("first\nok\n")
+        // Without a window or a shown conversation.
+        shown = nil
+        scene.invalidate()
+        try await a.emit(second)
+        try await waitForLog("first\nok\nsecond\nok\n")
+
+        var answers = await a.client.answers
+        XCTAssertEqual(answers, [Answer(request: first, allow: true), Answer(request: second, allow: true)])
+        answers = await b.client.answers
+        XCTAssertEqual(answers, [])
+        XCTAssertEqual(b.session.approvals, [other])
+        await a.session.close()
+        await b.session.close()
+    }
+
+    func testOnlyTheLatestEventOfAnApprovalCanAllowIt() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try await load("review", """
+        \(defineTry)
+        \(on("approval-waiting", """
+        if not event.isUpdate then \(waitForRelease) end
+        \(append("event.approval.details[1] .. ' ' .. try(event, 'quetzal.approval.allow', { snapshot = event.approval.snapshot })"))
+        """))
+        """)
+        let changed = ApprovalSession.request("rm")
+        try await approvals.emit(ApprovalSession.request("ls"), changed)
+        try release()
+        try await waitForLog("ls \(targetGone)\nrm ok\n")
+        let answers = await approvals.client.answers
+        XCTAssertEqual(answers, [Answer(request: changed, allow: true)])
+        await approvals.session.close()
+    }
+
+    func testOperationsFailAfterCloseSessionAndWorkAfterADisconnect() async throws {
+        try await load("review", """
+        \(defineTry)
+        \(on("session-closed", """
+        \(waitForRelease)
+        \(append("event.reason .. ' ' .. try(event, 'quetzal.test.echo', { value = 1 })"))
+        \(append("try(event, 'quetzal.approval.list')"))
+        if event.reason == 'disconnected' then \(append("#event:invoke('quetzal.approval.list')")) end
+        """))
+        """)
+        let closed = try await ApprovalSession(), resumed = try await ApprovalSession(), disconnected = try await ApprovalSession()
+        for approvals in [closed, resumed, disconnected] { try adopt(approvals) }
+        try await disconnected.emit(ApprovalSession.request())
+        await closed.session.closeKeepingRecord()
+        await resumed.session.closeKeepingRecord()
+        try await resumed.resume()
+        try await disconnected.disconnect()
+        try release()
+        let gone = "target-gone: The session was closed."
+        try await waitForLog("closed \(gone)\n\(gone)\nclosed \(gone)\n\(gone)\ndisconnected ok\nok\n0\n")
+        XCTAssertEqual(echoed, [.integer(1)])
+        for approvals in [closed, resumed, disconnected] { await approvals.session.close() }
+    }
+
+    func testAnEventBelongsToNoWindow() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        scene = CommandScene(.settingsWindow)
+        try await load("review", "\(defineTry)\n\(on("session-started", append("try(event, 'quetzal.test.settings')")))")
+        try adopt(approvals)
+        try await waitForLog("unavailable: The command doesn't run in this window.\n")
+        await approvals.session.close()
+    }
+
+    func testEventsAndCommandsRunInTheOrderInWhichTheyHappened() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try await load("review", """
+        \(command("hold", waitForRelease))
+        \(command("run", append("'command'")))
+        \(on("response-finished", append("event.status")))
+        """)
+        for name in ["hold", "run"] { invoke("review.\(name)") }
+        try await approvals.complete("t1")
+        invoke("review.run")
+        try await approvals.complete("t2", "failed")
+        try await approvals.complete("t3", "interrupted")
+        invoke("review.run")
+        XCTAssertEqual(try log(), "")
+        try release()
+        try await waitForLog("command\ncompleted\ncommand\nfailed\ninterrupted\ncommand\n")
+        await approvals.session.close()
+    }
+
+    func testAfterAReloadOnlyNewRegistrationsReceiveEvents() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try await load("review", on("response-finished", "\(append("'old ' .. event.status")) \(waitForRelease) \(append("'old end'"))"))
+        try await approvals.complete("t1")
+        try await approvals.complete("t2", "failed")
+        try await waitForLog("old completed\n")
+        try await load("review", on("response-finished", append("'new ' .. event.status")))
+        try release()
+        try await waitForLog("old completed\nold end\n")
+        try await approvals.complete("t3", "interrupted")
+        try await waitForLog("old completed\nold end\nnew interrupted\n")
+
+        try await load("review", command("run", append("'run'")))
+        try await approvals.complete("t4")
+        invoke("review.run")
+        try await waitForLog("old completed\nold end\nnew interrupted\nrun\n")
+        XCTAssertEqual(host.errors, [])
+        await approvals.session.close()
+    }
+
+    func testAPluginDoesntReceiveEventsThatHappenWhileItLoads() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try write("review", "\(on("response-finished", append("event.status")))\n\(waitForRelease)")
+        host.reload()
+        try await approvals.complete("t1")
+        XCTAssertFalse(registered("review"))
+        try release()
+        try await waitUntil { self.registered("review") }
+        try await approvals.complete("t2", "failed")
+        try await waitForLog("failed\n")
+        await approvals.session.close()
+    }
+
+    func testAnEventArrivesOnceAfterAnEarlierNamedPluginFinishesLoading() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try write("a", waitForRelease)
+        try await load("b", "\(on("response-finished", append("event.status")))\n\(command("run", append("'run'")))")
+        try await approvals.complete("t1")
+        try await waitForLog("completed\n")
+        try release()
+        try await waitUntil { self.registered("a") }
+        try await approvals.complete("t2", "failed")
+        invoke("b.run")
+        try await waitForLog("completed\nfailed\nrun\n")
+        await approvals.session.close()
+    }
+
+    func testARegistrationWithoutAnEventOrFunctionIsALoadError() async throws {
+        try write("unknown", "\(command("run", ""))\n\(on("nothing", ""))")
+        try write("nameless", "\nquetzal.on(nil, function() end)")
+        try write("no-function", "\n\nquetzal.on('session-started')")
+        try write("caught", "local ok, message = pcall(quetzal.on, 'nothing', print)\n\(command("run", append("message")))")
+        host.reload()
+        try await waitUntil { self.registered("caught") && self.host.errors.count == 3 }
+        XCTAssertEqual(failure("unknown"), PluginFailure(position: position("unknown", 2), message: "“nothing” isn't an event"))
+        XCTAssertFalse(registered("unknown"))
+        XCTAssertEqual(failure("nameless")?.position, position("nameless", 2))
+        XCTAssertEqual(failure("no-function"), PluginFailure(
+            position: position("no-function", 3), message: "bad argument #2 to 'on' (function expected, got no value)"))
+        invoke("caught.run")
+        try await waitForLog("“nothing” isn't an event\n")
+    }
+
+    func testRegisteringAfterLoadingIsAnErrorAndAddsNothing() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try await load("review", "\(command("late", on("response-finished", append("'late'"))))\n\(command("run", append("'run'")))")
+        invoke("review.late")
+        try await waitUntil { self.host.errors.count == 1 }
+        XCTAssertEqual(failure("review"), PluginFailure(position: position("review", 1),
+                                                        message: "quetzal.on works only while init.lua runs"))
+        try await approvals.complete("t1")
+        invoke("review.run")
+        try await waitForLog("run\n")
+        await approvals.session.close()
+    }
+
+    func testAKeptEventHasItsValuesButCantInvoke() async throws {
+        let approvals = try await ApprovalSession()
+        try adopt(approvals)
+        try await load("review", """
+        \(defineTry)
+        local former
+        \(on("response-finished", """
+        if former then \(append("former.error .. ' ' .. try(former, 'quetzal.test.echo', { value = 1 })")) end
+        former = event
+        """))
+        """)
+        try await approvals.complete("t1", "failed", error: "first")
+        try await approvals.complete("t2", "failed", error: "second")
+        try await waitForLog("first unavailable: ctx and event work only while their function runs.\n")
+        XCTAssertEqual(echoed, [])
         await approvals.session.close()
     }
 

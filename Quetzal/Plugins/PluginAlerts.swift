@@ -24,6 +24,10 @@ extension PluginAlert {
         Self(title: "A command of the plugin “\(plugin)” failed", message: shortened(failure.text))
     }
 
+    static func eventFailed(_ event: PluginEvent.Name, of plugin: String, _ failure: PluginFailure) -> Self {
+        Self(title: "The plugin “\(plugin)” failed on the event “\(event.rawValue)”", message: shortened(failure.text))
+    }
+
     static func keyLeftOut(_ conflict: PluginKeyConflict) -> Self {
         Self(title: "The plugin “\(conflict.plugin)” can't use a key", message: shortened(conflict.text))
     }
