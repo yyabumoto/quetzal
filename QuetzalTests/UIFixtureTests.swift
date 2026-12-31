@@ -175,6 +175,39 @@ final class UIFixtureTests: XCTestCase {
         XCTAssertEqual(models.session.phase, .setup)
     }
 
+    func testPluginSettingsShowTheirList() async throws {
+        let states: [UIFixture.Scenario: [String]] = [
+            .settingsPluginsEmpty: [], .settingsPluginsLoaded: ["branches", "notes", "reload", "review", "tests", "timer"],
+            .settingsPluginsFailed: ["notes", "review"], .settingsPluginsKeyLeftOut: ["alpha", "review"],
+            .settingsPluginsLoading: ["index", "notes"], .settingsPluginsFolderUnreadable: []
+        ]
+        for (scenario, names) in states {
+            let models = await prepared(scenario)
+            XCTAssertTrue(models.repositories.entries.isEmpty, "\(scenario)")
+            XCTAssertNil(models.worktreeStart.target, "\(scenario)")
+            XCTAssertTrue(fixture(scenario).showsSettings, "\(scenario)")
+            XCTAssertEqual(fixture(scenario).settingsTab, .plugins, "\(scenario)")
+            let list = try XCTUnwrap(fixture(scenario).pluginList, "\(scenario)")
+            XCTAssertEqual(list.plugins.map(\.name), names, "\(scenario)")
+            XCTAssertEqual(list.folderError != nil, scenario == .settingsPluginsFolderUnreadable, "\(scenario)")
+        }
+        XCTAssertEqual(fixture(.settings).settingsTab, .general)
+        XCTAssertNil(fixture(.settings).pluginList)
+    }
+
+    func testOnlyTheReloadScenarioLoadsAPluginFromATemporaryFolder() throws {
+        for scenario in UIFixture.Scenario.allCases where scenario != .settingsPluginsReload {
+            XCTAssertNil(fixture(scenario).makePluginsFolder(), "\(scenario)")
+        }
+        let reload = fixture(.settingsPluginsReload)
+        XCTAssertTrue(reload.showsSettings)
+        XCTAssertNil(reload.pluginList)
+        let folder = try XCTUnwrap(reload.makePluginsFolder())
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertTrue(folder.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "reload/init.lua").path))
+    }
+
     func testNewWorktreeFolderChosen() async {
         let models = await prepared(.newWorktreeFolderChosen)
         XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })

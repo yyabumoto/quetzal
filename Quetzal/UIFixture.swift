@@ -65,6 +65,13 @@ struct UIFixture: Equatable {
         case textWidthWide = "text-width-wide"
         case textWidthFull = "text-width-full"
         case pluginAlert = "plugin-alert"
+        case settingsPluginsEmpty = "settings-plugins-empty"
+        case settingsPluginsLoaded = "settings-plugins-loaded"
+        case settingsPluginsFailed = "settings-plugins-failed"
+        case settingsPluginsKeyLeftOut = "settings-plugins-key-left-out"
+        case settingsPluginsLoading = "settings-plugins-loading"
+        case settingsPluginsFolderUnreadable = "settings-plugins-folder-unreadable"
+        case settingsPluginsReload = "settings-plugins-reload"
     }
 
     enum Appearance: String, CaseIterable {
@@ -335,7 +342,8 @@ struct UIFixture: Equatable {
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
              .claudeCodeSetup:
             return []
-        case .pluginAlert:
+        case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
+             .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload:
             return []
         case .claudeCodeRunning:
             return [(Self.message, FixtureTurn(reply: Self.copyReply, holds: true))]
@@ -372,7 +380,11 @@ struct UIFixture: Equatable {
     /// The scenarios that show the content of the Settings window.
     var showsSettings: Bool {
         [.settings, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree].contains(scenario)
+            || settingsTab == .plugins
     }
+
+    /// The tab that Settings shows first.
+    var settingsTab: SettingsTab { pluginList != nil || scenario == .settingsPluginsReload ? .plugins : .general }
 
     /// The provider the setup screen shows first.
     var startProvider: Provider { scenario == .claudeCodeSetup ? .claudeCode : .codex }
@@ -401,6 +413,100 @@ struct UIFixture: Equatable {
         PluginPosition(file: NSHomeDirectory() + "/.quetzal/plugins/\(plugin)/init.lua", line: line)
     }
     static let pluginFailure = PluginFailure(position: pluginPosition("review", line: 3), message: "<name> expected near '='")
+
+    /// What the Plugins tab shows instead of loaded plugins. nil in the scenarios that don't show it, and in
+    /// settings-plugins-reload, which loads a plugin.
+    var pluginList: PluginList? {
+        switch scenario {
+        case .settingsPluginsEmpty: PluginList()
+        case .settingsPluginsLoaded: PluginList(plugins: Self.manyPlugins)
+        case .settingsPluginsFailed:
+            PluginList(plugins: [Self.notesPlugin, PluginStatus(name: "review", state: .failed(Self.pluginFailure))])
+        case .settingsPluginsKeyLeftOut: PluginList(plugins: Self.pluginsWithTheSameKey)
+        case .settingsPluginsLoading: PluginList(plugins: [PluginStatus(name: "index", state: .loading), Self.notesPlugin])
+        case .settingsPluginsFolderUnreadable:
+            PluginList(folderError: CocoaError(.fileReadNoPermission).localizedDescription)
+        default: nil
+        }
+    }
+
+    private static func pluginCommand(_ id: String, _ title: String, _ keys: [PluginStatus.Key] = []) -> PluginStatus.Command {
+        PluginStatus.Command(id: CommandID(rawValue: id), title: title, keys: keys)
+    }
+
+    private static func pluginKey(_ name: String, in places: Set<KeySurface>? = nil) -> PluginStatus.Key {
+        PluginStatus.Key(stroke: KeyStroke(name: name)!, places: places)
+    }
+
+    private static let notesPlugin = PluginStatus(name: "notes", state: .loaded([
+        pluginCommand("notes.add", "Add Note", [pluginKey("cmd-shift-n"), pluginKey("n", in: [.sidebar, .transcript])]),
+        pluginCommand("notes.list", "List Notes")
+    ], conflicts: []))
+
+    /// More than fit in the tab without scrolling.
+    private static let manyPlugins = [
+        PluginStatus(name: "branches", state: .loaded([
+            pluginCommand("branches.compare", "Compare with Main", [pluginKey("cmd-shift-b")]),
+            pluginCommand("branches.clean", "Delete Merged Branches")
+        ], conflicts: [])),
+        notesPlugin,
+        PluginStatus(name: "reload", state: .loaded([
+            pluginCommand(PluginHost.reloadCommand.rawValue, "Reload Plugins", [pluginKey("cmd-shift-l")])
+        ], conflicts: [])),
+        PluginStatus(name: "review", state: .loaded([
+            pluginCommand("review.open", "Open Review", [pluginKey("cmd-shift-r")]),
+            pluginCommand("review.approve", "Approve", [pluginKey("y", in: [.approval])])
+        ], conflicts: [])),
+        PluginStatus(name: "tests", state: .loaded([
+            pluginCommand("tests.run", "Run Tests", [pluginKey("cmd-shift-t")]),
+            pluginCommand("tests.last", "Show the Last Result")
+        ], conflicts: [])),
+        PluginStatus(name: "timer", state: .loaded([
+            pluginCommand("timer.start", "Start Timer", [pluginKey("cmd-option-t")]),
+            pluginCommand("timer.stop", "Stop Timer")
+        ], conflicts: []))
+    ]
+
+    private static let pluginsWithTheSameKey = [
+        PluginStatus(name: "alpha", state: .loaded([
+            pluginCommand("alpha.archive", "Archive Session", [pluginKey("cmd-shift-r")])
+        ], conflicts: [])),
+        PluginStatus(name: "review", state: .loaded([pluginCommand("review.open", "Open Review")], conflicts: [
+            PluginKeyConflict(plugin: "review", index: 0, stroke: KeyStroke(name: "cmd-shift-r")!,
+                              commandID: CommandID(rawValue: "review.open"), position: pluginPosition("review", line: 8),
+                              holder: "alpha")
+        ]))
+    ]
+
+    /// Makes a temporary folder with a plugin whose command title counts how often it was loaded, in
+    /// settings-plugins-reload. nil in every other scenario, so none of them runs a plugin.
+    func makePluginsFolder() -> URL? {
+        guard scenario == .settingsPluginsReload else { return nil }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: "Quetzal-ui-fixture-plugins", directoryHint: .isDirectory)
+        let plugin = folder.appending(path: "reload", directoryHint: .isDirectory)
+        let code = """
+            local path = [[\(plugin.appending(path: "count").path(percentEncoded: false))]]
+            local count = 1
+            local file = io.open(path)
+            if file then
+              count = file:read("n") + 1
+              file:close()
+            end
+            file = io.open(path, "w")
+            file:write(count)
+            file:close()
+            quetzal.command("count", { title = "Loaded " .. count, run = function() end })
+            """
+        do {
+            try? files.removeItem(at: folder)
+            try files.createDirectory(at: plugin, withIntermediateDirectories: true)
+            try Data(code.utf8).write(to: plugin.appending(path: "init.lua"))
+        } catch {
+            fatalError("Can't make the fixture's plugins folder: \(error)")
+        }
+        return folder
+    }
 
     func makeSession() -> ChatSession {
         let turns = exchanges.map(\.turn) + laterTurns
@@ -501,7 +607,8 @@ struct UIFixture: Equatable {
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
              .textWidthFull, .claudeCodeSetup, .claudeCodeRunning: return []
-        case .pluginAlert: return []
+        case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
+             .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload: return []
         }
     }
 
@@ -888,7 +995,8 @@ struct UIFixture: Equatable {
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
              .claudeCodeSetup: true
-            case .pluginAlert: true
+            case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
+                 .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload: true
             case .claudeCodeRunning: session.phase == .running && session.messages.count == 2
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
@@ -1086,6 +1194,8 @@ private struct PluginAlertFixture: View {
 
 struct UIFixtureRoot: View {
     let fixture: UIFixture
+    /// nil unless the scenario loads plugins.
+    let plugins: PluginHost?
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
     @State private var repositories: RepositoryList
@@ -1099,8 +1209,9 @@ struct UIFixtureRoot: View {
     /// The repository or folder whose removal asks for confirmation.
     @State private var removing: RepositoryID?
 
-    init(fixture: UIFixture) {
+    init(fixture: UIFixture, plugins: PluginHost?) {
         self.fixture = fixture
+        self.plugins = plugins
         _session = State(initialValue: fixture.makeSession())
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _repositories = State(initialValue: fixture.makeRepositories())
@@ -1115,7 +1226,8 @@ struct UIFixtureRoot: View {
             PluginAlertFixture(appearance: fixture.appearance)
         } else if fixture.showsSettings {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
-            SettingsTabs(plugins: nil, pendingFolder: fixture.pendingFolder)
+            SettingsTabs(plugins: plugins, tab: fixture.settingsTab, pendingFolder: fixture.pendingFolder,
+                         fixtureList: fixture.pluginList)
                 // Tabs stretch in a window group's window, and the Settings window fits the tab.
                 .fixedSize()
                 .environment(repositories)

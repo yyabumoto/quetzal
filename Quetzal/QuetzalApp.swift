@@ -14,7 +14,7 @@ struct QuetzalApp: App {
 #if DEBUG
             Group {
                 if let fixture {
-                    UIFixtureRoot(fixture: fixture)
+                    UIFixtureRoot(fixture: fixture, plugins: delegate.plugins)
                 } else {
                     mainContent
                 }
@@ -67,10 +67,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ChatSession(restoring: $0, settings: .defaults(for: $0.provider), namer: .live)
         }
         let commands = commands
-        plugins = PluginHost.folder(arguments: process.arguments, environment: process.environment).map {
+        plugins = Self.pluginsFolder(for: process).map {
             PluginHost(folder: $0, registry: commands, alerts: PluginAlerts { $0.runModal() })
         }
         super.init()
+    }
+
+    private static func pluginsFolder(for process: ProcessInfo) -> URL? {
+#if DEBUG
+        if let fixture = UIFixture(arguments: process.arguments) { return fixture.makePluginsFolder() }
+#endif
+        return PluginHost.folder(arguments: process.arguments, environment: process.environment)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
