@@ -54,7 +54,7 @@ An approval in the list has these fields:
 | --- | --- |
 | `snapshot` | The identifier of these details. It changes whenever they change. |
 | `approval` | The identifier of the approval. It stays the same until the approval is answered or withdrawn, or the CLI disconnects. |
-| `title`, `details` | The text of the approval card. `details` is a list of its lines. |
+| `title`, `details` | The text of the approval card. `details` is a list of its lines. It leaves out parts of some requests, such as whether a command from Claude Code runs in the background. |
 | `canAllow` | Whether the details that allowing requires are there |
 | `kind` | The kind of request, which decides what `parameters` contains: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `execCommandApproval`, or `applyPatchApproval` from Codex, or `can_use_tool` from Claude Code |
 | `parameters` | What the CLI sent. Null and empty lists look like missing fields and empty tables. |
@@ -94,7 +94,7 @@ Every event also has these fields:
 - Text from a CLI or a model, such as `error`, `sessionName`, and the details of an approval, can contain anything. Don't put it into a shell command or a script.
 - `session-started` comes before the other events of its session. A startup that fails or is canceled has no events.
 - When a session is closed or disconnects during a response, `response-finished` comes first, with `interrupted` or `failed`, and then `session-closed`. There is only `session-closed` when the CLI hadn't started to respond.
-- An approval can be answered, withdrawn, or changed before the function runs. Its `snapshot` works with `quetzal.approval.allow` only while these details are the latest. A plugin that allows an approval does so without the user's review, so it has to check the kind of request and all of its details.
+- An approval can be answered, withdrawn, or changed before the function runs. Its `snapshot` works with `quetzal.approval.allow` only while these details are the latest. A plugin that allows an approval does so without the user's review, so it has to check `kind` and everything in `parameters` and `changes`, and leave requests with fields that it doesn't know to the user. Checking only `details` isn't enough.
 - After Close Session, every operation in the function is an error with the code `target-gone`. After a disconnect, operations work, and no approvals are left.
 - When Quetzal quits, it doesn't wait for the functions, so they may not run or may not finish.
 
