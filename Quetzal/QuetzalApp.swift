@@ -14,7 +14,7 @@ struct QuetzalApp: App {
 #if DEBUG
             Group {
                 if let fixture {
-                    UIFixtureRoot(fixture: fixture)
+                    UIFixtureRoot(fixture: fixture, plugins: delegate.plugins)
                 } else {
                     mainContent
                 }
@@ -29,19 +29,16 @@ struct QuetzalApp: App {
 #endif
         .commands {
             TerminalCommands()
-            CommandGroup(after: .appInfo) { CheckForUpdatesButton(updates: delegate.updates) }
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(updates: delegate.updates)
+                ReloadPluginsButton(plugins: delegate.plugins)
+            }
         }
         Settings {
-            SettingsView().background(alignment: .topLeading) {
-                CommandWindowAnchor(keyboard: delegate.commandKeyboard, kind: .settingsWindow) { responder in
-                    let text = responder is NSTextInputClient
-                    return KeyFocus(context: KeyContext(scene: .settingsWindow, surface: text ? .settingsField : .other,
-                                                        target: text ? .preferenceField : .none))
-                }
-                .frame(width: 0, height: 0)
-            }
-            .environment(repositories)
-            .environment(delegate.updates)
+            SettingsTabs(plugins: delegate.plugins)
+                .environment(repositories)
+                .environment(delegate.updates)
+                .environment(\.commandKeyboard, delegate.commandKeyboard)
         }
     }
 
@@ -56,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions: SessionStore
     let terminals = TerminalStore { ShellConnection() }
     let commands = CommandRegistry()
+    /// nil when no plugins are loaded.
+    let plugins: PluginHost?
     let updates = AppUpdates.forThisBuild()
     lazy var commandKeyboard = CommandKeyboard(registry: commands)
 #if DEBUG
@@ -67,12 +66,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sessions = SessionStore(index: Self.sessionIndex(arguments: process.arguments, environment: process.environment)) {
             ChatSession(restoring: $0, settings: .defaults(for: $0.provider), namer: .live)
         }
+        let commands = commands
+        plugins = Self.pluginsFolder(for: process).map {
+            PluginHost(folder: $0, registry: commands, alerts: PluginAlerts { $0.runModal() })
+        }
         super.init()
+    }
+
+    private static func pluginsFolder(for process: ProcessInfo) -> URL? {
+#if DEBUG
+        if let fixture = UIFixture(arguments: process.arguments) { return fixture.makePluginsFolder() }
+#endif
+        return PluginHost.folder(arguments: process.arguments, environment: process.environment)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         commandKeyboard.start()
         updates.start()
+        if let plugins {
+            do {
+                try commands.registerBuiltIns(CommandContribution(commands: plugins.builtInCommands))
+            } catch {
+                assertionFailure("The built-in commands are invalid: \(error)")
+            }
+            plugins.reload()
+        }
 #if DEBUG
         // An interrupted UI test run never terminates the app it launched. A fixture has nothing to save or stop, so
         // exit without the quit confirmation.

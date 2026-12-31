@@ -48,14 +48,10 @@ final class CommandKeyboard {
 
         let input = responder as? NSTextInputClient
         guard input?.hasMarkedText() != true else { return false }
-        if focus.context.surface.ownsTextInput {
-            guard input != nil else { return false }
-        } else if input != nil {
-            // An unclassified field editor still owns native input.
-            return false
-        }
-
-        return registry.route(stroke, repeating: event.isARepeat, focus: focus, in: scene)
+        // Built-in bindings leave the keys to a text responder that the scene adapter didn't classify as one, and the
+        // reverse.
+        let allowsBuiltIns = focus.context.surface.ownsTextInput == (input != nil)
+        return registry.route(stroke, repeating: event.isARepeat, focus: focus, in: scene, allowsBuiltIns: allowsBuiltIns)
     }
 }
 

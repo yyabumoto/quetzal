@@ -16,7 +16,7 @@ Quetzal derives a session name, a worktree name, and a branch name from the firs
 - Claude Code runs as `claude -p` with `--json-schema`, no tools, `--safe-mode`, `--strict-mcp-config`, and `--no-session-persistence`. `--bare` is not used because it does not read the OAuth login.
 - Codex runs as `codex exec --ephemeral` with `--output-schema`, a read-only sandbox, and hooks, plugins, and apps disabled. The user's `config.toml` is still read, so its login settings and default model apply. Quetzal lists MCP servers with `codex mcp list --json` and disables each enabled one with `-c mcp_servers.<name>.enabled=false`. Servers whose names are not made of letters, digits, `_`, and `-` are left as they are. If listing fails, naming continues without disabling servers.
 - The child process gets the same `PATH` adjustment as the session's CLI: the executable's folder is placed first.
-- **Settings** has a **Naming** section with a model for each provider. Blank or whitespace-only values use `haiku` for Claude Code and the CLI default for Codex.
+- The **General** tab of **Settings** has a **Naming** section with a model for each provider. Blank or whitespace-only values use `haiku` for Claude Code and the CLI default for Codex.
 
 ## Name formats
 
