@@ -31,11 +31,11 @@ final class ChatViewTests: XCTestCase {
     }
 
     /// Puts view in a window that isn't on screen, with settings of its own.
-    private func host(_ view: some View, width: CGFloat = 700) {
-        let window = OffScreenWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled],
+    private func host(_ view: some View, width: CGFloat = 700, height: CGFloat = 600) {
+        let window = OffScreenWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled],
                                      backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: view.frame(width: width, height: 600).defaultAppStorage(store))
+        window.contentView = NSHostingView(rootView: view.frame(width: width, height: height).defaultAppStorage(store))
         self.window = window
     }
 
@@ -752,6 +752,253 @@ final class ChatViewTests: XCTestCase {
         try await waitFor { session.phase == .ready }
         try await settle()
         XCTAssertEqual(indicators(), 0)
+        await session.close()
+    }
+
+    // MARK: Tool approvals
+
+    private func toolApproval(_ id: String, _ tool: String = "Bash", input: [String: JSON], _ extra: [String: JSON] = [:]) -> ApprovalRequest {
+        let params = ["tool_name": .string(tool), "input": .object(input), "tool_use_id": .string(id)].merging(extra) { $1 }
+        return ApprovalRequest(id: .string(id), kind: .tool, key: key(id), params: .object(params))
+    }
+
+    private func longEdit(_ id: String) -> ApprovalRequest {
+        let text = (1...40).map { "line \($0)" }.joined(separator: "\n")
+        return toolApproval(id, "Edit", input: ["file_path": .string("/w/\(id)"), "old_string": .string(text), "new_string": .string(text)])
+    }
+
+    /// The content of the approval card.
+    private var requestText: NSTextView? {
+        views(NSTextView.self, in: window?.contentView).first { !$0.isEditable }
+    }
+    private var requestScroll: NSScrollView? { requestText?.enclosingScrollView }
+    private var requestFrame: NSRect? { requestScroll.map { $0.convert($0.bounds, to: nil) } }
+    private static let lineHeight = NSLayoutManager().defaultLineHeight(for: .preferredFont(forTextStyle: .body))
+
+    func testToolApprovalCardShowsEveryFieldInItsText() async throws {
+        let approvals = try await ApprovalSession()
+        host(ChatView(session: approvals.session))
+        let request = toolApproval("a", input: ["command": .string("ls\npwd"), "description": .string("inside"), "new": .array([.null])],
+                                   ["description": .string("outside"), "other": .string("one\ntwo\n")])
+        try await approvals.emit(request)
+        try await waitFor { self.requestText != nil }
+        let text = try XCTUnwrap(requestText)
+        XCTAssertEqual(text.string, """
+        ls
+        pwd
+        inside
+        new: [null]
+        description: outside
+        tool_name: Bash
+        tool_use_id: a
+        other:
+        one
+        two
+
+        """)
+        XCTAssertTrue(text.isSelectable)
+        let storage = try XCTUnwrap(text.textStorage)
+        func look(_ part: String) throws -> (indent: CGFloat, color: NSColor?) {
+            let location = (text.string as NSString).range(of: part).location
+            let style = try XCTUnwrap(storage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertGreaterThan(style.headIndent, 0, part)
+            return (style.firstLineHeadIndent, storage.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor)
+        }
+        for name in ["new:", "description:", "other:"] {
+            let look = try look(name)
+            XCTAssertEqual(look.indent, 0, name)
+            XCTAssertEqual(look.color, .secondaryLabelColor, name)
+        }
+        for value in ["pwd", "one", "two"] {
+            let look = try look(value)
+            XCTAssertGreaterThan(look.indent, 0, value)
+            XCTAssertEqual(look.color, .labelColor, value)
+        }
+        await approvals.session.close()
+    }
+
+    func testToolApprovalContentIsAtMostTwelveLinesHighAndStartsAtItsTop() async throws {
+        let approvals = try await ApprovalSession()
+        host(ChatView(session: approvals.session))
+        for count in [1, 7] {
+            let command = (1...count).map(String.init).joined(separator: "\n")
+            let short = toolApproval("short\(count)", input: ["command": .string(command)])
+            try await approvals.emit(short)
+            try await waitFor { self.requestText != nil }
+            try await settle()
+            let scroll = try XCTUnwrap(requestScroll), document = try XCTUnwrap(scroll.documentView)
+            XCTAssertEqual(scroll.frame.height, CGFloat(count + 2) * Self.lineHeight, accuracy: Self.lineHeight / 2)
+            XCTAssertLessThanOrEqual(document.frame.height, scroll.contentView.bounds.height + 1, "Nothing is hidden.")
+            try await approvals.withdraw(short)
+            try await waitFor { self.requestText == nil }
+        }
+        try await approvals.emit(longEdit("long"))
+        try await waitFor { self.requestText != nil }
+        try await settle()
+        let scroll = try XCTUnwrap(requestScroll)
+        XCTAssertEqual(scroll.frame.height, 12 * Self.lineHeight, accuracy: 1)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height * 2)
+        XCTAssertEqual(requestText?.string.components(separatedBy: "line 40").count, 3)
+        await approvals.session.close()
+    }
+
+    func testToolApprovalCardInALowWindow() async throws {
+        for (height, scrolls) in [(380, false), (250, true)] as [(CGFloat, Bool)] {
+            let approvals = try await ApprovalSession()
+            host(ChatView(session: approvals.session), width: 520, height: height)
+            try await approvals.emit(longEdit("a"))
+            try await waitFor { self.requestText != nil }
+            try await settle()
+            let scroll = try XCTUnwrap(requestScroll), frame = try XCTUnwrap(requestFrame)
+            let card = scroll.superview?.enclosingScrollView
+            XCTAssertEqual(card != nil, scrolls, "\(height)")
+            XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
+            if let card {
+                XCTAssertEqual(card.contentView.bounds.minY, 0, accuracy: 1)
+                XCTAssertGreaterThan(try XCTUnwrap(card.documentView).frame.height, card.frame.height)
+                XCTAssertEqual(scroll.frame.height, 12 * Self.lineHeight, accuracy: 1)
+            } else {
+                XCTAssertGreaterThanOrEqual(frame.height, 3 * Self.lineHeight - 1)
+                XCTAssertLessThan(frame.maxY, height)
+                let composer = try XCTUnwrap(composerField)
+                XCTAssertGreaterThan(frame.minY, composer.convert(composer.bounds, to: nil).maxY + 20, "The buttons must fit in between.")
+                XCTAssertGreaterThan(composer.convert(composer.bounds, to: nil).minY, 0)
+            }
+            await approvals.session.close()
+        }
+    }
+
+    func testAWaitingToolApprovalStaysInPlace() async throws {
+        let (session, client) = try await showTurn(exchanges: 12)
+        try await addTools(2, named: "a", to: client)
+        client.emit(.approval(longEdit("first")))
+        try await waitFor { self.requestText != nil }
+        try await settle()
+        XCTAssertTrue(showsLastRow, "The conversation must follow its end when the card appears.")
+        try await endTools(2, named: "a", from: client)
+        let scroll = try XCTUnwrap(requestScroll), frame = try XCTUnwrap(requestFrame)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        func check(_ step: String, line: UInt = #line) async throws {
+            try await settle()
+            XCTAssertTrue(requestScroll === scroll, step, line: line)
+            XCTAssertEqual(scroll.contentView.bounds.minY, 300, accuracy: 1, step, line: line)
+            XCTAssertEqual(requestFrame, frame, step, line: line)
+        }
+        client.emit(.approval(toolApproval("second", input: ["command": .string("ls")])))
+        try await waitFor { session.approvals.count == 2 }
+        try await check("Another approval")
+        try await addTools(3, named: "b", to: client)
+        XCTAssertTrue(showsLastRow)
+        try await check("More rows")
+        try await endTools(3, named: "b", from: client)
+        client.emit(.message(key("m"), text: "One\n\nTwo\n\nThree", final: false))
+        try await check("A longer reply")
+
+        try await session.answer(session.approvals[0], allow: true).value
+        try await waitFor { self.requestText?.string.hasPrefix("ls\n") == true }
+        try await settle()
+        XCTAssertEqual(requestScroll?.contentView.bounds.minY ?? -1, 0, accuracy: 1)
+        try await session.answer(session.approvals[0], allow: true).value
+        try await waitFor { self.requestText == nil }
+        try await addTools(3, named: "c", to: client)
+        XCTAssertTrue(showsLastRow, "The conversation must follow its end after the card is gone.")
+        await session.close()
+    }
+
+    func testTheConversationFollowsItsEndWhenAnotherToolApprovalTakesThePlaceOfTheFirst() async throws {
+        let (session, client) = try await showTurn(exchanges: 12)
+        try await addTools(2, named: "a", to: client)
+        client.emit(.approval(longEdit("first")))
+        client.emit(.approval(longEdit("second")))
+        try await waitFor { session.approvals.count == 2 }
+        try await settle()
+        try await endTools(2, named: "a", from: client)
+        try await session.answer(session.approvals[0], allow: true).value
+        try await waitFor { self.requestText?.string.hasPrefix("/w/second") == true }
+        try await settle()
+        for index in 1...3 {
+            client.emit(.tool(key("b\(index)"), call("ls")))
+            try await settle()
+            XCTAssertLessThan(hiddenHeight, Self.padding + 1, "Row \(index)")
+        }
+        await session.close()
+    }
+
+    func testAnApprovalFromCodexStaysInTheConversation() async throws {
+        let approvals = try await ApprovalSession()
+        host(ChatView(session: approvals.session))
+        try await settle()
+        let before = try XCTUnwrap(conversation).frame.height
+        try await approvals.emit(ApprovalSession.request("ls"))
+        try await settle()
+        XCTAssertNil(requestText)
+        XCTAssertEqual(try XCTUnwrap(conversation).frame.height, before, accuracy: 1)
+        await approvals.session.close()
+    }
+
+    /// The buttons in the window that are enabled. SwiftUI's buttons aren't NSControls.
+    private final class EnabledButtons {
+        var ids: Set<UUID> = []
+    }
+
+    private struct RecordingStyle: PrimitiveButtonStyle {
+        let enabled: EnabledButtons
+
+        struct Recorder: View {
+            let label: PrimitiveButtonStyleConfiguration.Label
+            let enabled: EnabledButtons
+            @State private var id = UUID()
+            @Environment(\.isEnabled) private var isEnabled
+
+            var body: some View {
+                label
+                    .onChange(of: isEnabled, initial: true) { if isEnabled { enabled.ids.insert(id) } else { enabled.ids.remove(id) } }
+                    .onDisappear { enabled.ids.remove(id) }
+            }
+        }
+
+        func makeBody(configuration: Configuration) -> some View { Recorder(label: configuration.label, enabled: enabled) }
+    }
+
+    func testTheButtonsOfAToolApprovalWorkOnlyAfterADoubleClickWouldHaveEnded() async throws {
+        let interval = NSEvent.doubleClickInterval
+        try XCTSkipIf(interval <= 0, "The double-click interval is 0 here, as in a command sandbox.")
+        let approvals = try await ApprovalSession(), session = approvals.session
+        let enabled = EnabledButtons()
+        host(ChatView(session: session).buttonStyle(RecordingStyle(enabled: enabled)))
+        try await settle()
+        XCTAssertEqual(enabled.ids.count, 0, "Send is disabled without a message.")
+        /// Checks the card that shows command since at the earliest start.
+        func check(_ command: String, since start: ContinuousClock.Instant, line: UInt = #line) async throws {
+            try await waitFor { self.requestText?.string.hasPrefix(command) == true }
+            while ContinuousClock.now < start + .seconds(interval * 0.8) {
+                XCTAssertEqual(enabled.ids.count, 0, command, line: line)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await waitFor { enabled.ids.count == 2 }
+        }
+        func request(_ command: String) -> ApprovalRequest { toolApproval(command, input: ["command": .string(command)]) }
+
+        var start = ContinuousClock.now
+        try await approvals.emit(request("first"))
+        try await check("first", since: start)
+
+        // Claude Code sends the next request only after the answer.
+        try await session.answer(session.approvals[0], allow: true).value
+        XCTAssertEqual(session.approvals, [])
+        try await Task.sleep(for: .milliseconds(20))
+        start = .now
+        try await approvals.emit(request("second"))
+        try await check("second", since: start)
+
+        try await approvals.emit(request("third"))
+        try await settle()
+        XCTAssertEqual(enabled.ids.count, 2, "Another approval must not disable the buttons.")
+        start = .now
+        try await session.answer(session.approvals[0], allow: true).value
+        try await check("third", since: start)
         await session.close()
     }
 
