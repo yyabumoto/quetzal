@@ -16,6 +16,11 @@ struct PluginKeyConflict: Equatable {
     let position: PluginPosition?
     /// The plugin that has the key.
     let holder: String
+
+    var text: String {
+        let reason = "“\(stroke.name)” doesn't run “\(commandID.rawValue)”, because the plugin “\(holder)” already uses this key."
+        return [position?.text, reason].compactMap(\.self).joined(separator: "\n")
+    }
 }
 
 /// Loads the plugins in a folder and registers their commands and keys.
@@ -38,15 +43,17 @@ final class PluginHost {
 
     private let folder: URL
     private let registry: CommandRegistry
+    private let alerts: PluginAlerts
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Quetzal", category: "plugins")
     /// In the order of their names, which decides who keeps a key.
     private var plugins: [Plugin] = []
     /// Load errors and errors in commands since the last reload.
     private(set) var errors: [PluginError] = []
 
-    init(folder: URL, registry: CommandRegistry) {
+    init(folder: URL, registry: CommandRegistry, alerts: PluginAlerts) {
         self.folder = folder
         self.registry = registry
+        self.alerts = alerts
     }
 
     var conflicts: [PluginKeyConflict] { plugins.flatMap(\.conflicts) }
@@ -68,6 +75,7 @@ final class PluginHost {
             plugin.runtime?.stop()
         }
         errors = []
+        alerts.discardWaiting()
         plugins = pluginNames().map(Plugin.init)
         for plugin in plugins { load(plugin) }
     }
@@ -92,7 +100,7 @@ final class PluginHost {
             let message = "“\(plugin.name)” can't be a plugin's name. A name starts with a lowercase letter, contains only "
                 + "lowercase letters, digits, and hyphens, and isn't “quetzal”."
             let position = PluginPosition(file: folder.path(percentEncoded: false), line: nil)
-            return report(PluginFailure(position: position, message: message), of: plugin)
+            return failLoading(plugin, PluginFailure(position: position, message: message))
         }
         // The main queue keeps the order in which a plugin's thread reports.
         let runtime = PluginRuntime(folder: folder) { [weak self, weak plugin] result in
@@ -104,7 +112,9 @@ final class PluginHost {
         } failed: { [weak self, weak plugin] failure in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if let self, let plugin { self.report(failure, of: plugin) }
+                    if let self, let plugin {
+                        self.report(failure, of: plugin, alert: .commandFailed(of: plugin.name, failure))
+                    }
                 }
             }
         }
@@ -120,7 +130,7 @@ final class PluginHost {
         guard let index = plugins.firstIndex(where: { $0 === plugin }) else { return }
         switch result {
         case .failure(let failure):
-            report(failure, of: plugin)
+            failLoading(plugin, failure)
         case .success(let definitions):
             plugin.definitions = definitions
             // The registry gives a key to the plugin registered first, so the later-named ones go after this one.
@@ -164,7 +174,7 @@ final class PluginHost {
             case .binding(let index): definitions.keys[index].position
             case .owner, nil: nil
             }
-            report(PluginFailure(position: position, message: failure?.error.message ?? error.localizedDescription), of: plugin)
+            failLoading(plugin, PluginFailure(position: position, message: failure?.error.message ?? error.localizedDescription))
         }
     }
 
@@ -173,13 +183,19 @@ final class PluginHost {
         CommandID(rawValue: name.hasPrefix(CommandOwner.builtIn.namespace + ".") ? name : "\(plugin.name).\(name)")
     }
 
-    private func report(_ failure: PluginFailure, of plugin: Plugin) {
+    private func failLoading(_ plugin: Plugin, _ failure: PluginFailure) {
+        report(failure, of: plugin, alert: .loadingFailed(plugin.name, failure))
+    }
+
+    private func report(_ failure: PluginFailure, of plugin: Plugin, alert: PluginAlert) {
         guard plugins.contains(where: { $0 === plugin }) else { return }
+        alerts.show(alert)
         errors.append(PluginError(plugin: plugin.name, failure: failure))
         logger.error("\(plugin.name, privacy: .public): \(Self.describe(failure.position), privacy: .public)\(failure.message, privacy: .public)")
     }
 
     private func report(_ conflict: PluginKeyConflict) {
+        alerts.show(.keyLeftOut(conflict))
         logger.warning("\(conflict.plugin, privacy: .public): \(Self.describe(conflict.position), privacy: .public)“\(conflict.holder, privacy: .public)” already has the key “\(conflict.stroke.name, privacy: .public)”")
     }
 

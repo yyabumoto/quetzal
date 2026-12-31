@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let commands = commands
         plugins = PluginHost.folder(arguments: process.arguments, environment: process.environment).map {
-            PluginHost(folder: $0, registry: commands)
+            PluginHost(folder: $0, registry: commands, alerts: PluginAlerts { $0.runModal() })
         }
         super.init()
     }

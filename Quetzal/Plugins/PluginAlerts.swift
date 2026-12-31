@@ -15,6 +15,29 @@ struct PluginAlert: Equatable {
     }
 }
 
+extension PluginAlert {
+    static func loadingFailed(_ plugin: String, _ failure: PluginFailure) -> Self {
+        Self(title: "Couldn't load the plugin “\(plugin)”", message: shortened(failure.text))
+    }
+
+    static func commandFailed(of plugin: String, _ failure: PluginFailure) -> Self {
+        Self(title: "A command of the plugin “\(plugin)” failed", message: shortened(failure.text))
+    }
+
+    static func keyLeftOut(_ conflict: PluginKeyConflict) -> Self {
+        Self(title: "The plugin “\(conflict.plugin)” can't use a key", message: shortened(conflict.text))
+    }
+
+    /// Up to 20 lines and 1,000 characters. An alert grows with its message, and a longer one could put its button
+    /// outside the screen.
+    private static func shortened(_ message: String) -> String {
+        let start = message.prefix(1000)
+        let lineEnds = start.indices.filter { start[$0].isNewline }
+        let shown = lineEnds.count < 20 ? start : start[..<lineEnds[19]]
+        return shown.endIndex == message.endIndex ? message : shown + "…"
+    }
+}
+
 /// Shows alerts one after another, also when no window is open.
 final class PluginAlerts {
     private let present: (PluginAlert) -> Void

@@ -7,6 +7,7 @@ final class PluginHostTests: XCTestCase {
     private var folder: URL { root.appending(path: "plugins", directoryHint: .isDirectory) }
     private var registry: CommandRegistry!
     private var host: PluginHost!
+    private var alerts: [PluginAlert] = []
     private let scene = CommandScene(.mainWindow)
 
     override func setUp() async throws {
@@ -14,7 +15,7 @@ final class PluginHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data().write(to: URL(filePath: holdFile))
         registry = CommandRegistry()
-        host = PluginHost(folder: folder, registry: registry)
+        host = makeHost(folder)
         try registry.registerBuiltIns(CommandContribution(commands: host.builtInCommands))
     }
 
@@ -22,6 +23,11 @@ final class PluginHostTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
         // Ends the threads of the plugins that are still loaded.
         host.reload()
+    }
+
+    /// Records the alerts instead of showing them.
+    private func makeHost(_ folder: URL) -> PluginHost {
+        PluginHost(folder: folder, registry: registry, alerts: PluginAlerts { [weak self] in self?.alerts.append($0) })
     }
 
     func testCommandAndKeyWorkAfterLoading() async throws {
@@ -137,6 +143,79 @@ final class PluginHostTests: XCTestCase {
         invoke("review.run")
         try await waitUntil { self.host.errors.count == 1 }
         XCTAssertEqual(try log(), "started\nfinished\nstarted\nfinished\n")
+        try await waitUntil { !self.alerts.isEmpty }
+        XCTAssertEqual(alerts.count, 1, "The former copy's error has no alert.")
+    }
+
+    func testEachPluginThatFailsToLoadHasItsOwnAlert() async throws {
+        try write("a", "local = 1")
+        try FileManager.default.createDirectory(at: folder.appending(path: "b"), withIntermediateDirectories: true)
+        host.reload()
+        try await waitUntil { self.alerts.count == 2 }
+        // The two load at the same time, so either can fail first.
+        XCTAssertEqual(alerts.sorted { $0.title < $1.title }, [
+            PluginAlert(title: "Couldn't load the plugin “a”", message: "\(position("a", 1).file), line 1\n<name> expected near '='"),
+            PluginAlert(title: "Couldn't load the plugin “b”", message: "\(position("b", nil).file)\ninit.lua is missing")
+        ])
+    }
+
+    func testErrorInACommandHasAnAlert() async throws {
+        try write("review", command("run", "error('broken')"))
+        host.reload()
+        try await waitUntil { self.registered("review") }
+        invoke("review.run")
+        invoke("review.run")
+        try await waitUntil { self.alerts.count == 2 }
+        let alert = PluginAlert(title: "A command of the plugin “review” failed",
+                                message: "\(position("review", 1).file), line 1\nbroken")
+        XCTAssertEqual(alerts, [alert, alert])
+    }
+
+    func testAReservedKeysAlertNamesTheKeyInTheUsualOrder() async throws {
+        try write("review", "\(command("run", ""))\nquetzal.key('shift-cmd-z', 'run')")
+        host.reload()
+        try await waitUntil { !self.alerts.isEmpty }
+        XCTAssertEqual(alerts.first?.message, "\(position("review", 2).file), line 2\n"
+                       + "The key “cmd-shift-z” is reserved in at least one of its places.")
+    }
+
+    func testAlertMessageLeavesOutWhatErrorsLack() {
+        XCTAssertEqual(PluginFailure(position: nil, message: "not enough memory").text, "not enough memory")
+        XCTAssertEqual(PluginPosition(file: NSHomeDirectory() + "/.quetzal/plugins/a/init.lua", line: 3).text,
+                       "~/.quetzal/plugins/a/init.lua, line 3")
+    }
+
+    func testLongAlertMessagesAreShortened() {
+        func message(_ text: String) -> String {
+            PluginAlert.loadingFailed("a", PluginFailure(position: nil, message: text)).message
+        }
+        let lines = Array(repeating: "line", count: 20).joined(separator: "\n")
+        XCTAssertEqual(message(lines), lines)
+        XCTAssertEqual(message(lines + "\nmore"), lines + "…")
+        let characters = String(repeating: "é", count: 1000)
+        XCTAssertEqual(message(characters), characters)
+        XCTAssertEqual(message(characters + "é"), characters + "…")
+    }
+
+    func testAKeyConflictHasOneAlertUntilTheNextReload() async throws {
+        let key = "quetzal.key('shift-cmd-r', 'run')"
+        try write("a", waitForRelease)
+        try write("b", "\(command("run", ""))\n\(key)")
+        try write("c", "\(command("run", ""))\n\(key)")
+        host.reload()
+        try await waitUntil { !self.alerts.isEmpty }
+        let alert = PluginAlert(title: "The plugin “c” can't use a key", message: "\(position("c", 2).file), line 2\n"
+            + "“cmd-shift-r” doesn't run “c.run”, because the plugin “b” already uses this key.")
+        XCTAssertEqual(alerts, [alert])
+
+        // Once a has loaded, b and c are registered again with the same conflict.
+        try release()
+        try await waitUntil { self.registered("a") }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(alerts, [alert])
+        host.reload()
+        try await waitUntil { self.alerts.count == 2 }
+        XCTAssertEqual(alerts, [alert, alert])
     }
 
     func testEachLoadErrorFailsOnlyItsPlugin() async throws {
@@ -180,7 +259,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: short) }
         try FileManager.default.createDirectory(at: short.appending(path: "a"), withIntermediateDirectories: true)
         try "\n\nlocal = 1".write(to: short.appending(path: "a/init.lua"), atomically: true, encoding: .utf8)
-        let host = PluginHost(folder: short, registry: registry)
+        let host = makeHost(short)
         host.reload()
         try await waitUntil { host.errors.count == 1 }
         XCTAssertEqual(host.errors.first?.failure.position?.line, 3)
@@ -246,10 +325,15 @@ final class PluginHostTests: XCTestCase {
         invoke("c.run")
         try await waitForLog("b\na\nc\n")
         XCTAssertEqual(host.errors, [])
+        try await waitUntil { self.alerts.count == 3 }
+        XCTAssertEqual(alerts.map(\.title), ["c", "b", "c"].map { "The plugin “\($0)” can't use a key" })
+        for (alert, holder) in zip(alerts, ["b", "a", "a"]) {
+            XCTAssertTrue(alert.message.contains("the plugin “\(holder)” already uses this key"), alert.message)
+        }
     }
 
     func testMissingPluginsFolderHasNoPlugins() {
-        let host = PluginHost(folder: root.appending(path: "nothing"), registry: registry)
+        let host = makeHost(root.appending(path: "nothing"))
         host.reload()
         XCTAssertEqual(host.errors, [])
     }

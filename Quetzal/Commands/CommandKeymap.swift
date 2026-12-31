@@ -51,8 +51,9 @@ nonisolated struct KeyStroke: Hashable, Sendable {
         return Self.modifierNames.filter { modifiers.contains($0.modifier) }.map { $0.name + "-" }.joined() + (key ?? character)
     }
 
+    /// In the order that name writes them.
     private static let modifierNames: [(name: String, modifier: Modifiers)] = [
-        ("ctrl", .control), ("option", .option), ("shift", .shift), ("cmd", .command)
+        ("cmd", .command), ("option", .option), ("shift", .shift), ("ctrl", .control)
     ]
     private static let keyNames: [String: Base] = [
         "return": .return, "escape": .escape, "up": .up, "down": .down, "left": .left, "right": .right,

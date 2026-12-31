@@ -396,6 +396,12 @@ struct UIFixture: Equatable {
         [.settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing].contains(scenario)
     }
 
+    /// A position in a plugin's file in the home folder. Never read, so the file doesn't have to exist.
+    static func pluginPosition(_ plugin: String, line: Int?) -> PluginPosition {
+        PluginPosition(file: NSHomeDirectory() + "/.quetzal/plugins/\(plugin)/init.lua", line: line)
+    }
+    static let pluginFailure = PluginFailure(position: pluginPosition("review", line: 3), message: "<name> expected near '='")
+
     func makeSession() -> ChatSession {
         let turns = exchanges.map(\.turn) + laterTurns
         let disconnect = scenario == .errorNotice ? CodexFailure.disconnected.message : nil
@@ -1040,10 +1046,9 @@ private struct PluginAlertFixture: View {
     let appearance: UIFixture.Appearance
     @Environment(\.dismissWindow) private var dismissWindow
 
-    private static let first = PluginAlert(title: "Couldn't load the plugin “review”",
-                                           message: "~/.quetzal/plugins/review/init.lua, line 3\n<name> expected near '='")
-    private static let second = PluginAlert(title: "Couldn't load the plugin “notes”",
-                                            message: "~/.quetzal/plugins/notes/init.lua\ninit.lua is missing")
+    private static let first = PluginAlert.loadingFailed("review", UIFixture.pluginFailure)
+    private static let second = PluginAlert.loadingFailed("notes", PluginFailure(
+        position: UIFixture.pluginPosition("notes", line: nil), message: "init.lua is missing"))
 
     var body: some View {
         Text("Closing this window")
