@@ -91,7 +91,7 @@ final class PluginHost {
         ) { [weak self] _, _ in
             guard let self else { return .unavailable(.staleTarget) }
             reload()
-            return .performed
+            return .performed()
         })]
     }
 
@@ -157,6 +157,12 @@ final class PluginHost {
                     }
                 }
             }
+        } invoke: { [weak self, weak plugin] operation in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let self, let plugin { self.perform(operation, for: plugin) }
+                }
+            }
         }
         plugin.runtime = runtime
         runtime.start()
@@ -186,14 +192,14 @@ final class PluginHost {
         let commands = definitions.commands.map { command in
             RegisteredCommand(CommandDefinition<NoArguments>(
                 id: CommandID(rawValue: "\(plugin.name).\(command.name)"), title: command.title, scene: .application
-            ) { _, _ in
-                runtime.call(command.function)
-                return .scheduled
+            ) { _, context in
+                runtime.call(PluginCall(function: command.function, scene: context.scene, conversation: context.conversation))
+                return .scheduled(nil)
             })
         }
         let bindings = definitions.keys.map { key in
             KeyBinding(key.stroke, scope: KeyScope(scenes: [.mainWindow, .settingsWindow], surfaces: key.places),
-                       command: Self.commandID(key.command, in: plugin)) { _ in NoArguments() }
+                       command: Self.commandID(key.command, in: plugin), converting: key.arguments)
         }
         do {
             let previous = plugin.conflicts
@@ -218,9 +224,57 @@ final class PluginHost {
         }
     }
 
+    /// Runs a built-in command for a call of plugin, and ends the call's wait when the command has finished.
+    private func perform(_ operation: PluginOperation, for plugin: Plugin) {
+        // A reload has already ended the wait of a former copy.
+        guard let runtime = plugin.runtime, plugins.contains(where: { $0 === plugin }) else { return }
+        guard Self.isBuiltIn(operation.command) else {
+            return runtime.finish(.failure(PluginInvocationError(
+                code: .unknownCommand,
+                message: "“\(operation.command)” isn't a built-in command. ctx:invoke runs only commands that start with "
+                    + "“\(CommandOwner.builtIn.namespace).”. Call the plugin's own functions directly."
+            )))
+        }
+        let scene = operation.call.scene
+        // Registering the plugin again ends its former invokers, so each operation gets a new one.
+        guard let invoker = registry.invoker(for: plugin.owner, in: scene) else {
+            let reason: CommandUnavailableReason = scene.isLive ? .staleRegistration : .staleScene
+            return runtime.finish(.failure(Self.error(reason)))
+        }
+        switch invoker.invoke(CommandID(rawValue: operation.command), converting: operation.arguments,
+                              conversation: .captured(operation.call.conversation)) {
+        case .performed(let result): runtime.finish(.success(result))
+        case .scheduled(let task?): Task { runtime.finish(await task.result.mapError(Self.error)) }
+        case .scheduled(nil): runtime.finish(.success(.null))
+        case .cancelled: runtime.finish(.failure(Self.error(CancellationError())))
+        case .unavailable(let reason): runtime.finish(.failure(Self.error(reason)))
+        case .invalidArguments(let reason):
+            runtime.finish(.failure(PluginInvocationError(code: .invalidArguments, message: reason)))
+        case .unknownCommand:
+            runtime.finish(.failure(PluginInvocationError(code: .unknownCommand,
+                                                          message: "There is no command “\(operation.command)”.")))
+        }
+    }
+
+    private static func error(_ error: any Error) -> PluginInvocationError {
+        switch error {
+        case let reason as CommandUnavailableReason:
+            let code: PluginInvocationError.Code = switch reason {
+            case .disabled, .noConversation, .wrongScene: .unavailable
+            case .staleScene, .staleConversation, .staleTarget: .targetGone
+            case .staleRegistration: .reloaded
+            }
+            return PluginInvocationError(code: code, message: reason.message)
+        case is CancellationError: return PluginInvocationError(code: .cancelled, message: "The command was canceled.")
+        default: return PluginInvocationError(code: .failed, message: error.localizedDescription)
+        }
+    }
+
+    private static func isBuiltIn(_ name: String) -> Bool { name.hasPrefix(CommandOwner.builtIn.namespace + ".") }
+
     /// A name that starts with `quetzal.` is a built-in command. Any other is the plugin's own.
     private static func commandID(_ name: String, in plugin: Plugin) -> CommandID {
-        CommandID(rawValue: name.hasPrefix(CommandOwner.builtIn.namespace + ".") ? name : "\(plugin.name).\(name)")
+        CommandID(rawValue: isBuiltIn(name) ? name : "\(plugin.name).\(name)")
     }
 
     private func failLoading(_ plugin: Plugin, _ failure: PluginFailure) {

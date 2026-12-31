@@ -75,6 +75,7 @@
 ## Approve requests and handle disconnects
 
 - Each approval request from the CLI appears in its own card below the conversation. The card shows the operation and any targets or reasons provided by the CLI. Use **Allow** or **Decline** to respond. **Allow** is disabled when required details are missing. If the details change after the card is displayed, the user must review the updated request before allowing it.
+- [Plugins](plugins.md#built-in-commands) can answer approvals too. The buttons on the card invoke the same commands, and **Allow** passes the identifier of the details that the card shows. A card disappears when a plugin answers its request. When an answer from the card fails, the reason appears in red above the composer. When a plugin's fails, only the plugin gets the reason.
 - If the CLI disconnects, Quetzal adds the reason to the end of the conversation as a session notice, removes the approval cards, and keeps the composer and its text. Above the composer it says "The CLI disconnected. Sending a message resumes this session." Sending a message [resumes the session](#save-and-resume-sessions).
 
 ## Quit

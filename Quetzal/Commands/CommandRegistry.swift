@@ -33,38 +33,85 @@ enum CommandSceneKind: CaseIterable, Hashable, Sendable {
     func runs(in scene: Self) -> Bool { self == .application || self == scene }
 }
 
+/// The session that a command acts on. It is gone once the session is closed, also when it is resumed later.
+struct CommandConversation {
+    let session: ChatSession
+    private let lifetime: UUID
+
+    init(_ session: ChatSession) {
+        self.session = session
+        lifetime = session.lifetime
+    }
+
+    var isLive: Bool { session.lifetime == lifetime }
+}
+
 @MainActor
 final class CommandScene {
     let id = UUID()
     let kind: CommandSceneKind
     private(set) var isLive = true
+    private let shownConversation: () -> CommandConversation?
 
-    init(_ kind: CommandSceneKind) {
+    init(_ kind: CommandSceneKind, conversation: @escaping () -> CommandConversation? = { nil }) {
         self.kind = kind
+        shownConversation = conversation
     }
+
+    /// The conversation that the scene shows now.
+    var conversation: CommandConversation? { isLive ? shownConversation() : nil }
 
     func invalidate() { isLive = false }
 }
 
-enum CommandUnavailableReason: Equatable {
-    case staleRegistration, staleScene, wrongScene, staleTarget
+/// Which conversation an invocation acts on.
+enum ConversationSource {
+    /// The one that the scene shows.
+    case shown
+    /// One captured before. nil when there was none, even if the scene shows one now.
+    case captured(CommandConversation?)
+
+    fileprivate var isStale: Bool {
+        if case .captured(let conversation?) = self { !conversation.isLive } else { false }
+    }
+}
+
+/// The task of a scheduled command throws it when what the command acts on is gone by then.
+nonisolated enum CommandUnavailableReason: Error, Equatable {
+    case staleRegistration, staleScene, staleConversation, wrongScene, noConversation, staleTarget
     case disabled(String)
+
+    var message: String {
+        switch self {
+        case .staleRegistration: "The command was removed or registered again."
+        case .staleScene: "The window was closed."
+        case .staleConversation: "The session was closed."
+        case .wrongScene: "The command doesn't run in this window."
+        case .noConversation: "The command needs a session, and none was shown."
+        case .staleTarget: "What the command acts on has changed or no longer exists."
+        case .disabled(let reason): reason
+        }
+    }
 }
 
 enum CommandAvailability: Equatable {
     case available
     case unavailable(CommandUnavailableReason)
-    case invalidArguments, unknownCommand
+    case invalidArguments(String), unknownCommand
 }
 
 enum CommandStart: Equatable {
-    case performed, scheduled, cancelled
+    /// The command has finished. null when it has no result.
+    case performed(JSON = .null)
+    /// The task produces the result. nil when nothing can wait for it, as for a plugin's command.
+    case scheduled(Task<JSON, any Error>?)
+    case cancelled
     case unavailable(CommandUnavailableReason)
-    case invalidArguments, unknownCommand
+    case invalidArguments(String), unknownCommand
 }
 
 /// The arguments of a command that takes none.
-nonisolated struct NoArguments: Hashable, Sendable {}
+nonisolated struct NoArguments: Codable, Hashable, Sendable {}
 
 struct CommandInvocation<Arguments: Sendable> {
     let id: CommandID
@@ -73,6 +120,7 @@ struct CommandInvocation<Arguments: Sendable> {
 
 struct CommandContext {
     let scene: CommandScene
+    let conversation: CommandConversation?
     let invoker: CommandInvoker
 }
 
@@ -80,7 +128,10 @@ struct CommandDefinition<Arguments: Sendable> {
     let id: CommandID
     let title: String
     let scene: CommandSceneKind
-    var validate: @MainActor (Arguments) -> Bool = { _ in true }
+    /// Whether the command is unavailable without a conversation in its context.
+    var needsConversation = false
+    /// Says what is wrong with the arguments. nil when they are valid.
+    var validate: @MainActor (Arguments) -> String? = { _ in nil }
     var isTargetLive: @MainActor (Arguments, CommandContext) -> Bool = { _, _ in true }
     var availability: @MainActor (Arguments, CommandContext) -> CommandAvailability = { _, _ in .available }
     let perform: @MainActor (Arguments, CommandContext) -> CommandStart
@@ -92,16 +143,31 @@ struct RegisteredCommand {
     let title: String
     let scene: CommandSceneKind
     let argumentType: ObjectIdentifier
+    /// Converts arguments to the command's type and validates them.
+    let convert: (JSON) throws(CommandArgumentError) -> any Sendable
     fileprivate let prepare: (any Sendable, CommandContext) -> PreparedCommand
 
-    init<Arguments>(_ definition: CommandDefinition<Arguments>) {
+    /// Arguments is Codable so that a plugin can give them as a table. Declare it nonisolated, or its conformance belongs
+    /// to the main actor.
+    init<Arguments: Codable & Sendable>(_ definition: CommandDefinition<Arguments>) {
         id = definition.id
         title = definition.title
         scene = definition.scene
         argumentType = ObjectIdentifier(Arguments.self)
+        convert = { json throws(CommandArgumentError) in
+            let arguments = try CommandArguments.decode(Arguments.self, from: json)
+            if let problem = definition.validate(arguments) { throw CommandArgumentError(reason: problem) }
+            return arguments
+        }
         prepare = { value, context in
-            guard let arguments = value as? Arguments, definition.validate(arguments) else {
-                return PreparedCommand(availability: .invalidArguments)
+            guard let arguments = value as? Arguments else {
+                return PreparedCommand(availability: .invalidArguments(wrongArgumentType))
+            }
+            if let problem = definition.validate(arguments) {
+                return PreparedCommand(availability: .invalidArguments(problem))
+            }
+            guard !definition.needsConversation || context.conversation != nil else {
+                return PreparedCommand(availability: .unavailable(.noConversation))
             }
             guard definition.isTargetLive(arguments, context) else {
                 return PreparedCommand(availability: .unavailable(.staleTarget))
@@ -113,6 +179,8 @@ struct RegisteredCommand {
     }
 }
 
+private let wrongArgumentType = "The arguments don't have the type that the command takes."
+
 @MainActor
 private struct PreparedCommand {
     let availability: CommandAvailability
@@ -122,7 +190,7 @@ private struct PreparedCommand {
         switch availability {
         case .available: return perform?() ?? .unavailable(.staleTarget)
         case .unavailable(let reason): return .unavailable(reason)
-        case .invalidArguments: return .invalidArguments
+        case .invalidArguments(let reason): return .invalidArguments(reason)
         case .unknownCommand: return .unknownCommand
         }
     }
@@ -145,7 +213,9 @@ struct KeyBindingConflict {
 nonisolated enum CommandRegistrationError: Error, Equatable {
     case invalidOwner(CommandOwner), duplicateOwner(CommandOwner), invalidID(CommandID), emptyTitle(CommandID)
     case duplicateCommand(CommandID), unknownBindingCommand(CommandID), foreignBindingCommand(CommandID)
-    case wrongBindingArguments(CommandID), invalidScope(CommandID), invalidStroke(KeyStroke)
+    /// The text says what is wrong with them.
+    case wrongBindingArguments(CommandID, String)
+    case invalidScope(CommandID), invalidStroke(KeyStroke)
     case reservedStroke(KeyStroke), conflictingStroke(KeyStroke)
 
     var message: String {
@@ -159,7 +229,8 @@ nonisolated enum CommandRegistrationError: Error, Equatable {
         case .duplicateCommand(let id): "The command “\(id.rawValue)” is defined twice."
         case .unknownBindingCommand(let id): "There is no command “\(id.rawValue)” for this key."
         case .foreignBindingCommand(let id): "A key can't run “\(id.rawValue)”, because another contribution defines it."
-        case .wrongBindingArguments(let id): "The key's arguments don't fit the command “\(id.rawValue)”."
+        case .wrongBindingArguments(let id, let reason):
+            "The key's arguments don't fit the command “\(id.rawValue)”. \(reason)"
         case .invalidScope(let id): "The command “\(id.rawValue)” doesn't run in any of the places of its key."
         case .invalidStroke(let stroke): "“\(stroke.name)” isn't a key."
         case .reservedStroke(let stroke): "The key “\(stroke.name)” is reserved in at least one of its places."
@@ -230,18 +301,24 @@ final class CommandRegistry {
         var proposedBindings = bindings
         var conflicts: [KeyBindingConflict] = []
         var own: [(stroke: KeyStroke, contexts: [KeyContext])] = []
-        for (index, binding) in contribution.bindings.enumerated() {
+        for (index, contributed) in contribution.bindings.enumerated() {
             func failure(_ error: CommandRegistrationError) -> CommandRegistrationFailure {
                 CommandRegistrationFailure(error: error, part: .binding(index))
             }
-            guard let command = proposed[binding.commandID] else {
-                throw failure(.unknownBindingCommand(binding.commandID))
+            guard let command = proposed[contributed.commandID] else {
+                throw failure(.unknownBindingCommand(contributed.commandID))
             }
             guard command.owner == owner || command.owner == .builtIn else {
-                throw failure(.foreignBindingCommand(binding.commandID))
+                throw failure(.foreignBindingCommand(contributed.commandID))
+            }
+            let binding: KeyBinding
+            do {
+                binding = try contributed.converted(for: command.definition)
+            } catch {
+                throw failure(.wrongBindingArguments(contributed.commandID, error.reason))
             }
             guard command.definition.argumentType == binding.argumentType else {
-                throw failure(.wrongBindingArguments(binding.commandID))
+                throw failure(.wrongBindingArguments(binding.commandID, wrongArgumentType))
             }
             // A focused terminal keeps every key that only a built-in binding matches.
             let scoped = KeyContext.valid.filter {
@@ -284,6 +361,11 @@ final class CommandRegistry {
         bindings.removeAll { $0.owner == owner }
     }
 
+    /// In the order of their IDs.
+    var builtInCommands: [RegisteredCommand] {
+        commands.values.filter { $0.owner == .builtIn }.map(\.definition).sorted { $0.id.rawValue < $1.id.rawValue }
+    }
+
     func title(of id: CommandID) -> String? { commands[id]?.definition.title }
 
     func isInstalled(_ binding: InstalledBinding) -> Bool {
@@ -295,39 +377,60 @@ final class CommandRegistry {
         return CommandInvoker(registry: self, scene: scene, owner: owner, instance: registration.instance)
     }
 
-    func availability<Arguments>(of invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandAvailability {
-        prepare(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene).availability
+    func availability<Arguments: Sendable>(of invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandAvailability {
+        prepare(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene,
+                conversation: .shown).availability
     }
 
-    func invoke<Arguments: Sendable>(_ invocation: CommandInvocation<Arguments>, in scene: CommandScene) -> CommandStart {
-        invoke(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene)
+    func invoke<Arguments: Sendable>(_ invocation: CommandInvocation<Arguments>, in scene: CommandScene,
+                                     conversation: ConversationSource = .shown) -> CommandStart {
+        invoke(invocation.id, arguments: invocation.arguments, type: ObjectIdentifier(Arguments.self), in: scene,
+               conversation: conversation)
     }
 
-    func invoke(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene) -> CommandStart {
-        prepare(id, arguments: arguments, type: type, in: scene).start()
+    func invoke(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene,
+                conversation: ConversationSource = .shown) -> CommandStart {
+        prepare(id, arguments: arguments, type: type, in: scene, conversation: conversation).start()
     }
 
-    fileprivate func invoke<Arguments>(
-        _ invocation: CommandInvocation<Arguments>, in scene: CommandScene, owner: CommandOwner, instance: UUID
+    /// arguments makes the arguments for the command.
+    fileprivate func invoke(
+        _ id: CommandID, in scene: CommandScene, conversation: ConversationSource, owner: CommandOwner, instance: UUID,
+        arguments: (RegisteredCommand) throws(CommandArgumentError) -> (value: any Sendable, type: ObjectIdentifier)
     ) -> CommandStart {
         guard registrations[owner]?.instance == instance else { return .unavailable(.staleRegistration) }
-        guard let command = commands[invocation.id], command.owner == owner || command.owner == .builtIn else {
+        guard !conversation.isStale else { return .unavailable(.staleConversation) }
+        guard let command = commands[id], command.owner == owner || command.owner == .builtIn else {
             return .unknownCommand
         }
-        return invoke(invocation, in: scene)
+        do {
+            let arguments = try arguments(command.definition)
+            return invoke(id, arguments: arguments.value, type: arguments.type, in: scene, conversation: conversation)
+        } catch {
+            return .invalidArguments(error.reason)
+        }
     }
 
-    private func prepare(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene) -> PreparedCommand {
+    private func prepare(_ id: CommandID, arguments: any Sendable, type: ObjectIdentifier, in scene: CommandScene,
+                         conversation source: ConversationSource) -> PreparedCommand {
         guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
+        guard !source.isStale else { return PreparedCommand(availability: .unavailable(.staleConversation)) }
+        let conversation = switch source {
+        case .shown: scene.conversation
+        case .captured(let conversation): conversation
+        }
         guard let entry = commands[id] else { return PreparedCommand(availability: .unknownCommand) }
-        guard entry.definition.argumentType == type else { return PreparedCommand(availability: .invalidArguments) }
+        guard entry.definition.argumentType == type else {
+            return PreparedCommand(availability: .invalidArguments(wrongArgumentType))
+        }
         guard entry.definition.scene.runs(in: scene.kind) else {
             return PreparedCommand(availability: .unavailable(.wrongScene))
         }
         guard let invoker = invoker(for: entry.owner, in: scene) else {
             return PreparedCommand(availability: .unavailable(.staleRegistration))
         }
-        let prepared = entry.definition.prepare(arguments, CommandContext(scene: scene, invoker: invoker))
+        let context = CommandContext(scene: scene, conversation: conversation, invoker: invoker)
+        let prepared = entry.definition.prepare(arguments, context)
         guard scene.isLive else { return PreparedCommand(availability: .unavailable(.staleScene)) }
         guard registrations[entry.owner]?.instance == invoker.instance else {
             return PreparedCommand(availability: .unavailable(.staleRegistration))
@@ -350,9 +453,23 @@ final class CommandInvoker {
         self.instance = instance
     }
 
-    func invoke<Arguments>(_ invocation: CommandInvocation<Arguments>) -> CommandStart {
+    func invoke<Arguments: Sendable>(_ invocation: CommandInvocation<Arguments>) -> CommandStart {
+        invoke(invocation.id, conversation: .shown) { _ in (invocation.arguments, ObjectIdentifier(Arguments.self)) }
+    }
+
+    /// Converts arguments to the type that the command takes.
+    func invoke(_ id: CommandID, converting arguments: JSON, conversation: ConversationSource) -> CommandStart {
+        invoke(id, conversation: conversation) { command throws(CommandArgumentError) in
+            (try command.convert(arguments), command.argumentType)
+        }
+    }
+
+    private func invoke(
+        _ id: CommandID, conversation: ConversationSource,
+        arguments: (RegisteredCommand) throws(CommandArgumentError) -> (value: any Sendable, type: ObjectIdentifier)
+    ) -> CommandStart {
         guard let scene, scene.isLive else { return .unavailable(.staleScene) }
         guard let registry else { return .unavailable(.staleRegistration) }
-        return registry.invoke(invocation, in: scene, owner: owner, instance: instance)
+        return registry.invoke(id, in: scene, conversation: conversation, owner: owner, instance: instance, arguments: arguments)
     }
 }

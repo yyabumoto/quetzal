@@ -72,7 +72,15 @@ final class ChatSession {
     private(set) var provider: Provider = .codex
     private(set) var worktree: URL?
     private(set) var messages: [Message] = []
-    private(set) var approvals: [ApprovalRequest] = []
+    private(set) var approvals: [ApprovalRequest] = [] {
+        didSet {
+            approvalSnapshots = approvals.map { request in
+                ApprovalSnapshot(request, after: approvalSnapshots.first { $0.request.id == request.id })
+            }
+        }
+    }
+    /// The latest snapshot of each pending approval, in the order of approvals.
+    private(set) var approvalSnapshots: [ApprovalSnapshot] = []
     private(set) var answering: Set<RequestID> = []
     private(set) var notice: String?
     /// Session name derived from the first message. nil until it is decided.
@@ -88,6 +96,8 @@ final class ChatSession {
     private var sendsOnlyResults = false
     var draft = ""
     @ObservationIgnored var onTitleChange: ((String?) -> Void)?
+    /// Changes when the session is closed. A disconnect and resuming after it keep it.
+    @ObservationIgnored private(set) var lifetime = UUID()
 
     @ObservationIgnored private let connect: Connect
     @ObservationIgnored private let readHistory: ReadHistory
@@ -484,24 +494,31 @@ final class ChatSession {
         }
     }
 
-    func answer(_ id: RequestID, allow: Bool, reviewed: ApprovalRequest? = nil) async {
-        guard let request = approvals.first(where: { $0.id == id }), let client,
-              !allow || request.canAllow else { return }
-        if allow, let reviewed, reviewed != request {
-            notice = "Approval details changed. Review the updated request."
-            return
-        }
-        guard answering.insert(id).inserted else { return }
+    /// Answers a pending request. The task ends when the CLI has the answer, and throws when it didn't get it. The approval
+    /// commands check the request before they call this.
+    func answer(_ request: ApprovalRequest, allow: Bool) -> Task<Void, any Error> {
+        answering.insert(request.id)
         let token = generation
-        do {
-            try await client.answer(request, allow: allow)
-            guard generation == token else { return }
-            approvals.removeAll { $0.id == id }
-        } catch {
-            guard generation == token else { return }
-            if approvals.contains(where: { $0.id == id }) { notice = error.localizedDescription }
+        let client = client
+        return Task {
+            do {
+                guard let client else { throw CommandUnavailableReason.staleTarget }
+                try await client.answer(request, allow: allow)
+                guard generation == token else { return }
+                approvals.removeAll { $0.id == request.id }
+                answering.remove(request.id)
+            } catch {
+                guard generation == token else { throw CommandUnavailableReason.staleTarget }
+                answering.remove(request.id)
+                guard approvals.contains(where: { $0.id == request.id }) else { throw CommandUnavailableReason.staleTarget }
+                throw error
+            }
         }
-        answering.remove(id)
+    }
+
+    /// Shows why the approval card's answer failed, while its request is still pending.
+    func answerFailed(_ id: RequestID, reason: String) {
+        if approvals.contains(where: { $0.id == id }) { notice = reason }
     }
 
     func interrupt() async {
@@ -528,6 +545,7 @@ final class ChatSession {
     @discardableResult
     func closeKeepingRecordImmediately() -> Task<Void, Never> {
         guard phase != .setup, phase != .connecting, isActive else { return Task {} }
+        lifetime = UUID()
         let token = UUID()
         generation = token
         historyToken = UUID()
@@ -568,6 +586,7 @@ final class ChatSession {
     /// Returns the session to setup right away and returns the task that closes the connection.
     @discardableResult
     func closeImmediately() -> Task<Void, Never> {
+        lifetime = UUID()
         generation = UUID()
         historyToken = UUID()
         cancelNaming()

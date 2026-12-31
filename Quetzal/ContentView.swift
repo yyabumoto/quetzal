@@ -88,7 +88,8 @@ struct ContentView: View {
         }
         .background(alignment: .topLeading) {
             if let commandKeyboard {
-                CommandWindowAnchor(keyboard: commandKeyboard, kind: .mainWindow, focus: commandFocus)
+                CommandWindowAnchor(keyboard: commandKeyboard, kind: .mainWindow, conversation: commandConversation,
+                                    focus: commandFocus)
                     .frame(width: 0, height: 0)
             }
         }
@@ -143,6 +144,10 @@ struct ContentView: View {
             terminals.display(nil, in: windowID)
             Task { await session.close() }
         }
+    }
+
+    private func commandConversation() -> CommandConversation? {
+        worktreeStart.selectedSession.flatMap(sessions.session).map { CommandConversation($0) }
     }
 
     private func commandFocus(_ responder: NSResponder?) -> KeyFocus? {
