@@ -3,6 +3,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var commandKeyboard: CommandKeyboard? = nil
+    @Entry var commandRegistry: CommandRegistry? = nil
 }
 
 /// Routes key-downs for registered windows. The scene adapter supplies its current phase and focused target.
