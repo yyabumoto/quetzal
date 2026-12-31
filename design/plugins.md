@@ -2,51 +2,66 @@
 
 A plugin is a Lua file that adds commands and key bindings to Quetzal. The first goal is a plugin that combines existing operations into its own command and binds a key to it.
 
-Quetzal loads plugins, runs their commands and keys, shows an alert for each error, and lists the plugins in Settings. These parts of the design aren't implemented:
+Quetzal loads plugins, runs their commands and keys, lets them invoke its built-in commands, shows an alert for each error, and lists the plugins in Settings. This part of the design isn't implemented:
 
 | Part | Issue |
 | --- | --- |
-| Invoking built-in commands with `ctx:invoke`, and keys with `arguments`. `ctx` is an empty table until then. | [#137](https://github.com/yyabumoto/quetzal/issues/137) |
 | Events with `quetzal.on` | [#139](https://github.com/yyabumoto/quetzal/issues/139) |
 
 ## Writing a plugin
 
 ```lua
--- ~/.quetzal/plugins/review/init.lua
+-- ~/.quetzal/plugins/tests/init.lua
 
--- Defines the command review.open.
-quetzal.command("open", {
-  title = "Open Review",
+-- Defines the command tests.allow.
+quetzal.command("allow", {
+  title = "Allow Test Runs",
   run = function(ctx)
     -- Waits for the operation and returns its result.
-    local draft = ctx:invoke("quetzal.example.append", { text = "Review this change" })
-
-    -- A failed operation is a Lua error. Without pcall it ends the command.
-    local ok, err = pcall(ctx.invoke, ctx, "quetzal.example.send", { revision = draft.revision })
-    if not ok and err.code ~= "unavailable" then error(err) end
+    for _, approval in ipairs(ctx:invoke("quetzal.approval.list")) do
+      if approval.canAllow and approval.details[1] == "swift test" then
+        -- A failed operation is a Lua error. Without pcall it ends the command.
+        local ok, err = pcall(ctx.invoke, ctx, "quetzal.approval.allow", { snapshot = approval.snapshot })
+        if not ok and err.code ~= "target-gone" then error(err) end
+      end
+    end
   end,
 })
 
 -- Works in the whole app.
-quetzal.key("cmd-shift-r", "open")
+quetzal.key("cmd-shift-r", "allow")
 
--- Works in the named places only, and runs a built-in command with arguments.
-quetzal.key("cmd-shift-l", "quetzal.example.append", {
-  place = { "composer", "transcript" },
-  arguments = { text = "LGTM" },
-})
-
-quetzal.on("example-finished", function(event)
-  event:invoke("quetzal.example.append", { text = event.status })
-end)
+-- Works in the named places only, and runs a built-in command.
+quetzal.key("cmd-shift-l", "quetzal.plugins.reload", { place = { "composer", "transcript" } })
 ```
 
-The `quetzal.example` commands and the event are placeholders. [#8](https://github.com/yyabumoto/quetzal/issues/8) and [#53](https://github.com/yyabumoto/quetzal/issues/53) move existing operations to commands, and #139 decides the events.
-
-- `quetzal.command`, `quetzal.key`, and `quetzal.on` work only while `init.lua` runs. Quetzal registers everything at once when the file has finished, so a plugin that fails to load registers nothing.
+- `quetzal.command` and `quetzal.key` work only while `init.lua` runs. Quetzal registers everything at once when the file has finished, so a plugin that fails to load registers nothing.
 - A key is written as modifiers (`cmd`, `option`, `shift`, `ctrl`) and a key, joined with hyphens. The key is the character that the keyboard layout produces without modifiers, or one of these names: `return`, `escape`, `up`, `down`, `left`, `right`, `page-up`, `page-down`, `home`, `end`, `backspace`, `forward-delete`, `tab`, and `space`.
-- A command name in `quetzal.key` that starts with `quetzal.` is a built-in command. Any other is the plugin's own command. A key can run a built-in command that takes no arguments, such as `quetzal.plugins.reload`.
+- A command name in `quetzal.key` that starts with `quetzal.` is a built-in command. Any other is the plugin's own command. The field `arguments`, next to `place`, has the arguments for a built-in command, as a table like the one for `ctx:invoke`. Arguments that don't fit the command fail the plugin when it loads. The plugin's own commands take none.
 - A place is `sidebar`, `composer`, `transcript`, `approval`, `read-only-text`, `settings-field`, `terminal`, or `other`. [Command registry and keymaps](commands.md) describes reserved keys, priorities, and conflicts. A reserved key fails the plugin, so a key for Escape has to name places without the composer. A plain character key also takes the character away from typing in its places. Whether that is right is up to whoever writes the plugin.
+
+## Built-in commands
+
+Plugins can invoke these commands with `ctx:invoke`, and keys can run them:
+
+| Command | Arguments | Result | Needs a conversation |
+| --- | --- | --- | --- |
+| `quetzal.plugins.reload` | None | None. The call that invokes it gets the error `reloaded`. | No |
+| `quetzal.approval.list` | None | A list of the conversation's pending approvals, in the order of their cards. It is empty when there are none. | Yes |
+| `quetzal.approval.allow` | `snapshot`: the identifier from the list | None. Waits until the CLI has the answer. | Yes |
+| `quetzal.approval.decline` | `approval`: the identifier from the list | None. Waits until the CLI has the answer. | Yes |
+
+An approval in the list has these fields:
+
+| Field | Value |
+| --- | --- |
+| `snapshot` | The identifier of these details. It changes whenever they change. |
+| `approval` | The identifier of the approval. It stays the same until the approval is answered or withdrawn, or the CLI disconnects. |
+| `title`, `details` | The text of the approval card. `details` is a list of its lines. |
+| `canAllow` | Whether the details that allowing requires are there |
+| `kind` | The kind of request, which decides what `parameters` contains: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `execCommandApproval`, or `applyPatchApproval` from Codex, or `can_use_tool` from Claude Code |
+| `parameters` | What the CLI sent. Null and empty lists look like missing fields and empty tables. |
+| `changes` | For file changes from Codex, a list of tables with `path`, `operation` (`add`, `delete`, or `update`), and, for a moved file, `destination` |
 
 ## Decisions
 
@@ -88,11 +103,26 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 ### Commands
 
 - Plugins can invoke every built-in command. `ctx:invoke` waits for an asynchronous operation to finish and returns its result.
-- `ctx` holds the window and conversation that the command was invoked in, and its operations act on those even if the user has moved on. If either is gone, the operation is an error. In Settings, on the setup screen, and without a window there is no conversation.
-- A built-in command returns the details of a pending approval and the identifier of a snapshot of them, which Quetzal keeps. Each pending request has its own latest snapshot. Reading it again returns the same identifier while the details are unchanged, so a plugin that reads them doesn't invalidate the approval card or another plugin. Allow takes the identifier, and fails when it isn't the request's latest snapshot or the request no longer equals it. The identifier stands for the reviewed details, not for the request. Details that went through Lua can't be compared, because a table has no null and doesn't tell an empty list from an empty object.
-- A failed operation raises an error with a `code` (`unknown-command`, `invalid-arguments`, `unavailable`, `target-gone`, `cancelled`, `failed`, or `reloaded`) and a `message`.
+- `ctx` holds the window and conversation that the command was invoked in, and its operations act on those even if the user has moved on, also before the command's turn comes. If either is gone, every operation is an error, also of commands that don't need a conversation. In Settings, on the setup screen, and without a window there is no conversation, and one that is shown later isn't used.
+- A conversation is gone once its session is closed: with Close Session, when its repository or folder is removed from the sidebar, and when Quetzal quits. Resuming the session later doesn't bring it back for the running call. Disconnecting and resuming after that keep it.
+- `ctx` works only while the command that got it runs, also inside coroutines of that command. A finalizer can't invoke a command while another operation is in progress.
+- Quetzal keeps a snapshot of the details of each pending approval, and `quetzal.approval.list` returns its identifier. A new snapshot replaces it when the details change, not when they are read, so a plugin that reads them doesn't invalidate the approval card or another plugin. Allow takes the identifier, and fails when it isn't the approval's latest snapshot or belongs to another conversation or connection. The identifier stands for the reviewed details, not for the request, so a former one also fails after the details have changed back. Details that went through Lua can't be compared, because a table has no null and doesn't tell an empty list from an empty object.
+- Decline takes the identifier of the approval instead, because declining needs no evidence of what was reviewed. It works after the details have changed, like the button on the card.
+- A failed operation raises an error with a `code` and a `message`, which is also its text:
+
+  | Code | Meaning |
+  | --- | --- |
+  | `unknown-command` | No built-in command has this ID |
+  | `invalid-arguments` | A field is missing, unknown, or has the wrong type, or a value can't be converted |
+  | `unavailable` | The command can't run now or in this window, or it needs a conversation and there is none |
+  | `target-gone` | The window, the conversation, or what the arguments identify is gone, or the details of the approval to allow have changed |
+  | `cancelled` | The operation was canceled |
+  | `failed` | The operation started and failed |
+  | `reloaded` | The plugins were reloaded after the command was invoked |
+
+- An error of an operation that only a plugin started doesn't appear in the conversation. If the plugin doesn't catch it, it ends the command like any other error.
 - `ctx:invoke` doesn't run plugin commands. One of the plugin's own would wait for the thread that is waiting for it. A plugin calls its own Lua functions directly.
-- Arguments are Lua tables with named fields. A missing, unknown, or mistyped field is an error, and so are functions, text that isn't UTF-8, numbers that aren't finite, lists with missing items, and tables nested more than 32 levels deep. An empty table is an empty list where a list is expected. In results, null is a missing field, or a gap in a list.
+- Arguments are Lua tables with named fields. A missing, unknown, or mistyped field is an error, and so are functions, text that isn't UTF-8, numbers that aren't finite, lists with missing items, and tables nested more than 32 levels deep. A list can't have a `nil` at its end, because Lua doesn't keep it. An empty table is an empty list where a list is expected. A whole number such as `2.0` fits an integer, and `1.5` is an error. In results, null is a missing field, or a gap in a list.
 
 ### Failures
 
@@ -152,13 +182,6 @@ The [command registry](commands.md) needs these changes for the parts that aren'
 
 | Change | Reason | Issue |
 | --- | --- | --- |
-| `CommandStart` carries a result: `performed` a value, and `scheduled` the task that produces one | It only says that a command ran, so a plugin can't use the first command's result in the second. Key routing compares these values and changes with them | #137 |
-| Built-in arguments are `Codable`, and the registry can invoke a command and create a key binding from a converted Lua value | Arguments are Swift types that the caller has to know when it is compiled | #137 |
-| `invalidArguments` carries a reason | The plugin's error has to say which argument is wrong | #137 |
-| `CommandScene` supplies the conversation that its window shows, `CommandContext` carries that conversation, and an invocation can pass a captured one instead | The context has only the scene, and no conversation | #137 |
-| Built-in commands for a conversation are defined for the application, and take the conversation from the context | A command defined for the main window can't run from an event or without a window | #53, #137 |
-| The registry lists its built-in commands | A test checks that each one's arguments convert, and the documentation lists them | #137 |
-| A built-in command returns the details of a pending approval and the identifier of a kept snapshot, and Allow takes that identifier | Allow needs evidence of what was reviewed, and the details themselves don't survive the conversion to Lua | #137 |
-| The registry's generic functions state `Arguments: Sendable` | They leave it to inference. Without whole-module optimization, as in Debug builds, generic code in another file that calls them can fail to link | #137 |
+| The commands that [#53](https://github.com/yyabumoto/quetzal/issues/53) adds for a conversation are defined for the application, and take the conversation from the context | A command defined for the main window can't run from an event or without a window | #53 |
 
 The rest fits as it is. Plugin commands return `scheduled` and run on the plugin's thread, a scene for the application covers invocations without a window, and the registry already reports key conflicts and leaves a failed contribution out. The order of the folder names and the check for calls from before a reload are up to the plugin host.
