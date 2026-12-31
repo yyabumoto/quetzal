@@ -64,6 +64,7 @@ struct UIFixture: Equatable {
         case textWidthNormal = "text-width-normal"
         case textWidthWide = "text-width-wide"
         case textWidthFull = "text-width-full"
+        case pluginAlert = "plugin-alert"
     }
 
     enum Appearance: String, CaseIterable {
@@ -334,6 +335,8 @@ struct UIFixture: Equatable {
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
              .claudeCodeSetup:
             return []
+        case .pluginAlert:
+            return []
         case .claudeCodeRunning:
             return [(Self.message, FixtureTurn(reply: Self.copyReply, holds: true))]
         case .sessionInProgress, .removeRepository:
@@ -492,6 +495,7 @@ struct UIFixture: Equatable {
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
              .textWidthFull, .claudeCodeSetup, .claudeCodeRunning: return []
+        case .pluginAlert: return []
         }
     }
 
@@ -548,7 +552,7 @@ struct UIFixture: Equatable {
     @discardableResult
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
                  sessions: SessionStore, terminals: TerminalStore) async -> SessionID? {
-        guard scenario != .noRepository, !showsSettings else { return nil }
+        guard ![.noRepository, .pluginAlert].contains(scenario), !showsSettings else { return nil }
         let deadline = ContinuousClock.now + .seconds(5)
         guard savedRepositories.isEmpty else {
             return await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
@@ -878,6 +882,7 @@ struct UIFixture: Equatable {
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
              .claudeCodeSetup: true
+            case .pluginAlert: true
             case .claudeCodeRunning: session.phase == .running && session.messages.count == 2
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
@@ -1030,6 +1035,50 @@ final class FixtureCommandConnection: TerminalConnection {
     func close() async { exit = nil }
 }
 
+/// Closes its window, then shows alerts as plugins' errors do.
+private struct PluginAlertFixture: View {
+    let appearance: UIFixture.Appearance
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    private static let first = PluginAlert(title: "Couldn't load the plugin “review”",
+                                           message: "~/.quetzal/plugins/review/init.lua, line 3\n<name> expected near '='")
+    private static let second = PluginAlert(title: "Couldn't load the plugin “notes”",
+                                            message: "~/.quetzal/plugins/notes/init.lua\ninit.lua is missing")
+
+    var body: some View {
+        Text("Closing this window")
+            .padding()
+            .task {
+                // An alert outside a window doesn't follow preferredColorScheme.
+                NSApp.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
+                dismissWindow()
+                Self.showAlerts()
+            }
+    }
+
+    /// Requests the second alert only if a main actor task and then a main queue block from another thread run while
+    /// the first one is open.
+    private static func showAlerts() {
+        let alerts = PluginAlerts { $0.runModal() }
+        alerts.show(first)
+        // Closing the window cancels the view's own task.
+        Task {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while NSApp.modalWindow == nil {
+                guard ContinuousClock.now < deadline else { return }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            DispatchQueue.global().async {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if NSApp.modalWindow != nil { alerts.show(second) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct UIFixtureRoot: View {
     let fixture: UIFixture
     @State private var session: ChatSession
@@ -1057,7 +1106,9 @@ struct UIFixtureRoot: View {
     }
 
     var body: some View {
-        if fixture.showsSettings {
+        if fixture.scenario == .pluginAlert {
+            PluginAlertFixture(appearance: fixture.appearance)
+        } else if fixture.showsSettings {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
             SettingsView(pendingFolder: fixture.pendingFolder)
                 .environment(repositories)

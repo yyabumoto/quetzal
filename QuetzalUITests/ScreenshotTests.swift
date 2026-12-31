@@ -148,6 +148,9 @@ final class ScreenshotTests: XCTestCase {
     func testModeMenuNothingChosenLight() { captureModeMenuNothingChosen("light") }
     func testModeMenuNothingChosenDark() { captureModeMenuNothingChosen("dark") }
 
+    func testPluginAlertLight() { capturePluginAlert("light") }
+    func testPluginAlertDark() { capturePluginAlert("dark") }
+
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
             [.exists(app.buttons["Open Folder…"]),
@@ -399,6 +402,15 @@ final class ScreenshotTests: XCTestCase {
             [.exists(staticText(title, in: app)), .exists(staticText(message, in: app)),
              .enabled(app.windows.firstMatch.buttons["Use Folder"]), .enabled(app.windows.firstMatch.buttons["Cancel"]),
              .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
+        }
+    }
+
+    private func capturePluginAlert(_ appearance: String) {
+        capture("plugin-alert", appearance, of: { $0.dialogs.firstMatch }) { app in
+            [.exists(staticText("Couldn't load the plugin “review”", in: app)),
+             .exists(staticText("~/.quetzal/plugins/review/init.lua, line 3\n<name> expected near '='", in: app)),
+             .enabled(app.dialogs.firstMatch.buttons["OK"]), .absent(app.staticTexts["Couldn't load the plugin “notes”"]),
+             .absent(app.staticTexts["Closing this window"])]
         }
     }
 
@@ -668,8 +680,10 @@ final class ScreenshotTests: XCTestCase {
     private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
                                       "-NSTextInsertionPointBlinkPeriodOff", "0"]
 
-    /// name is the screenshot's name, by default the scenario. menu finds a menu to open before waiting for the conditions.
+    /// name is the screenshot's name, by default the scenario. window finds the window to capture. menu finds a menu to
+    /// open before waiting for the conditions.
     private func capture(_ scenario: String, _ appearance: String, named name: String? = nil,
+                         of window: (XCUIApplication) -> XCUIElement = { $0.windows.firstMatch },
                          opening menu: ((XCUIApplication) -> XCUIElement)? = nil,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
@@ -686,7 +700,7 @@ final class ScreenshotTests: XCTestCase {
         }
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(name)-\(appearance) did not reach its final state")
-        let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
+        let (png, settled, excluded) = settledScreenshot(of: window(app), in: app, timeout: 5)
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = "\(name)-\(appearance)"
         attachment.lifetime = .keepAlways
@@ -702,9 +716,8 @@ final class ScreenshotTests: XCTestCase {
     // their frames are left out of the comparison. An indeterminate spinner can appear as an
     // activity indicator rather than a progress indicator, so both are left out.
     private func settledScreenshot(
-        of app: XCUIApplication, timeout: TimeInterval
+        of window: XCUIElement, in app: XCUIApplication, timeout: TimeInterval
     ) -> (png: Data, settled: Bool, excluded: Int) {
-        let window = app.windows.firstMatch
         // Query the spinners once: the conditions have already been met, and querying them
         // on every pass would slow each pass.
         let excluded = (app.progressIndicators.allElementsBoundByIndex

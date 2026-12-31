@@ -168,6 +168,13 @@ final class UIFixtureTests: XCTestCase {
         }
     }
 
+    func testPluginAlertLeavesModelsUntouched() async {
+        let models = await prepared(.pluginAlert)
+        XCTAssertTrue(models.repositories.entries.isEmpty)
+        XCTAssertNil(models.worktreeStart.target)
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
     func testNewWorktreeFolderChosen() async {
         let models = await prepared(.newWorktreeFolderChosen)
         XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
