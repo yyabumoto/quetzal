@@ -1,8 +1,14 @@
 # Plugins
 
-**The plugin host isn't implemented.** Quetzal loads no plugins. This page records how it is going to load and run them, and what a throwaway prototype showed. The implementation issues are [#136](https://github.com/yyabumoto/quetzal/issues/136) (loading), [#137](https://github.com/yyabumoto/quetzal/issues/137) (built-in commands), [#138](https://github.com/yyabumoto/quetzal/issues/138) (errors and Settings), and [#139](https://github.com/yyabumoto/quetzal/issues/139) (events).
-
 A plugin is a Lua file that adds commands and key bindings to Quetzal. The first goal is a plugin that combines existing operations into its own command and binds a key to it.
+
+Quetzal loads plugins and runs their commands and keys. These parts of the design aren't implemented:
+
+| Part | Issue |
+| --- | --- |
+| Invoking built-in commands with `ctx:invoke`, and keys with `arguments`. `ctx` is an empty table until then. | [#137](https://github.com/yyabumoto/quetzal/issues/137) |
+| Alerts, the **Plugins** tab in Settings, and the menu item for reloading. Errors and lost keys go to the log until then, and `quetzal.plugins.reload` runs only from a plugin's key. | [#138](https://github.com/yyabumoto/quetzal/issues/138) |
+| Events with `quetzal.on` | [#139](https://github.com/yyabumoto/quetzal/issues/139) |
 
 ## Writing a plugin
 
@@ -39,7 +45,8 @@ end)
 The `quetzal.example` commands and the event are placeholders. [#8](https://github.com/yyabumoto/quetzal/issues/8) and [#53](https://github.com/yyabumoto/quetzal/issues/53) move existing operations to commands, and #139 decides the events.
 
 - `quetzal.command`, `quetzal.key`, and `quetzal.on` work only while `init.lua` runs. Quetzal registers everything at once when the file has finished, so a plugin that fails to load registers nothing.
-- A key is written as modifiers (`cmd`, `option`, `shift`, `ctrl`) and a key, joined with hyphens. The key is the character that the keyboard layout produces without modifiers, or a name such as `return`, `escape`, or `up`.
+- A key is written as modifiers (`cmd`, `option`, `shift`, `ctrl`) and a key, joined with hyphens. The key is the character that the keyboard layout produces without modifiers, or one of these names: `return`, `escape`, `up`, `down`, `left`, `right`, `page-up`, `page-down`, `home`, `end`, `backspace`, `forward-delete`, `tab`, and `space`.
+- A command name in `quetzal.key` that starts with `quetzal.` is a built-in command. Any other is the plugin's own command. A key can run a built-in command that takes no arguments, such as `quetzal.plugins.reload`.
 - A place is `sidebar`, `composer`, `transcript`, `approval`, `read-only-text`, `settings-field`, `terminal`, or `other`. [Command registry and keymaps](commands.md) describes reserved keys, priorities, and conflicts. A reserved key fails the plugin, so a key for Escape has to name places without the composer. A plain character key also takes the character away from typing in its places. Whether that is right is up to whoever writes the plugin.
 
 ## Decisions
@@ -51,10 +58,10 @@ The `quetzal.example` commands and the event are placeholders. [#8](https://gith
 
 ### Loading
 
-- Each plugin is a folder, `~/.quetzal/plugins/<name>/`, with `init.lua` as its entry file. The folder name is the namespace, and there is no manifest, so there is one place to name a plugin. A name starts with a lowercase letter and contains lowercase letters, digits, and hyphens. `quetzal` is reserved. Dots are left out because the folder `a.b` with the command `c` and the folder `a` with the command `b.c` would define the same ID.
+- Each plugin is a folder, `~/.quetzal/plugins/<name>/`, with `init.lua` as its entry file. The folder name is the namespace, and there is no manifest, so there is one place to name a plugin. The folder can be a symbolic link. Hidden folders and files next to the plugins' folders are ignored. A name starts with a lowercase letter and contains lowercase letters, digits, and hyphens. `quetzal` is reserved. Dots are left out because the folder `a.b` with the command `c` and the folder `a` with the command `b.c` would define the same ID.
 - Plugins in an opened repository aren't loaded, because opening a repository would then run its code.
 - Plugins load when Quetzal starts, each on its own thread at the same time, so a slow one doesn't delay the windows or the others.
-- When two plugins bind the same key, the first one in the order of the folder names keeps it. The other one loads without that key, and the user is told. A plugin that finishes loading after a later-named one takes its key back: the host registers the later-named plugins again after it.
+- When two plugins bind the same key, the first one in the order of the folder names keeps it. The other one loads without that key, and the conflict is reported. A plugin that finishes loading after a later-named one takes its key back: the host registers the later-named plugins again after it.
 - Registering a plugin again invalidates the registry's invokers for it, but its running calls have to go on. The host therefore gets a new invoker for every operation, and decides whether a call is from before a reload by the loaded copy of the plugin that it belongs to.
 - A command in the menu bar and in Settings reloads all plugins. It stays available while plugins load, because an `init.lua` may never end. It removes their registrations and reads the files again, without waiting for running calls. Their Lua code can keep running in the background, but their next operation on Quetzal is an error. An operation that has already started isn't undone.
 
@@ -74,7 +81,10 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 - Operations on Quetzal run on the main actor, one at a time, while the plugin's thread waits. The state can change between two of them, so each one checks its target again.
 - The main thread never waits for a plugin's thread. This is what keeps them from deadlocking.
 - Plugins have Lua's standard library as it is. Quetzal doesn't replace, restrict, or guard its functions. What they do to the plugin, to other plugins, and to Quetzal is up to whoever writes the plugin, as in a shell configuration.
-- `require` looks in the plugin's own folder first, and then where Lua looks by default.
+- `require` looks for Lua files in the plugin's own folder first, and then where Lua looks by default.
+- Lua's sources are in `Quetzal/Lua/` and are compiled into the app. [macOS support and builds](macos-build.md) describes how to update them.
+- `PluginLua.c` raises and catches every Lua error. `PluginRuntime` owns a plugin's thread, and `PluginHost` loads, registers, and reloads the plugins on the main actor.
+- UI fixtures and unit tests don't load the user's plugins.
 
 ### Commands
 
@@ -87,16 +97,17 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 
 ### Failures
 
-- A plugin that fails to load isn't registered, and the others still load. An error while a command runs stops only that command. An alert for each plugin or error shows where and why.
-- A plugin that lost a key to another plugin is loaded. An alert and the **Plugins** tab show which plugin has the key. Registering a plugin again returns the same conflicts again, so an alert appears only for a conflict that the previous registration didn't have.
+- A plugin that fails to load isn't registered, and the others still load. An error while a command runs stops only that command. Quetzal keeps each error until the next reload, with the plugin, file, line, and message, and writes it to the log. An alert for each plugin or error is going to show where and why (#138).
+- The file and line of an error are those of the innermost Lua function that comes from a file. For a command or key that the registry rejects, they are those of the call that added it. An error without a known position, such as a memory error, has none.
+- A plugin that lost a key to another plugin is loaded. The log says which plugin has the key, and an alert and the **Plugins** tab are going to show it (#138). Registering a plugin again returns the same conflicts again, so only a conflict that the previous registration didn't have is reported. A reload reports every conflict again.
 
 ### Settings
 
-- A **Plugins** tab lists the plugins with their commands, keys, and load errors, and has buttons to reload them and to open the plugins folder. A plugin is on while its folder is there, so there is no switch.
+- Not implemented (#138): a **Plugins** tab lists the plugins with their commands, keys, and load errors, and has buttons to reload them and to open the plugins folder. A plugin is on while its folder is there, so there is no switch.
 
 ### Events
 
-- An event only notifies the plugin. Quetzal doesn't wait for the function, so a slow plugin can't delay a conversation. The function runs on the plugin's thread, in order with its commands.
+- Not implemented (#139). An event only notifies the plugin. Quetzal doesn't wait for the function, so a slow plugin can't delay a conversation. The function runs on the plugin's thread, in order with its commands.
 - `event` has the event's values and works like `ctx`, with the conversation that the event belongs to. Sessions outlive windows, so it belongs to no window.
 
 ### Compatibility
@@ -105,9 +116,7 @@ Plugins are written in Lua, and Quetzal embeds Lua 5.5 from lua.org.
 
 ## Prototype results
 
-The prototype is a command-line program with Homebrew's Lua 5.5.1 and the app's `CommandRegistry.swift` and `CommandKeymap.swift`. It loads plugins from a folder, routes their keys, invokes and removes their commands, runs sample built-in commands for them, reloads during calls that never end, and delivers events. Key events from real windows, a build inside the app, and Lua's own sources in the Xcode project weren't tried.
-
-None of the decisions had to change. These points need care:
+The prototype is a command-line program with Homebrew's Lua 5.5.1 and the app's `CommandRegistry.swift` and `CommandKeymap.swift`. It loads plugins from a folder, routes their keys, invokes and removes their commands, runs sample built-in commands for them, reloads during calls that never end, and delivers events. None of the decisions had to change. These points need care:
 
 - **Errors in Lua's C API.** Lua raises errors with `longjmp`. When a Swift function raised one, its `defer` block and the release of its objects were skipped. A small C layer has to raise and catch every error. Swift returns a status and encoded values to it, and calls only Lua functions that can't raise. Its callbacks have to be `nonisolated`.
 - **Lua's standard library.** Some functions act on the whole process. Quetzal leaves them as they are, so plugins have to take them into account:
@@ -124,17 +133,15 @@ None of the decisions had to change. These points need care:
 
 ## Changes to the command registry
 
-The [command registry](commands.md) needs these changes. The prototype worked around them outside it.
+The [command registry](commands.md) needs these changes for the parts that aren't implemented.
 
 | Change | Reason | Issue |
 | --- | --- | --- |
 | `CommandStart` carries a result: `performed` a value, and `scheduled` the task that produces one | It only says that a command ran, so a plugin can't use the first command's result in the second. Key routing compares these values and changes with them | #137 |
 | Built-in arguments are `Codable`, and the registry can invoke a command and create a key binding from a converted Lua value | Arguments are Swift types that the caller has to know when it is compiled | #137 |
 | `invalidArguments` carries a reason | The plugin's error has to say which argument is wrong | #137 |
-| `CommandScene` supplies the conversation that its window shows, `CommandContext` carries the scene and that conversation, and an invocation can pass a captured one instead | The context has only the scene's ID, and no conversation | #136 for the scene, #137 |
+| `CommandScene` supplies the conversation that its window shows, `CommandContext` carries that conversation, and an invocation can pass a captured one instead | The context has only the scene, and no conversation | #137 |
 | Built-in commands for a conversation are defined for the application, and take the conversation from the context | A command defined for the main window can't run from an event or without a window | #53, #137 |
-| Key strokes and surfaces can be created from their names | Both exist only as Swift values | #136 |
-| Registration errors have readable messages | The user sees them in alerts and Settings | #136 |
 | The registry lists its built-in commands | A test checks that each one's arguments convert, and the documentation lists them | #137 |
 | A built-in command returns the details of a pending approval and the identifier of a kept snapshot, and Allow takes that identifier | Allow needs evidence of what was reviewed, and the details themselves don't survive the conversion to Lua | #137 |
 | The registry's generic functions state `Arguments: Sendable` | They leave it to inference. Without whole-module optimization, as in Debug builds, generic code in another file that calls them can fail to link | #137 |

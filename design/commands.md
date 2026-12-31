@@ -10,6 +10,8 @@ Built-in IDs start with `quetzal.`. Other contributions use their own lowercase 
 
 An invoker retains the originating scene identity and contribution instance. Closing the scene or removing the contribution invalidates the invoker. Registering that namespace again creates a new instance.
 
+The only built-in command is `quetzal.plugins.reload`, which reloads the [plugins](plugins.md). It has no key.
+
 ## Keyboard dispatch
 
 A single-stroke binding declares its modifiers, repeat rule, and eligible scene, focus surface, phase, and target classes. A binding applies in the places of its scope where its command runs. Registration compares these places for each matching stroke. Disjoint places can share a stroke. Argument factories run after a match and can capture a stable target from the current focus.
