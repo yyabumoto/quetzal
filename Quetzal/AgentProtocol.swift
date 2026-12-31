@@ -32,9 +32,13 @@ nonisolated enum JSON: Codable, Equatable, Sendable {
     var text: String? { if case .string(let value) = self { value } else { nil } }
     subscript(key: String) -> Self { fields?[key] ?? .null }
 
-    var formatted: String {
+    var formatted: String { encoded([.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) }
+    /// On one line.
+    var compact: String { encoded([.sortedKeys, .withoutEscapingSlashes]) }
+
+    private func encoded(_ formatting: JSONEncoder.OutputFormatting) -> String {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting = formatting
         return (try? String(decoding: encoder.encode(self), as: UTF8.self)) ?? ""
     }
 }
@@ -237,6 +241,10 @@ nonisolated enum AgentEvent: Sendable {
     case started(thread: String, turn: String)
     case completed(thread: String, turn: String, status: String, error: String?)
     case message(ItemKey, text: String, final: Bool)
+    /// The whole thinking of an item so far. Replaces what was sent for the same key.
+    case thinking(ItemKey, text: String, final: Bool)
+    /// The current state of a tool call. Replaces what was sent for the same key.
+    case tool(ItemKey, ToolCall)
     case approval(ApprovalRequest)
     case resolved(thread: String, id: RequestID)
     case changes(ItemKey, [FileChange])

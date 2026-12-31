@@ -34,7 +34,9 @@ actor ClaudeCodeClient: AgentClient {
     private var settings = ModelSettings(model: nil, effort: nil)
     private var interrupted: Set<String> = []
     private var approvals: [RequestID: ApprovalRequest] = [:]
-    private var textBlocks = ClaudeTextBlocks()
+    private var blocks = ClaudeBlocks()
+    /// The tool uses of the current turn that the user declined.
+    private var declinedTools: Set<String> = []
     private var verifiedInit = false
 
     init(executable: URL, environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -273,6 +275,7 @@ actor ClaudeCodeClient: AgentClient {
         guard !allow || current == request else { throw ClaudeCodeFailure("Approval details changed. Review the updated request.") }
         let result = try current.result(allow: allow)
         approvals.removeValue(forKey: current.id)
+        if !allow { declinedTools.insert(current.key.item) }
         try await write(.object(["type": .string("control_response"), "response": .object([
             "subtype": .string("success"), "request_id": .string(id), "response": result
         ])]))
@@ -392,22 +395,35 @@ actor ClaudeCodeClient: AgentClient {
                 armStartupWatchdog()
             }
         case let .stream(event):
-            guard let turn = currentTurn, let block = textBlocks.stream(event) else { return }
-            stream.yield(.message(ItemKey(thread: sessionID, turn: turn, item: block.item), text: block.text, final: false))
+            guard let turn = currentTurn, let block = blocks.stream(event) else { return }
+            publish([block], turn: turn)
         case let .assistant(content):
             guard let turn = currentTurn else { return }
-            for (item, text) in textBlocks.assistant(content) {
-                stream.yield(.message(ItemKey(thread: sessionID, turn: turn, item: item), text: text, final: true))
-            }
+            publish(blocks.assistant(content, worktree: worktree), turn: turn)
+        case let .toolResults(line):
+            guard let turn = currentTurn else { return }
+            publish(blocks.results(line, declined: declinedTools), turn: turn)
         case let .result(result):
             guard let turn = currentTurn else { return }
             let (status, error) = ClaudeCodeMessage.completion(result, interrupted: interrupted.contains(turn))
             currentTurn = nil
             interrupted.remove(turn)
-            textBlocks.reset()
+            blocks.reset()
+            declinedTools.removeAll()
             approvals = approvals.filter { $0.value.key.turn != turn && !$0.value.key.turn.isEmpty }
             stream.yield(.completed(thread: sessionID, turn: turn, status: status, error: error))
         case .ignored: break
+        }
+    }
+
+    private func publish(_ outputs: [(item: String, output: ClaudeBlocks.Output)], turn: String) {
+        for (item, output) in outputs {
+            let key = ItemKey(thread: sessionID, turn: turn, item: item)
+            switch output {
+            case let .text(text, final): stream.yield(.message(key, text: text, final: final))
+            case let .thinking(text, final): stream.yield(.thinking(key, text: text, final: final))
+            case let .tool(call): stream.yield(.tool(key, call))
+            }
         }
     }
 
@@ -475,7 +491,8 @@ actor ClaudeCodeClient: AgentClient {
         approvals.removeAll()
         currentTurn = nil
         interrupted.removeAll()
-        textBlocks.reset()
+        blocks.reset()
+        declinedTools.removeAll()
         if let error { stream.finish(throwing: error) } else { stream.finish() }
         if let input {
             writer.async { try? input.close() }

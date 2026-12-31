@@ -26,27 +26,40 @@ struct MockServer {
             assert req["method"] == "initialize" and req["params"]["clientInfo"]["name"]
             response(req, {})
             assert read()["method"] == "initialized"
-        def start(expected=None):
+        asks = False
+        def config(summary=None, error=None, answers=True):
+            global asks
+            req = read()
+            assert req["method"] == "config/read" and os.path.samefile(req["params"].pop("cwd"), os.getcwd()), req
+            assert req["params"] == {}, req
+            if not answers: return req
+            if error is None: response(req, {"config":{"model":"test","model_reasoning_summary":summary},"origins":{}})
+            else: send({"id":req["id"],"error":{"code":-32600,"message":error}})
+            asks = error is None and summary is None
+        def start(expected=None, **options):
             handshake()
             req = read()
             assert req["method"] == "thread/start" and os.path.samefile(req["params"]["cwd"], os.getcwd())
             assert set(req["params"]) <= {"cwd","model","config"}
             if expected is not None: assert req["params"] == dict(expected, cwd=req["params"]["cwd"])
             response(req, {"thread":{"id":"t"},"cwd":os.getcwd()})
+            return config(**options)
         def turn(number, model=None, effort="high"):
             req = read()
             assert req["method"] == "turn/start"
             expected = {"threadId":"t","input":[{"type":"text","text":str(number)}]}
             if model is not None: expected["model"] = model
             if effort is not None: expected["effort"] = effort
+            if asks: expected["summary"] = "auto"
             assert req["params"] == expected, req
             return req
-        def resumed(expected, cwd=None):
+        def resumed(expected, cwd=None, **options):
             handshake()
             req = read()
             assert req["method"] == "thread/resume" and os.path.samefile(req["params"]["cwd"], os.getcwd()), req
             assert req["params"] == dict(expected, cwd=req["params"]["cwd"]), req
             response(req, {"thread":{"id":"t"},"cwd":cwd or os.getcwd(),"model":"test"})
+            if cwd is None: config(**options)
         def completed(number, status="completed"):
             notify("turn/completed", {"threadId":"t","turn":{"id":str(number),"status":status}})
         """ + "\n" + program
@@ -181,6 +194,316 @@ final class CodexClientTests: XCTestCase {
             }
         }
         XCTFail()
+    }
+
+    /// The events of a turn in which Codex sends notifications, statements in Python, before the turn ends.
+    private func events(of notifications: String) async throws -> [AgentEvent] {
+        let server = try MockServer(#"""
+        start()
+        req = turn(1, model="test")
+        response(req,{"turn":{"id":"1"}})
+        p = {"threadId":"t","turnId":"1"}
+        def item(when, type, id="i", **fields): notify("item/" + when, dict(p,item=dict(fields,type=type,id=id)))
+        def summary(index, text): notify("item/reasoning/summaryTextDelta", dict(p,itemId="r",summaryIndex=index,delta=text))
+        def raw(index, text): notify("item/reasoning/textDelta", dict(p,itemId="r",contentIndex=index,delta=text))
+        def reasoned(**fields): item("completed", "reasoning", "r", **fields)
+        def run(when, status, id="i", **fields):
+            item(when, "commandExecution", id, status=status, **dict({"command":"/bin/zsh -lc ls","cwd":"/w",
+                "commandActions":[{"type":"unknown","command":"ls"}]}, **fields))
+
+        """# + notifications + "\ncompleted(1)\ntime.sleep(60)")
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        _ = try await client.start(worktree: server.folder, settings: settings)
+        _ = try await client.startTurn(threadID: "t", text: "1", settings: settings)
+        var seen: [AgentEvent] = []
+        while true {
+            guard let event = try await events.next() else { throw CodexFailure("The event stream ended.") }
+            if case .completed = event { break }
+            seen.append(event)
+        }
+        await withinDeadline("Close session") { await client.close() }
+        return seen
+    }
+
+    private func calls(of notifications: String) async throws -> [ToolCall] {
+        try await events(of: notifications).compactMap { if case .tool(_, let call) = $0 { call } else { nil } }
+    }
+
+    func testSummariesAreRequestedOnlyWithoutAConfiguredValue() async throws {
+        let resumed = #"resumed({"threadId":"t","model":"test","config":{"model_reasoning_effort":"high"},"excludeTurns":True}, "#
+        let cases: [(options: String, asks: Bool)] = [
+            ("summary=None", true), (#"summary="none""#, false), (#"summary="detailed""#, false), (#"error="Unknown method""#, false)
+        ]
+        for (options, asks) in cases {
+            for opening in ["start(", resumed] {
+                let server = try MockServer("""
+                \(opening)\(options))
+                for number in [1, 2]:
+                    req = read()
+                    assert req["method"] == "turn/start" and req["params"].get("summary") == \(asks ? "\"auto\"" : "None"), req
+                    assert \(asks ? "True" : "\"summary\" not in req[\"params\"]"), req
+                    response(req,{"turn":{"id":str(number)}})
+                    completed(number)
+                time.sleep(60)
+                """)
+                defer { try? server.remove() }
+                let client = server.client()
+                let thread = opening == "start(" ? try await client.start(worktree: server.folder, settings: settings)
+                    : try await client.resume(threadID: "t", worktree: server.folder, settings: settings)
+                for number in ["1", "2"] {
+                    let turn = try await client.startTurn(threadID: thread, text: number, settings: settings)
+                    XCTAssertEqual(turn, number, "\(opening)\(options)")
+                }
+                await withinDeadline("Close session") { await client.close() }
+            }
+        }
+    }
+
+    func testAMissingConfigurationReplyDelaysOnlyTheFirstTurn() async throws {
+        let server = try MockServer(#"""
+        config_request = start(answers=False)
+        for number in [1, 2]:
+            response(turn(number, model="test"),{"turn":{"id":str(number)}})
+            completed(number)
+        response(config_request, {"config":{"model_reasoning_summary":None}})
+        asks = True
+        response(turn(3, model="test"),{"turn":{"id":"3"}})
+        time.sleep(60)
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        _ = try await client.start(worktree: server.folder, settings: settings)
+        func send(_ text: String) async throws -> Duration {
+            let start = ContinuousClock.now
+            _ = try await client.startTurn(threadID: "t", text: text, settings: settings)
+            return start.duration(to: .now)
+        }
+        let first = try await send("1"), second = try await send("2")
+        XCTAssertGreaterThan(first, .milliseconds(900))
+        XCTAssertLessThan(first, .seconds(3))
+        XCTAssertLessThan(second, .milliseconds(900))
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await send("3")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testClosingEndsATurnThatWaitsForTheConfiguration() async throws {
+        let server = try MockServer("start(answers=False)\ntime.sleep(60)")
+        defer { try? server.remove() }
+        let client = server.client()
+        _ = try await client.start(worktree: server.folder, settings: settings)
+        let sending = Task { try await client.startTurn(threadID: "t", text: "1", settings: settings) }
+        try await Task.sleep(for: .milliseconds(200))
+        await withinDeadline("Close session") { await client.close() }
+        do { _ = try await sending.value; XCTFail("Unexpected success") } catch {
+            XCTAssertEqual(error.localizedDescription, CodexFailure.disconnected.message)
+        }
+    }
+
+    /// The shapes codex-cli 0.171.0 sent, with every field of its items.
+    func testATurnAsCodexSendsIt() async throws {
+        let seen = try await events(of: #"""
+        def timed(when, item): notify("item/" + when, dict(p,item=item,startedAtMs=1,completedAtMs=None if when == "started" else 2))
+        def says(id, phase, text):
+            message = {"type":"agentMessage","moderation":None,"id":id,"text":"","phase":phase,"memoryCitation":None,"delivery":None,"questions":None}
+            timed("started", message)
+            notify("item/agentMessage/delta", dict(p,itemId=id,delta=text[:4]))
+            timed("completed", dict(message,text=text))
+        def shell(id, command, status, output, code):
+            item = {"type":"commandExecution","id":id,"pluginId":None,"scriptPath":None,"command":"/bin/zsh -lc '" + command + "'",
+                "cwd":"/work","processId":"1","source":"unifiedExecStartup","status":"inProgress",
+                "commandActions":[{"type":"listFiles","command":command,"path":"design"}],"aggregatedOutput":None,"exitCode":None,"durationMs":None}
+            timed("started", item)
+            if status: timed("completed", dict(item,status=status,aggregatedOutput=output,exitCode=code,durationMs=0))
+        def reasons(id, parts):
+            timed("started", {"type":"reasoning","id":id,"summary":[],"content":[]})
+            for index, part in enumerate(parts):
+                notify("item/reasoning/summaryPartAdded", dict(p,itemId=id,summaryIndex=index))
+                notify("item/reasoning/summaryTextDelta", dict(p,itemId=id,summaryIndex=index,delta=part))
+            timed("completed", {"type":"reasoning","id":id,"summary":parts,"content":[]})
+        notify("thread/tokenUsage/updated", dict(p,tokenUsage={}))
+        reasons("r1", ["**Planning the check**","**Listing files**"])
+        says("m1","commentary","I'll look.")
+        shell("e1","ls design","completed","README.md\nupdates.md\n",0)
+        reasons("r2", [])
+        shell("e2","ls /nonexistent","failed","ls: /nonexistent: No such file or directory\n",1)
+        says("m2","final_answer","Done.")
+        shell("e3","sleep 30",None,None,None)
+        """#)
+        XCTAssertEqual(seen.map(describe), [
+            "thinking 1 r1 Planning the check", "thinking 1 r1 Planning the check\n\nListing files",
+            "thinking 1 r1 Planning the check\n\nListing files final",
+            "message 1 m1 I'll", "message 1 m1 I'll look. final",
+            "tool 1 e1 Shell ls design running", "tool 1 e1 Shell ls design finished: README.md\nupdates.md",
+            "tool 1 e2 Shell ls /nonexistent running",
+            "tool 1 e2 Shell ls /nonexistent failed: ls: /nonexistent: No such file or directory\nExit code 1",
+            "message 1 m2 Done", "message 1 m2 Done. final", "tool 1 e3 Shell sleep 30 running"
+        ])
+        guard case .tool(_, let call)? = seen.last else { return XCTFail("No command") }
+        XCTAssertEqual(call.input.text, "$ /bin/zsh -lc 'sleep 30'\ncwd: /work")
+    }
+
+    func testHeadingMarksOfASummaryNeverAppearWhileItStreams() async throws {
+        let parts = ["**Plan**\n\nUse **bold** and 2*3.", "**Next step**"]
+        let seen = try await events(of: #"""
+        parts = \#(try python(parts))
+        for index, part in enumerate(parts):
+            for character in part: summary(index, character)
+        reasoned(summary=parts)
+        """#)
+        let texts = seen.compactMap { if case .thinking(_, let text, _) = $0 { text } else { nil } }
+        let expected = "Plan\n\nUse **bold** and 2*3.\n\nNext step"
+        XCTAssertEqual(texts.last, expected)
+        XCTAssertEqual(texts.dropLast().last, expected)
+        XCTAssertEqual(texts.first, "P")
+        for text in texts { XCTAssertTrue(expected.hasPrefix(text), text) }
+        for (shorter, longer) in zip(texts, texts.dropFirst()) { XCTAssertTrue(longer.hasPrefix(shorter), "\(shorter) lost text") }
+    }
+
+    func testOtherMarksInReasoningStayAsReceived() async throws {
+        for text in ["**Bold** at the start", "**One** and **two**", "**Not closed", "Text\n**Second line**", "*Emphasis*", "****", "*"] {
+            let seen = try await events(of: "summary(0, \(try python([text]))[0])\nreasoned(summary=[])").map(describe)
+            XCTAssertEqual(seen.last, "thinking 1 r \(text) final")
+        }
+        let raw = try await events(of: #"reasoned(content=["**Raw**"])"#).map(describe)
+        XCTAssertEqual(raw, ["thinking 1 r **Raw** final"])
+        let unclosed = try await events(of: #"""
+        summary(0,"**Not closed")
+        summary(1,"**Next**")
+        """#).map(describe)
+        XCTAssertEqual(unclosed, ["thinking 1 r Not closed", "thinking 1 r **Not closed\n\nNext"])
+    }
+
+    func testReasoningSummaryStreamsInParts() async throws {
+        let seen = try await events(of: #"""
+        item("started","reasoning","r",summary=[],content=[])
+        notify("item/reasoning/summaryPartAdded", dict(p,itemId="r",summaryIndex=0))
+        summary(0,"First")
+        summary(0," part")
+        summary(1,"Second")
+        reasoned(summary=["First part.","","Second part."],content=[])
+        """#).map(describe)
+        XCTAssertEqual(seen, ["thinking 1 r First", "thinking 1 r First part", "thinking 1 r First part\n\nSecond",
+                              "thinking 1 r First part.\n\nSecond part. final"])
+    }
+
+    func testRawReasoningShowsOnlyWithoutASummary() async throws {
+        let seen = try await events(of: #"""
+        raw(0,"raw")
+        raw(1,"more")
+        summary(0,"Summary")
+        raw(1," raw")
+        reasoned(summary=["Summary."],content=["raw"])
+        reasoned(content=["only","raw"])
+        """#).map(describe)
+        XCTAssertEqual(seen, ["thinking 1 r raw", "thinking 1 r raw\n\nmore", "thinking 1 r Summary", "thinking 1 r Summary",
+                              "thinking 1 r Summary. final", "thinking 1 r only\n\nraw final"])
+    }
+
+    func testReasoningWithoutTextIsLeftOut() async throws {
+        let seen = try await events(of: #"""
+        summary(0," ")
+        reasoned(summary=[],content=[])
+        reasoned()
+        summary(0,"kept")
+        reasoned(summary=[""])
+        """#).map(describe)
+        XCTAssertEqual(seen, ["thinking 1 r kept", "thinking 1 r kept final"])
+    }
+
+    func testCommands() async throws {
+        let calls = try await calls(of: #"""
+        run("started","inProgress")
+        run("completed","completed",exitCode=0,aggregatedOutput="a\nb\n")
+        run("completed","failed",exitCode=2,aggregatedOutput="no\n")
+        run("completed","completed",exitCode=1,aggregatedOutput="")
+        run("completed","declined",exitCode=-1,aggregatedOutput=None)
+        run("started","inProgress",command="a\nb",commandActions=[])
+        for text in ["streamed ","output"]: notify("item/commandExecution/outputDelta", dict(p,itemId="i",delta=text))
+        run("completed","completed",exitCode=0,aggregatedOutput=None)
+        """#)
+        XCTAssertEqual(calls.map(\.status), [.running, .finished, .failed, .failed, .declined, .running, .finished])
+        XCTAssertEqual(calls.map(\.result.text), ["", "a\nb", "no\nExit code 2", "Exit code 1", "Exit code -1", "", "streamed output"])
+        XCTAssertEqual(calls[0].name, "Shell")
+        XCTAssertEqual(calls[0].summary, "ls")
+        XCTAssertEqual(calls[0].input.text, "$ /bin/zsh -lc ls\ncwd: /w")
+        XCTAssertEqual(calls[5].summary, "a…")
+    }
+
+    func testLongStreamedOutputIsShortened() async throws {
+        let calls = try await calls(of: #"""
+        for _ in range(5): notify("item/commandExecution/outputDelta", dict(p,itemId="i",delta="a" * 30000))
+        notify("item/commandExecution/outputDelta", dict(p,itemId="i",delta="end\n"))
+        run("completed","completed",exitCode=0,aggregatedOutput=None)
+        """#)
+        XCTAssertEqual(calls[0].result.text, String(repeating: "a", count: ToolText.limit - 3) + "end")
+        XCTAssertTrue(calls[0].result.isShortened)
+    }
+
+    func testFileChangesReachTheApprovalAndTheToolCall() async throws {
+        let seen = try await events(of: #"""
+        add = {"kind":{"type":"add"},"path":os.getcwd() + "/a.txt","diff":"+a"}
+        move = {"kind":{"type":"update","move_path":"/c"},"path":"/b","diff":"-b\n+c"}
+        notify("item/fileChange/patchUpdated", dict(p,itemId="unknown",changes=[add]))
+        item("started","fileChange",changes=[add],status="inProgress")
+        notify("item/fileChange/patchUpdated", dict(p,itemId="i",changes=[add,move]))
+        item("completed","fileChange",changes=[add,move],status="declined")
+        """#)
+        var changes: [Int] = [], calls: [ToolCall] = []
+        for event in seen {
+            if case .changes(_, let list) = event { changes.append(list.count) }
+            if case .tool(_, let call) = event { calls.append(call) }
+        }
+        XCTAssertEqual(changes, [1, 1, 2])
+        XCTAssertEqual(calls.map(\.summary), ["a.txt", "a.txt and 1 more", "a.txt and 1 more"])
+        XCTAssertEqual(calls.map(\.status), [.running, .running, .declined])
+        XCTAssertTrue(calls[0].input.text.hasPrefix("Add: /") && calls[0].input.text.hasSuffix("/a.txt\n+a"), calls[0].input.text)
+        XCTAssertTrue(calls[1].input.text.hasSuffix("/a.txt\n+a\nUpdate: /b → /c\n-b\n+c"), calls[1].input.text)
+    }
+
+    func testOtherTools() async throws {
+        let calls = try await calls(of: #"""
+        def done(type, status="completed", **fields): item("completed", type, status=status, **fields)
+        done("mcpToolCall",server="docs",tool="search",arguments={"query":"swift"},result={"content":[{"type":"text","text":"found"}]})
+        done("mcpToolCall",server="docs",tool="get",arguments={},result={"content":[],"structuredContent":{"a":1}})
+        done("mcpToolCall","failed",server="docs",tool="get",arguments=None,error={"message":"No access"})
+        done("dynamicToolCall",namespace="app",tool="open",arguments={"id":1},contentItems=[{"type":"inputText","text":"ok"},{"type":"inputImage","imageUrl":"x"}],success=True)
+        done("dynamicToolCall",namespace=None,tool="open",arguments={},contentItems=None,success=False)
+        item("started","webSearch",query="")
+        item("completed","webSearch",query="",action={"type":"search","query":None,"queries":["first","second"]})
+        item("completed","webSearch",query="",action={"type":"openPage","url":"https://example.test"},results=[1])
+        item("completed","imageView",path=os.getcwd() + "/a.png")
+        done("imageGeneration",revisedPrompt="A bird",savedPath="/bird.png",failure=None)
+        done("imageGeneration",failure={"type":"usageLimitExceeded","limitId":"x"})
+        done("collabAgentToolCall","interrupted",tool="spawnAgent",prompt="Look",agentsStates={})
+        """#)
+        XCTAssertEqual(calls.map { "\($0.name)|\($0.summary)|\($0.status)|\($0.result.text)" }, [
+            "docs.search|swift|finished|found", "docs.get||finished|{\n  \"a\" : 1\n}", "docs.get||failed|No access",
+            "app.open|{\"id\":1}|finished|ok\n[inputImage]", "open||failed|",
+            "Web search||running|", "Web search|first|finished|", "Web search|https://example.test|finished|[\n  1\n]",
+            "View image|a.png|finished|", "Generate image|A bird|finished|/bird.png",
+            "Generate image||failed|{\n  \"limitId\" : \"x\",\n  \"type\" : \"usageLimitExceeded\"\n}",
+            "spawnAgent|Look|stopped|"
+        ])
+    }
+
+    func testOtherItemsAndShapesAreLeftOut() async throws {
+        let seen = try await events(of: #"""
+        for type in ["plan","contextCompaction","subAgentActivity","functionCallOutput","sleep","brandNew"]:
+            item("started",type)
+            item("completed",type,text="x",output="x")
+        for method in ["item/reasoning/summaryTextDelta","item/reasoning/textDelta","item/commandExecution/outputDelta"]:
+            notify(method, {})
+            notify(method, p)
+            notify(method, dict(p,itemId="i",delta=1))
+        item("completed","commandExecution",command=1)
+        item("completed","mcpToolCall",server=None)
+        item("completed","reasoning",summary="x",content=[1])
+        item("completed","agentMessage","a",text="still here")
+        """#).map(describe)
+        XCTAssertEqual(seen, ["message 1 a still here final"])
     }
 
     func testFailureAndCloseWhileInitializing() async throws {
