@@ -8,7 +8,46 @@ final class PluginHostTests: XCTestCase {
     private var registry: CommandRegistry!
     private var host: PluginHost!
     private var alerts: [PluginAlert] = []
-    private let scene = CommandScene(.mainWindow)
+    /// The session that the scene shows.
+    private var shown: ChatSession?
+    private lazy var scene = makeScene()
+    /// What quetzal.test.echo got.
+    private var echoed: [JSON] = []
+    /// What quetzal.test.start returns.
+    private var start = CommandStart.performed()
+    /// What quetzal.test.hook waits for.
+    private var hook: @MainActor () async throws -> Void = {}
+
+    private nonisolated struct Echo: Codable, Equatable, Sendable { var value: JSON }
+
+    private func makeScene() -> CommandScene {
+        CommandScene(.mainWindow) { [weak self] in self?.shown.map { CommandConversation($0) } }
+    }
+
+    /// Built-in commands for the tests, next to the app's.
+    private var testCommands: [RegisteredCommand] {
+        func command(_ name: String, scene: CommandSceneKind = .application, perform: @escaping () -> CommandStart) -> RegisteredCommand {
+            RegisteredCommand(CommandDefinition<NoArguments>(
+                id: CommandID(rawValue: "quetzal.test.\(name)"), title: "Example", scene: scene
+            ) { _, _ in perform() })
+        }
+        return [
+            RegisteredCommand(CommandDefinition<Echo>(
+                id: CommandID(rawValue: "quetzal.test.echo"), title: "Echo", scene: .application
+            ) { [weak self] arguments, _ in
+                self?.echoed.append(arguments.value)
+                return .performed(arguments.value)
+            }),
+            command("start") { [weak self] in self?.start ?? .cancelled },
+            command("hook") { [weak self] in
+                .scheduled(Task {
+                    try await self?.hook()
+                    return .string("hooked")
+                })
+            },
+            command("settings", scene: .settingsWindow) { .performed() }
+        ]
+    }
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appending(path: "PluginHostTests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -16,7 +55,7 @@ final class PluginHostTests: XCTestCase {
         try Data().write(to: URL(filePath: holdFile))
         registry = CommandRegistry()
         host = makeHost(folder)
-        try registry.registerBuiltIns(CommandContribution(commands: host.builtInCommands))
+        try registry.registerBuiltIns(CommandContribution(commands: AppDelegate.builtInCommands(plugins: host) + testCommands))
     }
 
     override func tearDown() async throws {
@@ -441,6 +480,565 @@ final class PluginHostTests: XCTestCase {
                        NSHomeDirectory() + "/.quetzal/plugins/")
     }
 
+    // MARK: Invoking built-in commands
+
+    private let targetGone = "target-gone: What the command acts on has changed or no longer exists."
+
+    /// Loads plugin and waits until its commands are registered.
+    private func load(_ plugin: String, _ code: String, line: UInt = #line) async throws {
+        try write(plugin, code)
+        host.reload()
+        try await waitUntil(line: line) { self.registered(plugin) }
+    }
+
+    /// Runs commands of the plugin review one after another in the shown conversation and returns what they logged.
+    private func run(_ names: String..., line: UInt = #line) async throws -> [String] {
+        let before = try log().split(separator: "\n").count
+        for name in names { invoke("review.\(name)") }
+        try await waitUntil(line: line) { ((try? self.log()) ?? "").split(separator: "\n").count == before + names.count }
+        return try log().split(separator: "\n").dropFirst(before).map(String.init)
+    }
+
+    func testACommandUsesTheResultOfAnother() async throws {
+        try await load("review", command("run", """
+        local first = ctx:invoke("quetzal.test.echo", { value = { text = "first", list = { 1, 2 } } })
+        ctx:invoke("quetzal.test.echo", { value = first.text .. #first.list })
+        """))
+        invoke("review.run")
+        try await waitUntil { self.echoed.count == 2 }
+        XCTAssertEqual(echoed, [.object(["text": .string("first"), "list": .array([.integer(1), .integer(2)])]), .string("first2")])
+        XCTAssertEqual(host.errors, [])
+    }
+
+    func testValuesKeepTheirTypesInBothDirections() async throws {
+        try await load("review", """
+        \(command("arguments", """
+        for _, value in ipairs({ true, false, 3, 3.5, "é\\0x", {}, { 1, "a" }, { a = { b = {} } }, math.mininteger }) do
+          ctx:invoke("quetzal.test.echo", { value = value })
+        end
+        \(append("'done'"))
+        """))
+        \(command("result", """
+        local r = ctx:invoke("quetzal.test.start")
+        assert(r.list[1] == 1 and r.list[2] == nil and r.list[3] == 3 and r.none == nil and next(r.empty) == nil)
+        assert(math.type(r.integer) == "integer" and math.type(r.number) == "float" and r.off == false and r.text == "é\\0x")
+        \(append("'done'"))
+        """))
+        \(command("nothing", append("tostring(ctx:invoke('quetzal.test.start'))")))
+        """)
+        _ = try await run("arguments")
+        XCTAssertEqual(echoed, [.bool(true), .bool(false), .integer(3), .number(3.5), .string("é\0x"), .object([:]),
+                                .array([.integer(1), .string("a")]), .object(["a": .object(["b": .object([:])])]), .integer(.min)])
+        start = .performed(.object(["list": .array([.integer(1), .null, .integer(3)]), "none": .null, "empty": .array([]),
+                                    "integer": .integer(2), "number": .number(0.5), "off": .bool(false), "text": .string("é\0x")]))
+        _ = try await run("result")
+        for result in [CommandStart.performed(), .scheduled(nil)] {
+            start = result
+            let logged = try await run("nothing")
+            XCTAssertEqual(logged, ["nil"])
+        }
+        XCTAssertEqual(host.errors, [])
+    }
+
+    func testValuesThatCantBeConvertedAreErrorsThatNameThem() async throws {
+        let cases: [(value: String, reason: String)] = [
+            ("{ value = { a = print } }", "arguments.value.a is a function"),
+            ("{ value = io.stdout }", "arguments.value is a userdata"),
+            ("{ value = coroutine.create(print) }", "arguments.value is a thread"),
+            ("{ value = '\\xff' }", "arguments.value isn't valid UTF-8"),
+            ("{ value = 0 / 0 }", "arguments.value isn't a finite number"),
+            ("{ value = { math.huge } }", "arguments.value[1] isn't a finite number"),
+            ("{ value = { 1, nil, 3 } }", "arguments.value is a list with missing items"),
+            ("{ value = { 1, a = 2 } }", "arguments.value mixes a list with named fields"),
+            ("{ [true] = 1 }", "arguments has a key that is neither a name nor a position"),
+            ("{ value = { [1.5] = 1 } }", "arguments.value has a key that is neither a name nor a position"),
+            ("nested(32)", "arguments has tables nested more than 32 levels deep"),
+            ("cyclic", "arguments has tables nested more than 32 levels deep"),
+            ("'text'", "The arguments must be a table with named fields."),
+            ("{ 1 }", "The arguments must be a table with named fields."),
+            ("nil", "“value” is missing."),
+            ("{ value = 1, valeu = 2 }", "There is no argument “valeu”.")
+        ]
+        try await load("review", """
+        \(defineTry)
+        -- A table with count tables inside it.
+        local function nested(count)
+          local t = {}
+          for _ = 1, count do t = { value = t } end
+          return t
+        end
+        local cyclic = {}
+        cyclic.a, cyclic.b = cyclic, cyclic
+        \(command("run", """
+        for _, value in ipairs({ \(cases.map { "function() return \($0.value) end" }.joined(separator: ", ")) }) do
+          \(append("try(ctx, 'quetzal.test.echo', value())"))
+        end
+        \(append("try(ctx, 'quetzal.test.echo', nested(31))"))
+        """))
+        """)
+        invoke("review.run")
+        try await waitForLog(cases.map { "invalid-arguments: \($0.reason)\n" }.joined() + "ok\n")
+        XCTAssertEqual(echoed.count, 1)
+    }
+
+    func testEachFailureHasItsCodeAndReason() async throws {
+        try await load("review", """
+        \(defineTry)
+        \(command("start", append("try(ctx, 'quetzal.test.start')")))
+        \(command("unknown", append("try(ctx, 'quetzal.nothing')")))
+        \(command("own", append("try(ctx, 'review.start')")))
+        \(command("window", append("try(ctx, 'quetzal.test.settings')")))
+        \(command("session", append("try(ctx, 'quetzal.approval.list')")))
+        \(command("identifier", append("try(ctx, 'quetzal.approval.allow', { snapshot = 'x' })")))
+        """)
+        struct Failure: LocalizedError { var errorDescription: String? { "The disk is full." } }
+        let cases: [(start: CommandStart, error: String)] = [
+            (.unavailable(.disabled("Nothing to send.")), "unavailable: Nothing to send."),
+            (.unavailable(.staleTarget), targetGone),
+            (.unavailable(.staleRegistration), "reloaded: The command was removed or registered again."),
+            (.invalidArguments("“a” is empty."), "invalid-arguments: “a” is empty."),
+            (.unknownCommand, "unknown-command: There is no command “quetzal.test.start”."),
+            (.cancelled, "cancelled: The command was canceled."),
+            (.scheduled(Task { throw CancellationError() }), "cancelled: The command was canceled."),
+            (.scheduled(Task { throw Failure() }), "failed: The disk is full."),
+            (.scheduled(Task { throw CommandUnavailableReason.staleTarget }), targetGone),
+            (.scheduled(Task { throw CommandUnavailableReason.disabled("Too late.") }), "unavailable: Too late.")
+        ]
+        for (start, error) in cases {
+            self.start = start
+            let logged = try await run("start")
+            XCTAssertEqual(logged, [error])
+        }
+        let logged = try await run("unknown", "own", "window", "session", "identifier")
+        XCTAssertEqual(logged[0], "unknown-command: There is no command “quetzal.nothing”.")
+        XCTAssertEqual(logged[1], "unknown-command: “review.start” isn't a built-in command. ctx:invoke runs only commands that "
+                       + "start with “quetzal.”. Call the plugin's own functions directly.")
+        XCTAssertEqual(logged[2], "unavailable: The command doesn't run in this window.")
+        XCTAssertEqual(logged[3], "unavailable: The command needs a session, and none was shown.")
+        XCTAssertTrue(logged[4].hasPrefix("invalid-arguments: “snapshot”: "), logged[4])
+        XCTAssertEqual(host.errors, [])
+    }
+
+    func testAnUncaughtFailureEndsTheCommandWithItsPosition() async throws {
+        try await load("review", """
+        quetzal.command("run", { title = "Run", run = function(ctx)
+          ctx:invoke("quetzal.nothing")
+          \(append("'after'"))
+        end })
+        quetzal.command("again", { title = "Again", run = function(ctx)
+          local ok, err = pcall(ctx.invoke, ctx, "quetzal.nothing")
+          error(err)
+        end })
+        """)
+        invoke("review.run")
+        invoke("review.again")
+        try await waitUntil { self.host.errors.count == 2 }
+        let message = "There is no command “quetzal.nothing”."
+        XCTAssertEqual(host.errors.map(\.failure), [PluginFailure(position: position("review", 2), message: message),
+                                                    PluginFailure(position: position("review", 7), message: message)])
+        XCTAssertEqual(try log(), "")
+    }
+
+    func testCtxWorksOnlyWhileItsCommandRunsAlsoInACoroutine() async throws {
+        try await load("review", """
+        \(defineTry)
+        local former
+        \(command("keep", "former = ctx; \(append("'kept'"))"))
+        \(command("late", append("try(former, 'quetzal.test.echo', { value = 1 })")))
+        \(command("dot", "local ok, err = pcall(ctx.invoke, 'quetzal.test.echo'); \(append("err.code"))"))
+        \(command("coroutine", "coroutine.wrap(function() \(append("ctx:invoke('quetzal.test.hook')")) end)()"))
+        """)
+        let logged = try await run("keep", "late", "dot", "coroutine")
+        XCTAssertEqual(logged, ["kept", "unavailable: ctx works only while its command runs.", "invalid-arguments", "hooked"])
+        XCTAssertEqual(echoed, [])
+    }
+
+    func testAFinalizerCantReplaceTheResultThatIsRead() async throws {
+        start = .performed(.array((1...50).map { .object(["text": .string("item \($0)")]) }))
+        try await load("review", command("run", """
+        collectgarbage("generational")
+        local refused = 0
+        for _ = 1, 500 do
+          setmetatable({}, { __gc = function()
+            local ok, err = pcall(ctx.invoke, ctx, "quetzal.test.echo", { value = "other" })
+            if not ok and err.code == "unavailable" then refused = refused + 1 end
+          end })
+          local result = ctx:invoke("quetzal.test.start")
+          for i = 1, 50 do assert(result[i].text == "item " .. i) end
+        end
+        \(append("tostring(refused > 0)"))
+        """))
+        let logged = try await run("run")
+        XCTAssertEqual(logged, ["true"])
+        XCTAssertEqual(host.errors, [])
+    }
+
+    func testKeysPassTheirArguments() async throws {
+        try write("review", """
+        quetzal.key("j", "quetzal.test.echo", { arguments = { value = { text = "LGTM" } } })
+        quetzal.key("k", "quetzal.test.echo", { place = "sidebar", arguments = { value = 2 } })
+        """)
+        try write("extra", "\n\(command("run", ""))\nquetzal.key('l', 'run', { arguments = { text = 1 } })")
+        try write("missing", "\nquetzal.key('m', 'quetzal.test.echo')")
+        try write("function", "quetzal.key('n', 'quetzal.test.echo', { arguments = { value = print } })")
+        host.reload()
+        try await waitUntil { self.registered("review") && self.host.errors.count == 3 }
+        XCTAssertTrue(route("j"))
+        XCTAssertTrue(route("k", surface: .sidebar))
+        XCTAssertEqual(echoed, [.object(["text": .string("LGTM")]), .integer(2)])
+        XCTAssertEqual(failure("extra"), PluginFailure(position: position("extra", 3), message:
+            "The key's arguments don't fit the command “extra.run”. There is no argument “text”."))
+        XCTAssertEqual(failure("missing"), PluginFailure(position: position("missing", 2), message:
+            "The key's arguments don't fit the command “quetzal.test.echo”. “value” is missing."))
+        XCTAssertEqual(failure("function"), PluginFailure(position: position("function", 1), message: "arguments.value is a function"))
+    }
+
+    // MARK: Waiting and reloading
+
+    func testAReloadEndsTheWaitButNotTheOperation() async throws {
+        var release: CheckedContinuation<Void, Never>?
+        var wasCancelled: Bool?
+        hook = {
+            await withCheckedContinuation { release = $0 }
+            wasCancelled = Task.isCancelled
+        }
+        try await load("review", """
+        \(defineTry)
+        \(command("wait", append("ctx:invoke('quetzal.test.hook')")))
+        \(command("try", append("try(ctx, 'quetzal.test.hook')")))
+        """)
+        invoke("review.wait")
+        try await waitUntil { release != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(try log(), "", "The command waits for the result.")
+        release?.resume()
+        try await waitForLog("hooked\n")
+
+        (release, wasCancelled) = (nil, nil)
+        invoke("review.try")
+        try await waitUntil { release != nil }
+        host.reload()
+        try await waitForLog("hooked\nreloaded: The plugins were reloaded.\n")
+        XCTAssertNil(wasCancelled)
+        release?.resume()
+        try await waitUntil { wasCancelled != nil }
+        XCTAssertEqual(wasCancelled, false)
+
+        // The late result doesn't reach the new copy.
+        hook = {}
+        try await waitUntil { self.registered("review") }
+        invoke("review.wait")
+        try await waitForLog("hooked\nreloaded: The plugins were reloaded.\nhooked\n")
+    }
+
+    func testAnOperationAfterAReloadIsAnErrorAndDoesNothing() async throws {
+        try await load("review", """
+        \(defineTry)
+        \(command("run", "\(append("'started'")) \(waitForRelease) for _ = 1, 2 do \(append("try(ctx, 'quetzal.test.echo', { value = 1 })")) end"))
+        """)
+        invoke("review.run")
+        try await waitForLog("started\n")
+        host.reload()
+        try await waitUntil { self.registered("review") }
+        try release()
+        let reloaded = "reloaded: The plugins were reloaded.\n"
+        try await waitForLog("started\n\(reloaded)\(reloaded)")
+        XCTAssertEqual(echoed, [])
+    }
+
+    func testAPluginCanReloadThePlugins() async throws {
+        try await load("review", """
+        \(defineTry)
+        \(command("reload", "\(append("try(ctx, 'quetzal.plugins.reload')")) ctx:invoke('quetzal.test.echo', { value = 1 })"))
+        \(command("run", append("'run'")))
+        """)
+        invoke("review.reload")
+        try await waitForLog("reloaded: The plugins were reloaded.\n")
+        try await waitUntil { self.registered("review") }
+        invoke("review.run")
+        try await waitForLog("reloaded: The plugins were reloaded.\nrun\n")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(echoed, [])
+        XCTAssertEqual(host.errors, [])
+        XCTAssertEqual(alerts, [])
+    }
+
+    func testOperationsGoOnWhenAnEarlierNamedPluginFinishesLoading() async throws {
+        try write("a", waitForRelease)
+        try await load("b", command("run", """
+        ctx:invoke("quetzal.test.echo", { value = 1 })
+        ctx:invoke("quetzal.test.hook")
+        ctx:invoke("quetzal.test.echo", { value = 2 })
+        """))
+        let former = try XCTUnwrap(registry.invoker(for: CommandOwner(namespace: "b"), in: scene))
+        hook = {
+            try self.release()
+            try await self.waitUntil { self.registered("a") }
+        }
+        invoke("b.run")
+        try await waitUntil { self.echoed.count == 2 }
+        XCTAssertEqual(echoed, [.integer(1), .integer(2)])
+        XCTAssertEqual(former.invoke(CommandInvocation(id: CommandID(rawValue: "b.run"), arguments: NoArguments())),
+                       .unavailable(.staleRegistration), "b wasn't registered again.")
+        XCTAssertEqual(host.errors, [])
+    }
+
+    // MARK: Conversations
+
+    func testACallKeepsTheConversationThatItWasInvokedIn() async throws {
+        let a = try await ApprovalSession(), b = try await ApprovalSession()
+        try await a.emit(ApprovalSession.request("in a"))
+        try await b.emit(ApprovalSession.request("in b"))
+        let details = append("ctx:invoke('quetzal.approval.list')[1].details[1]")
+        try await load("review", """
+        \(command("hold", waitForRelease))
+        \(command("list", details))
+        \(command("switch", "\(details) ctx:invoke('quetzal.test.hook') \(details)"))
+        """)
+        shown = a.session
+        hook = { self.shown = b.session }
+        invoke("review.switch")
+        try await waitForLog("in a\nin a\n")
+        XCTAssertTrue(shown === b.session)
+
+        // Also when the user moves on before the call starts.
+        shown = a.session
+        invoke("review.hold")
+        invoke("review.list")
+        shown = b.session
+        invoke("review.list")
+        shown = nil
+        try release()
+        try await waitForLog("in a\nin a\nin a\nin b\n")
+        await a.session.close()
+        await b.session.close()
+    }
+
+    func testAConversationShownLaterIsntUsed() async throws {
+        let a = try await ApprovalSession()
+        try await load("review", "\(defineTry)\n"
+                       + command("run", "ctx:invoke('quetzal.test.hook') \(append("try(ctx, 'quetzal.approval.list')"))"))
+        hook = { self.shown = a.session }
+        let logged = try await run("run")
+        XCTAssertEqual(logged, ["unavailable: The command needs a session, and none was shown."])
+        await a.session.close()
+    }
+
+    func testClosingTheConversationOrTheWindowFailsOnlyLaterOperations() async throws {
+        let list = append("try(ctx, 'quetzal.approval.list')"), echo = append("try(ctx, 'quetzal.test.echo', { value = 1 })")
+        try await load("review", "\(defineTry)\n\(command("run", "\(list) ctx:invoke('quetzal.test.hook') \(list) \(echo)"))\n"
+                       + command("list", list))
+        let other = try await ApprovalSession()
+        try await other.emit(ApprovalSession.request())
+        let sessionClosed = "target-gone: The session was closed.", windowClosed = "target-gone: The window was closed."
+        var expected = ""
+        for (name, end, error) in [
+            ("Close Session", { $0.session.closeKeepingRecordImmediately() }, sessionClosed),
+            ("Resumed after Close Session", {
+                await $0.session.closeKeepingRecord()
+                try await $0.resume()
+            }, sessionClosed),
+            ("Window closed", { [unowned self] _ in scene.invalidate() }, windowClosed)
+        ] as [(String, @MainActor (ApprovalSession) async throws -> Void, String)] {
+            let approvals = try await ApprovalSession()
+            shown = approvals.session
+            hook = { try await end(approvals) }
+            invoke("review.run")
+            expected += "ok\n\(error)\n\(error)\n"
+            try await waitForLog(expected)
+            if !scene.isLive { scene = makeScene() }
+
+            shown = other.session
+            invoke("review.list")
+            expected += "ok\n"
+            try await waitForLog(expected)
+            XCTAssertEqual(other.session.approvals.count, 1, name)
+            await approvals.session.close()
+        }
+        XCTAssertEqual(echoed, [])
+        XCTAssertEqual(host.errors, [])
+        await other.session.close()
+    }
+
+    func testDisconnectingKeepsTheConversation() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        let count = append("#ctx:invoke('quetzal.approval.list')")
+        try await approvals.emit(ApprovalSession.request())
+        try await load("review", command("run", "\(count) ctx:invoke('quetzal.test.hook') \(count)"))
+        hook = { try await approvals.disconnect() }
+        invoke("review.run")
+        try await waitForLog("1\n0\n")
+        XCTAssertEqual(host.errors, [])
+        await approvals.session.close()
+    }
+
+    // MARK: Approvals
+
+    private typealias Answer = ControlledAgentClient.Answer
+
+    func testAPluginAllowsAndDeclinesApprovals() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        let test = ApprovalSession.request("swift test"), remove = ApprovalSession.request("rm -rf .", id: "b", item: "other")
+        try await approvals.emit(test, remove)
+        try await load("review", command("run", """
+        for _, approval in ipairs(ctx:invoke("quetzal.approval.list")) do
+          if approval.canAllow and approval.details[1] == "swift test" then
+            ctx:invoke("quetzal.approval.allow", { snapshot = approval.snapshot })
+          else
+            ctx:invoke("quetzal.approval.decline", { approval = approval.approval })
+          end
+        end
+        \(append("#ctx:invoke('quetzal.approval.list')"))
+        """))
+        let logged = try await run("run")
+        XCTAssertEqual(logged, ["0"])
+        let answers = await approvals.client.answers
+        XCTAssertEqual(answers, [Answer(request: test, allow: true), Answer(request: remove, allow: false)])
+        XCTAssertEqual(host.errors, [])
+        await approvals.session.close()
+    }
+
+    func testOnlyTheLatestSnapshotCanBeAllowedAlsoWithNullAndEmptyLists() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        func request(_ reason: JSON) -> ApprovalRequest {
+            ApprovalRequest(id: .string("a"), kind: .command, key: ApprovalSession.request().key, params: .object([
+                "command": .string("ls"), "reason": reason, "list": .array([]), "table": .object([:]),
+                "items": .array([.null, .integer(1), .null])
+            ]))
+        }
+        let first = request(.null), changed = request(.string("changed"))
+        try await approvals.emit(first)
+        try await load("review", """
+        \(approver)
+        \(command("again", append("tostring(saved.snapshot ~= ctx:invoke('quetzal.approval.list')[1].snapshot)")))
+        """)
+        var logged = try await run("read")
+        try await approvals.emit(changed)
+        // Reading the changed details doesn't make the former identifier valid, and neither does changing them back.
+        logged += try await run("again", "allow")
+        try await approvals.emit(first)
+        logged += try await run("again", "allow")
+        XCTAssertEqual(logged, ["read", "true", targetGone, "true", targetGone])
+        var answers = await approvals.client.answers
+        XCTAssertEqual(answers, [])
+        XCTAssertNil(approvals.session.notice, "Only the card shows a notice.")
+
+        logged = try await run("read", "allow")
+        XCTAssertEqual(logged, ["read", "ok"])
+        answers = await approvals.client.answers
+        XCTAssertEqual(answers, [Answer(request: first, allow: true)])
+        await approvals.session.close()
+    }
+
+    func testTheCardAndPluginsShareASnapshot() async throws {
+        try write("other", approver)
+        try await load("review", approver)
+        try await waitUntil { self.registered("other") }
+        for answersOnCard in [true, false] {
+            let approvals = try await ApprovalSession()
+            shown = approvals.session
+            let request = ApprovalSession.request()
+            try await approvals.emit(request)
+            let card = approvals.session.approvalSnapshots[0]
+            _ = try await run("read")
+            let lines = try log()
+            invoke("other.read")
+            try await waitForLog(lines + "read\n")
+            // The same details again, and another pending request.
+            try await approvals.emit(request, ApprovalSession.request("pwd", id: "b", item: "other"))
+            if answersOnCard {
+                registry.answer(card, allow: true, in: approvals.session)
+                try await waitUntil { approvals.session.approvals.count == 1 }
+            } else {
+                let logged = try await run("allow")
+                XCTAssertEqual(logged, ["ok"])
+            }
+            let answers = await approvals.client.answers
+            XCTAssertEqual(answers, [Answer(request: request, allow: true)])
+            XCTAssertNil(approvals.session.notice)
+            await approvals.session.close()
+        }
+    }
+
+    func testIdentifiersOfAnotherConversationAreRefused() async throws {
+        let a = try await ApprovalSession(), b = try await ApprovalSession()
+        let request = ApprovalSession.request()
+        try await a.emit(request)
+        try await b.emit(request)
+        try await load("review", approver)
+        shown = a.session
+        var logged = try await run("read")
+        shown = b.session
+        logged += try await run("allow", "decline")
+        XCTAssertEqual(logged, ["read", targetGone, targetGone])
+        for approvals in [a, b] {
+            let answers = await approvals.client.answers
+            XCTAssertEqual(answers, [])
+            XCTAssertEqual(approvals.session.approvals, [request])
+            await approvals.session.close()
+        }
+    }
+
+    func testIdentifiersOfAnotherConnectionAreRefused() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        let request = ApprovalSession.request()
+        try await approvals.emit(request)
+        try await load("review", approver)
+        var logged = try await run("read")
+        try await approvals.disconnect()
+        try await approvals.resume()
+        try await approvals.emit(request)
+        logged += try await run("allow", "decline")
+        XCTAssertEqual(logged, ["read", targetGone, targetGone])
+        XCTAssertEqual(approvals.clients.count, 2)
+        for client in approvals.clients {
+            let answers = await client.answers
+            XCTAssertEqual(answers, [])
+        }
+        // The conversation is the same, so its approvals can be read and answered.
+        logged = try await run("read", "allow")
+        XCTAssertEqual(logged, ["read", "ok"])
+        let answers = await approvals.client.answers
+        XCTAssertEqual(answers, [Answer(request: request, allow: true)])
+        await approvals.session.close()
+    }
+
+    func testAnApprovalWithoutRequiredDetailsCanOnlyBeDeclined() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        let request = ApprovalSession.request(nil)
+        try await approvals.emit(request)
+        try await load("review", approver)
+        var logged = try await run("read", "allow")
+        XCTAssertEqual(logged, ["read", "unavailable: The approval can't be allowed, because required details are missing."])
+        var answers = await approvals.client.answers
+        XCTAssertEqual(answers, [])
+        logged = try await run("decline")
+        XCTAssertEqual(logged, ["ok"])
+        answers = await approvals.client.answers
+        XCTAssertEqual(answers, [Answer(request: request, allow: false)])
+        await approvals.session.close()
+    }
+
+    func testAnApprovalCanBeDeclinedAfterItsDetailsChanged() async throws {
+        let approvals = try await ApprovalSession()
+        shown = approvals.session
+        try await approvals.emit(ApprovalSession.request("ls"))
+        try await load("review", approver)
+        var logged = try await run("read")
+        let changed = ApprovalSession.request("rm")
+        try await approvals.emit(changed)
+        logged += try await run("decline")
+        XCTAssertEqual(logged, ["read", "ok"])
+        let answers = await approvals.client.answers
+        XCTAssertEqual(answers, [Answer(request: changed, allow: false)])
+        await approvals.session.close()
+    }
+
     // MARK: Lua code
 
     private var logFile: String { root.appending(path: "log").path(percentEncoded: false) }
@@ -455,7 +1053,26 @@ final class PluginHostTests: XCTestCase {
     }
 
     private func command(_ name: String, _ body: String) -> String {
-        "quetzal.command('\(name)', { title = 'Example', run = function() \(body) end })"
+        "quetzal.command('\(name)', { title = 'Example', run = function(ctx) \(body) end })"
+    }
+
+    /// Defines try, which returns "ok" or the code and message of the error.
+    private let defineTry = """
+    local function try(ctx, id, arguments) \
+    local ok, err = pcall(ctx.invoke, ctx, id, arguments); \
+    if ok then return 'ok' end; \
+    return err.code .. ': ' .. err.message end
+    """
+
+    /// Commands that keep the first pending approval of a conversation and answer it later, maybe in another one.
+    private var approver: String {
+        """
+        \(defineTry)
+        local saved
+        \(command("read", "saved = ctx:invoke('quetzal.approval.list')[1]; \(append("'read'"))"))
+        \(command("allow", append("try(ctx, 'quetzal.approval.allow', { snapshot = saved.snapshot })")))
+        \(command("decline", append("try(ctx, 'quetzal.approval.decline', { approval = saved.approval })")))
+        """
     }
 
     private func append(_ expression: String) -> String {
