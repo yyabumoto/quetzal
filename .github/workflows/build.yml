@@ -4,12 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - '**/*.swift'
-      - '**/*.c'
-      - '**/*.h'
-      - 'Quetzal.xcodeproj/**'
-      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
