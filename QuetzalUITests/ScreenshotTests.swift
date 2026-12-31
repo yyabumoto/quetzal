@@ -840,8 +840,7 @@ final class ScreenshotTests: XCTestCase {
     ) -> (png: Data, settled: Bool, excluded: Int) {
         // Query the spinners once: the conditions have already been met, and querying them
         // on every pass would slow each pass.
-        let excluded = (app.progressIndicators.allElementsBoundByIndex
-            + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
+        let excluded = progressFrames(in: app)
         // Liquid Glass can reflect a spinner into neighboring surfaces. The reflected pixels changed
         // by at most three 8-bit channel levels in the starting-dark fixture.
         let tolerance = excluded.isEmpty ? 0 : 3
@@ -856,6 +855,21 @@ final class ScreenshotTests: XCTestCase {
             guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }
             previous = pixels
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    /// The frames of the progress indicators, read from one snapshot. Asking each element for its frame fails the test
+    /// when the indicator disappears in between.
+    private func progressFrames(in app: XCUIApplication) -> [CGRect] {
+        func frames(in element: any XCUIElementSnapshot) -> [CGRect] {
+            let isProgress = [.progressIndicator, .activityIndicator].contains(element.elementType)
+            return (isProgress ? [element.frame] : []) + element.children.flatMap(frames)
+        }
+        do {
+            return frames(in: try app.snapshot())
+        } catch {
+            XCTFail("Couldn't read the progress indicators: \(error)")
+            return []
         }
     }
 
