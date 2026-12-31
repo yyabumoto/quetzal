@@ -31,6 +31,8 @@ final class SessionStore {
     @ObservationIgnored private var launchRepository: [SessionID: RepositoryID] = [:]
     /// Sessions started in a folder outside Git. They stay in memory and never reach the index.
     @ObservationIgnored private var memoryOnly: Set<SessionID> = []
+    /// Gets each event of the sessions in the store, with the session's record and conversation at that moment.
+    @ObservationIgnored var onEvent: ((SessionEvent, SessionRecord, CommandConversation) -> Void)?
 
     /// index nil keeps the sessions in memory only. makeSession creates the session of a record read from the index.
     init(index: SessionIndex?, makeSession: @escaping (SessionRecord) -> ChatSession) {
@@ -75,6 +77,7 @@ final class SessionStore {
         guard let record = record(id) else { return nil }
         let session = makeSession(record)
         watchTitle(of: session, id: id)
+        watchEvents(of: session, id: id)
         sessions[id] = session
         return session
     }
@@ -109,6 +112,8 @@ final class SessionStore {
         launchRepository[record.id] = repository
         watchTitle(of: session, id: record.id)
         save(after: record.id)
+        report(.started, of: session, id: record.id)
+        watchEvents(of: session, id: record.id)
         return record.id
     }
 
@@ -207,6 +212,18 @@ final class SessionStore {
             records[index].name = title
             save(after: id)
         }
+    }
+
+    private func watchEvents(of session: ChatSession, id: SessionID) {
+        session.reportEvents { [weak self, weak session] event in
+            guard let self, let session else { return }
+            report(event, of: session, id: id)
+        }
+    }
+
+    private func report(_ event: SessionEvent, of session: ChatSession, id: SessionID) {
+        guard let record = record(id) else { return }
+        onEvent?(event, record, CommandConversation(session))
     }
 
     /// Saves the index after id was added, named, or moved. Does nothing for a session outside Git.

@@ -1382,6 +1382,7 @@ final class WorktreeSessionStartTests: XCTestCase {
 
     func testFailedOrCanceledStartHandsNothingToTheStore() async throws {
         let failed = setup()
+        failed.sessions.onEvent = { event, _, _ in XCTFail("The store reported \(event).") }
         let failing = start(failed)
         _ = await failed.fakes.client.waitForStart()
         await failed.fakes.client.resumeStart(.failure(CodexFailure("Codex exited")))
@@ -1390,6 +1391,7 @@ final class WorktreeSessionStartTests: XCTestCase {
         XCTAssertNil(failed.state.selectedSession)
 
         let canceled = setup()
+        canceled.sessions.onEvent = { event, _, _ in XCTFail("The store reported \(event).") }
         let canceling = start(canceled)
         _ = await canceled.fakes.client.waitForStart()
         canceled.state.cancel()

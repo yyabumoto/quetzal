@@ -98,6 +98,10 @@ final class ChatSession {
     @ObservationIgnored var onTitleChange: ((String?) -> Void)?
     /// Changes when the session is closed. A disconnect and resuming after it keep it.
     @ObservationIgnored private(set) var lifetime = UUID()
+    /// Receives the session's events. nil until the session store takes the session.
+    @ObservationIgnored private var onEvent: ((SessionEvent) -> Void)?
+    /// What happened before that.
+    @ObservationIgnored private var earlyEvents: [SessionEvent] = []
 
     @ObservationIgnored private let connect: Connect
     @ObservationIgnored private let readHistory: ReadHistory
@@ -196,6 +200,20 @@ final class ChatSession {
     var hasRunningCommand: Bool { commands.values.contains { $0.state == .running } }
     /// Whether the CLI or a command runs, so closing has something to stop.
     var isActive: Bool { phase != .closed || hasRunningCommand }
+    /// Whether the CLI is connected to the conversation.
+    private var isOpen: Bool { [.ready, .sending, .running, .interrupting].contains(phase) }
+
+    /// Reports what has happened since the session started, and from now on each event as it happens.
+    func reportEvents(to receive: @escaping (SessionEvent) -> Void) {
+        onEvent = receive
+        let early = earlyEvents
+        earlyEvents = []
+        early.forEach(receive)
+    }
+
+    private func report(_ event: SessionEvent) {
+        if let onEvent { onEvent(event) } else { earlyEvents.append(event) }
+    }
 
     /// Applies the model and effort. The permission mode changes only through selectPermissionMode.
     func updateSettings(_ settings: ModelSettings) {
@@ -545,6 +563,9 @@ final class ChatSession {
     @discardableResult
     func closeKeepingRecordImmediately() -> Task<Void, Never> {
         guard phase != .setup, phase != .connecting, isActive else { return Task {} }
+        // Before lifetime changes, so that the events belong to the conversation that ends.
+        if turnID != nil { report(.responseFinished(.interrupted, error: nil)) }
+        if isOpen { report(.closed(.closed)) }
         lifetime = UUID()
         let token = UUID()
         generation = token
@@ -602,6 +623,7 @@ final class ChatSession {
         cliSessionID = nil
         resumingText = nil
         resetTurns()
+        earlyEvents = []
         let stopping = stopCommands()
         messages.removeAll()
         commands.removeAll()
@@ -677,9 +699,13 @@ final class ChatSession {
             }
         case let .approval(request) where request.key.thread == threadID && !completed.contains(request.key.turn):
             if !request.key.turn.isEmpty { began(request.key.turn) }
+            let previous = approvalSnapshots.first { $0.request.id == request.id }
             if let index = approvals.firstIndex(where: { $0.id == request.id }) {
                 approvals[index] = request
             } else { approvals.append(request) }
+            if let snapshot = approvalSnapshots.first(where: { $0.request.id == request.id }), snapshot != previous {
+                report(.approvalWaiting(snapshot, isUpdate: snapshot.approval == previous?.approval))
+            }
         case let .permissionMode(mode):
             settings.permissionMode = mode
         case let .resolved(thread, id) where thread == threadID:
@@ -703,6 +729,8 @@ final class ChatSession {
                 phase = .ready
                 notice = nil
                 if status == "failed" || status == "interrupted" { holdResults() } else { sendWaitingResults() }
+                report(.responseFinished(SessionEvent.ResponseStatus(rawValue: status) ?? .completed,
+                                         error: status == "failed" ? error ?? reason : nil))
             }
         default: break
         }
@@ -712,6 +740,7 @@ final class ChatSession {
     /// and the composer stays so the next message resumes the session.
     private func disconnect(_ error: Error) {
         guard phase != .disconnected else { return }
+        let wasOpen = isOpen, wasResponding = turnID != nil
         if phase == .connecting {
             notice = error.localizedDescription
         } else {
@@ -723,5 +752,7 @@ final class ChatSession {
         approvals.removeAll()
         answering.removeAll()
         turnID = nil
+        if wasResponding { report(.responseFinished(.failed, error: error.localizedDescription)) }
+        if wasOpen { report(.closed(.disconnected)) }
     }
 }

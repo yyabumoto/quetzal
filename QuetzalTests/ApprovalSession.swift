@@ -1,7 +1,7 @@
 import Foundation
 @testable import Quetzal
 
-/// A session that runs on ControlledAgentClients and gets its approvals from the test.
+/// A session that runs on ControlledAgentClients and gets its approvals and responses from the test.
 @MainActor
 final class ApprovalSession {
     let session: ChatSession
@@ -39,6 +39,28 @@ final class ApprovalSession {
 
     func withdraw(_ request: ApprovalRequest) async throws {
         client.emit(.resolved(thread: "thread", id: request.id))
+        try await sync()
+    }
+
+    /// Sends a message, and returns once the CLI has it, with the response not started.
+    func send() async throws -> Task<Bool, Never> {
+        let client = client, count = await client.sentTexts.count + 1
+        let sending = Task { await session.send("question") }
+        try await waitFor { self.session.phase == .sending }
+        while await client.sentTexts.count < count { try await Task.sleep(for: .milliseconds(5)) }
+        return sending
+    }
+
+    /// Sends a message, and returns once the response has started.
+    func respond(_ turn: String) async throws {
+        let sending = try await send()
+        await client.resumeTurn(.success(turn))
+        guard await sending.value, session.phase == .running else { throw CodexFailure("The response didn't start.") }
+    }
+
+    /// Ends the response of turn, which doesn't have to be one to a message.
+    func complete(_ turn: String, _ status: String = "completed", error: String? = nil) async throws {
+        client.emit(.completed(thread: "thread", turn: turn, status: status, error: error))
         try await sync()
     }
 
