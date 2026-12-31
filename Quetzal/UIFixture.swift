@@ -21,6 +21,11 @@ struct UIFixture: Equatable {
         case markdownReply = "markdown-reply"
         case markdownReplyNarrow = "markdown-reply-narrow"
         case pendingApproval = "pending-approval"
+        case toolApprovalCommand = "tool-approval-command"
+        case toolApprovalFile = "tool-approval-file"
+        case toolApprovalSmallWindow = "tool-approval-small-window"
+        case toolApprovalsWaiting = "tool-approvals-waiting"
+        case toolApprovalsInTurn = "tool-approvals-in-turn"
         case errorNotice = "error-notice"
         case settings
         case severalRepositories = "several-repositories"
@@ -135,8 +140,8 @@ struct UIFixture: Equatable {
     var windowSize: CGSize {
         // In a narrower window, Wide would look the same as Full.
         if textWidth != nil { return CGSize(width: 1400, height: 640) }
-        // The smallest window that fits the sidebar at its initial width and the setup screen at its minimum size.
-        if scenario == .setupSmallWindow { return CGSize(width: 780, height: 381) }
+        // The smallest window that fits the sidebar at its initial width and the setup screen or the chat at its minimum size.
+        if [.setupSmallWindow, .toolApprovalSmallWindow].contains(scenario) { return CGSize(width: 780, height: 381) }
         return CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
     }
 
@@ -279,6 +284,50 @@ struct UIFixture: Equatable {
         "reason": .string("Run the unit tests")
     ])
 
+    /// Requests of Claude Code with the fields that version 2.1.358 sends.
+    static let toolCommand = toolApproval("Bash", description: "Run the unit tests", input: [
+        "command": .string("xcodebuild test -scheme Quetzal"), "description": .string("Run the unit tests"),
+        "dangerouslyDisableSandbox": .bool(true), "run_in_background": .bool(true)
+    ], ["decision_reason_type": .string("sandboxOverride")])
+    static let nextToolCommand = toolApproval("Bash", description: "Show the changes", input: [
+        "command": .string("git diff --stat"), "description": .string("Show the changes")
+    ])
+    static let toolFile = toolApproval("Write", description: "SettingsTests.swift", input: [
+        "file_path": .string("\(folder.path)/Tests/SettingsTests.swift"),
+        "content": .string("""
+            import XCTest
+            @testable import Quetzal
+
+            final class SettingsTests: XCTestCase {
+                private var defaults: UserDefaults!
+                private let suite = UUID().uuidString
+
+                override func setUp() {
+                    defaults = UserDefaults(suiteName: suite)
+                }
+
+                override func tearDown() {
+                    defaults.removePersistentDomain(forName: suite)
+                }
+
+                func testNothingIsSavedAtFirst() {
+                    XCTAssertNil(defaults.string(forKey: "model"))
+                }
+            }
+
+            """)
+    ], ["permission_suggestions": .array([
+        .object(["type": .string("setMode"), "mode": .string("acceptEdits"), "destination": .string("session")])
+    ])])
+
+    private static func toolApproval(_ tool: String, description: String, input: [String: JSON],
+                                     _ others: [String: JSON] = [:]) -> JSON {
+        .object([
+            "subtype": .string("can_use_tool"), "tool_name": .string(tool), "display_name": .string(tool),
+            "description": .string(description), "input": .object(input), "tool_use_id": .string("toolu_01CB2NL7arjTmmEsAdy5XSWd")
+        ].merging(others) { $1 })
+    }
+
     /// Long enough to wrap at every text width.
     static let textWidthPrompt = "The lines in the conversation get hard to read when I make the window wide. Please check how "
         + "the chat view lays out messages, code blocks, and approval cards, and suggest a change that keeps lines short."
@@ -391,6 +440,14 @@ struct UIFixture: Equatable {
             return [(Self.markdownPrompt, FixtureTurn(reply: Self.markdownReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
+        case .toolApprovalCommand, .toolApprovalSmallWindow:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolCommand]))]
+        case .toolApprovalFile:
+            return [(Self.activityPrompt, FixtureTurn(reply: Self.activityReply, toolApprovals: [Self.toolFile]))]
+        case .toolApprovalsWaiting, .toolApprovalsInTurn:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
+                                                             toolApprovals: [Self.toolCommand, Self.nextToolCommand],
+                                                             sendsApprovalsInTurn: scenario == .toolApprovalsInTurn))]
         case .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
             return [(Self.textWidthPrompt, FixtureTurn(reply: Self.textWidthReply, approval: Self.approvalParams))]
         case .errorNotice:
@@ -641,6 +698,7 @@ struct UIFixture: Equatable {
              .closeTerminal: return [quetzal, dotfiles]
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown,
              .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
+             .toolApprovalCommand, .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting, .toolApprovalsInTurn,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
@@ -1014,7 +1072,8 @@ struct UIFixture: Equatable {
     /// Starts session in target's worktree and selects its row, as a first request accepted on the setup screen does.
     private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
-        let usesClaude = [.claudeCodeRunning, .thinkingInProgress, .toolCallsFinished, .toolCallsInterrupted].contains(scenario)
+        let usesClaude = [.claudeCodeRunning, .thinkingInProgress, .toolCallsFinished, .toolCallsInterrupted, .toolApprovalCommand,
+                          .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting, .toolApprovalsInTurn].contains(scenario)
         await session.start(worktree: Self.folder, settings: usesClaude ? Self.claudeSettings : Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: usesClaude ? .claudeCode : .codex)
         if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
@@ -1042,8 +1101,10 @@ struct UIFixture: Equatable {
             case .toolCallsInterrupted: session.phase == .ready && session.messages.count == 5
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
-            case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
+            case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull, .toolApprovalCommand,
+                 .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsInTurn:
                 session.phase == .running && session.approvals.count == 1
+            case .toolApprovalsWaiting: session.phase == .running && session.approvals.count == 2
             case .errorNotice: session.phase == .disconnected
             case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
                  .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2
@@ -1072,6 +1133,10 @@ nonisolated struct FixtureTurn: Sendable {
     let reply: String
     /// Params of a command approval. When set, the turn stays running with this approval pending.
     var approval: JSON? = nil
+    /// Params of tool approvals of Claude Code. When there are any, the turn stays running with them pending.
+    var toolApprovals: [JSON] = []
+    /// Sends each tool approval only after the one before it was answered, as Claude Code does.
+    var sendsApprovalsInTurn = false
     /// Keeps the turn running without an approval.
     var holds = false
     /// What the agent does before it replies.
@@ -1093,6 +1158,7 @@ actor FixtureAgentClient: AgentClient {
     private let startFailure: String?
     private let holdsResume: Bool
     private var sent = 0
+    private var laterApprovals: [ApprovalRequest] = []
 
     /// holdsResume keeps resume from returning until the window closes.
     init(turns: [FixtureTurn], disconnectAfterLastTurn: String?, startFailure: String? = nil, holdsResume: Bool = false) {
@@ -1132,6 +1198,14 @@ actor FixtureAgentClient: AgentClient {
             let key = ItemKey(thread: threadID, turn: id, item: "command")
             continuation.yield(.approval(ApprovalRequest(id: .string("approval-\(sent)"), kind: .command,
                                                          key: key, params: approval)))
+        } else if !turn.toolApprovals.isEmpty {
+            let requests = turn.toolApprovals.enumerated().map { index, params in
+                ApprovalRequest(id: .string("tool-approval-\(sent)-\(index)"), kind: .tool,
+                                key: ItemKey(thread: threadID, turn: id, item: "tool-\(index)"), params: params)
+            }
+            let first = turn.sendsApprovalsInTurn ? 1 : requests.count
+            for request in requests.prefix(first) { continuation.yield(.approval(request)) }
+            laterApprovals = Array(requests.dropFirst(first))
         } else if !turn.holds {
             continuation.yield(.completed(thread: threadID, turn: id, status: turn.status, error: nil))
         }
@@ -1145,7 +1219,15 @@ actor FixtureAgentClient: AgentClient {
 
     func interrupt(threadID: String, turnID: String) async throws {}
 
-    func answer(_ request: ApprovalRequest, allow: Bool) async throws {}
+    func answer(_ request: ApprovalRequest, allow: Bool) async throws {
+        guard !laterApprovals.isEmpty else { return }
+        let next = laterApprovals.removeFirst()
+        Task {
+            // How long Claude Code took to send the next one.
+            try? await Task.sleep(for: .milliseconds(15))
+            continuation.yield(.approval(next))
+        }
+    }
 
     func close() async {
         continuation.finish()
