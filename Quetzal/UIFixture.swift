@@ -1115,7 +1115,9 @@ struct UIFixtureRoot: View {
             PluginAlertFixture(appearance: fixture.appearance)
         } else if fixture.showsSettings {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
-            SettingsView(pendingFolder: fixture.pendingFolder)
+            SettingsTabs(plugins: nil, pendingFolder: fixture.pendingFolder)
+                // Tabs stretch in a window group's window, and the Settings window fits the tab.
+                .fixedSize()
                 .environment(repositories)
                 .environment(updates)
                 .defaultAppStorage(UIFixture.defaults)

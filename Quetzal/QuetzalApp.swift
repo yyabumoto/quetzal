@@ -29,10 +29,13 @@ struct QuetzalApp: App {
 #endif
         .commands {
             TerminalCommands()
-            CommandGroup(after: .appInfo) { CheckForUpdatesButton(updates: delegate.updates) }
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(updates: delegate.updates)
+                ReloadPluginsButton(plugins: delegate.plugins)
+            }
         }
         Settings {
-            SettingsView()
+            SettingsTabs(plugins: delegate.plugins)
                 .environment(repositories)
                 .environment(delegate.updates)
                 .environment(\.commandKeyboard, delegate.commandKeyboard)
