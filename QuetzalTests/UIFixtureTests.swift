@@ -653,13 +653,21 @@ final class UIFixtureTests: XCTestCase {
         window.contentView = NSHostingView(rootView: VStack {
             ForEach(keys, id: \.self) { SettingReader(key: $0, shown: shown) }
         }.defaultAppStorage(store))
-        try await Task.sleep(for: .milliseconds(250))
 
         for key in keys {
+            try await waitFor { shown.values[key] == "before" }
             XCTAssertEqual(shown.values[key], "before", key)
             store.set("after", forKey: key)
-            try await Task.sleep(for: .milliseconds(250))
+            try await waitFor { shown.values[key] == "after" }
             XCTAssertEqual(shown.values[key], "after", key)
+        }
+    }
+
+    /// Returns after 5 seconds even if condition isn't met, so the caller's assertion reports the value.
+    private func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
     }
 
