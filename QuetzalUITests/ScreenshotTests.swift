@@ -202,6 +202,7 @@ final class ScreenshotTests: XCTestCase {
     private func captureWorktreeSelected(_ appearance: String) {
         capture("worktree-selected", appearance) { app in
             [.exists(app.staticTexts["/Users/example/Developer/quetzal"]), .enabled(app.buttons["Send"]), .absent(app.buttons["Start Session"]),
+             .enabled(composerMenu("Model[, ]+gpt-5\\.5", in: app)), .enabled(composerMenu("Effort[, ]+medium", in: app)),
              .absent(modeMenu(in: app))]
         }
     }
@@ -209,6 +210,7 @@ final class ScreenshotTests: XCTestCase {
     private func captureClaudeCodeSetup(_ appearance: String) {
         capture("claude-code-setup", appearance) { app in
             [.exists(app.staticTexts["/Users/example/Developer/quetzal"]), .enabled(app.buttons["Send"]),
+             .enabled(composerMenu("Model", in: app)), .enabled(composerMenu("Effort", in: app)),
              .enabled(modeMenu(showing: "", in: app))]
         }
     }
@@ -216,7 +218,26 @@ final class ScreenshotTests: XCTestCase {
     private func captureClaudeCodeRunning(_ appearance: String) {
         capture("claude-code-running", appearance) { app in
             [.exists(app.staticTexts[Self.copyReply]), .enabled(app.buttons["Interrupt"]),
+             .enabled(composerMenu("Model[, ]+opus", in: app)), .enabled(composerMenu("Effort[, ]+high", in: app)),
              .enabled(modeMenu(showing: "[, ]+Auto", in: app)), requestRuns(in: app), .absent(app.staticTexts["Running…"])]
+        }
+    }
+
+    func testChoosingInASessionUpdatesTheMenus() {
+        continueAfterFailure = false
+        for (scenario, reply, model, effort) in [
+            ("claude-code-running", Self.copyReply, "sonnet", "low"),
+            ("session-in-progress", Self.progressReply, "gpt-6-sol", "high")
+        ] {
+            let app = launch(scenario, "light")
+            // The setup screen, shown until the fixture is ready, has the same menus.
+            XCTAssertTrue(app.staticTexts[reply].waitForExistence(timeout: 10), "\(scenario) did not show its session.")
+            for (title, item) in [("Model", model), ("Effort", effort)] {
+                choose(item, from: title, in: app)
+                XCTAssertTrue(composerMenu("\(title)[, ]+\(item)", in: app).waitForExistence(timeout: 5),
+                              "The closed \(title) menu in \(scenario) doesn't show \(item).")
+            }
+            app.terminate()
         }
     }
 
@@ -300,17 +321,21 @@ final class ScreenshotTests: XCTestCase {
     /// open inside the window. The checkmark is only in the screenshot: XCUIElement doesn't tell whether an item has one.
     private func captureComposerMenu(_ title: String, choosing item: String, among items: [String], _ appearance: String) {
         capture("claude-code-setup", appearance, named: title.lowercased() + "-menu", opening: { app in
-            let menu = self.composerMenu(title, in: app)
-            XCTAssertTrue(menu.waitForExistence(timeout: 10), "There is no \(title) menu.")
-            menu.click()
-            let choice = app.menuItems[item]
-            XCTAssertTrue(choice.waitForExistence(timeout: 5), "The \(title) menu has no \(item).")
-            choice.click()
-            // macOS 26 can leave the choice out of the accessibility label of the Model and Effort menus.
-            return self.composerMenu("\(title)([, ]+\(item))?", in: app)
+            self.choose(item, from: title, in: app)
+            return self.composerMenu("\(title)[, ]+\(item)", in: app)
         }) { app in
             items.map { .enabled(app.menuItems[$0]) }
         }
+    }
+
+    /// Chooses item in the menu below the composer named title, whatever its current choice is.
+    private func choose(_ item: String, from title: String, in app: XCUIApplication) {
+        let menu = composerMenu("\(title)([, ].*)?", in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "There is no \(title) menu.")
+        menu.click()
+        let choice = app.menuItems[item]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), "The \(title) menu has no \(item).")
+        choice.click()
     }
 
     private func captureNewWorktree(_ appearance: String) {
@@ -424,6 +449,7 @@ final class ScreenshotTests: XCTestCase {
     private func captureSessionInProgress(_ appearance: String) {
         capture("session-in-progress", appearance) { app in
             [.exists(app.staticTexts[Self.progressReply]), .exists(app.buttons["Send"]), .absent(app.buttons["Interrupt"]),
+             .enabled(composerMenu("Model[, ]+gpt-5\\.5", in: app)), .enabled(composerMenu("Effort[, ]+medium", in: app)),
              .absent(modeMenu(in: app))]
         }
     }
@@ -902,6 +928,15 @@ final class ScreenshotTests: XCTestCase {
     private static let steadyCaret = ["-NSTextInsertionPointBlinkPeriodOn", "1000000",
                                       "-NSTextInsertionPointBlinkPeriodOff", "0"]
 
+    private func launch(_ scenario: String, _ appearance: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
+                               "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
+                               "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
+        app.launch()
+        return app
+    }
+
     /// name is the screenshot's name, by default the scenario. window finds the window to capture, by default the first
     /// one. menu finds a menu to open before waiting for the conditions.
     private func capture(_ scenario: String, _ appearance: String, named name: String? = nil,
@@ -910,11 +945,7 @@ final class ScreenshotTests: XCTestCase {
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
         let name = name ?? scenario
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-fixture", scenario, "--ui-appearance", appearance,
-                               "--ui-test-runner", String(ProcessInfo.processInfo.processIdentifier),
-                               "-ApplePersistenceIgnoreState", "YES"] + Self.steadyCaret
-        app.launch()
+        let app = launch(scenario, appearance)
         if let menu {
             let button = menu(app)
             XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name)-\(appearance) has no menu to open")
