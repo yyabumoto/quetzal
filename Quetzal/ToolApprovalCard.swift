@@ -44,6 +44,8 @@ private struct ToolApprovalCardContent: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(VisibleText(request.title)).font(.headline)
+                        // "No linguistic content". Otherwise a long tool name wraps with a hyphen that isn't in the request.
+                        .typesettingLanguage(.init(identifier: "zxx"))
                     Spacer()
                     if waiting > 0 {
                         Text(waiting == 1 ? "1 more request is waiting." : "\(waiting) more requests are waiting.")
@@ -123,13 +125,12 @@ struct ToolRequestText: NSViewRepresentable {
         first.headIndent = 16
         further.headIndent = 16
         further.firstLineHeadIndent = 16
-        var common: [NSAttributedString.Key: Any] = [:]
+        // "No linguistic content". Otherwise a long word wraps with a hyphen that isn't in the request.
+        let common: [NSAttributedString.Key: Any] = [.languageIdentifier: "zxx"]
         if request.kind != .tool {
             // Otherwise a paragraph that starts with right-to-left text has its indents on the right.
             first.baseWritingDirection = .leftToRight
             further.baseWritingDirection = .leftToRight
-            // "No linguistic content". Otherwise a long word wraps with a hyphen that isn't in the request.
-            common[.languageIdentifier] = "zxx"
         }
         let body = NSFont.preferredFont(forTextStyle: .body)
         let monospaced = NSFont.monospacedSystemFont(ofSize: body.pointSize, weight: .regular)

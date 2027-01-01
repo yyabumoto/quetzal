@@ -61,6 +61,8 @@ final class ScreenshotTests: XCTestCase {
     func testToolApprovalsWaitingDark() { captureToolApprovalsWaiting("dark") }
     func testToolApprovalInvisibleCharactersLight() { captureToolApprovalInvisibleCharacters("light") }
     func testToolApprovalInvisibleCharactersDark() { captureToolApprovalInvisibleCharacters("dark") }
+    func testToolApprovalLongWordLight() { captureToolApprovalLongWord("light") }
+    func testToolApprovalLongWordDark() { captureToolApprovalLongWord("dark") }
     func testToolApprovalNamesLight() { captureToolApprovalNames("light") }
     func testToolApprovalNamesDark() { captureToolApprovalNames("dark") }
     func testErrorNoticeLight() { captureErrorNotice("light") }
@@ -478,6 +480,14 @@ final class ScreenshotTests: XCTestCase {
         capture("tool-approval-invisible-characters", appearance) { app in
             [.clickable(app.buttons["Allow"]), .exists(output(#"Use mcp__files__write\u{200B}"#, in: app)),
              .exists(request(showing: #"/a\u{202E}txt.b"#, in: app))]
+        }
+    }
+
+    private func captureToolApprovalLongWord(_ appearance: String) {
+        let word = String(repeating: "internationalizationconfiguration", count: 4)
+        capture("tool-approval-long-word", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(output("Use mcp__files__" + word, in: app)),
+             .exists(request(showing: "/" + word, in: app))]
         }
     }
 

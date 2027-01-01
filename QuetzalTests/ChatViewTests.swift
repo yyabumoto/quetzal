@@ -847,6 +847,64 @@ final class ChatViewTests: XCTestCase {
         await approvals.session.close()
     }
 
+    /// Too long for a line of the widest card.
+    private static let longWord = String(repeating: "internationalizationconfiguration", count: 6)
+
+    func testALongWordInAToolApprovalWrapsWithoutAHyphen() async throws {
+        let path: JSON = .string("/w/" + Self.longWord)
+        let requests = [
+            toolApproval("command", input: ["command": path]),
+            toolApproval("field", input: ["command": .string("ls"), "log_file": path]),
+            toolApproval("path", "Write", input: ["file_path": path, "content": .string("one")])
+        ]
+        for width in [520, 1000] as [CGFloat] {
+            let approvals = try await ApprovalSession()
+            host(ChatView(session: approvals.session), width: width)
+            for request in requests {
+                let message = "\(request.id) \(width)"
+                try await approvals.emit(request)
+                try await waitFor { self.requestText != nil }
+                try await settle()
+                let text = try XCTUnwrap(requestText), storage = try XCTUnwrap(text.textStorage)
+                // Text without a language is hyphenated only when the Mac's first preferred language is one that hyphenates.
+                let shown = NSMutableAttributedString(attributedString: storage)
+                shown.enumerateAttribute(.languageIdentifier, in: NSRange(location: 0, length: shown.length)) { language, range, _ in
+                    if language == nil { shown.addAttribute(.languageIdentifier, value: "en", range: range) }
+                }
+                storage.setAttributedString(shown)
+                let separated = try separatingLines(of: shown, in: XCTUnwrap(text.textLayoutManager))
+                XCTAssertGreaterThan(separated.length, shown.length, "\(message) must wrap.")
+                let wrapped = try bitmap(of: text)
+                storage.setAttributedString(separated)
+                XCTAssertEqual(wrapped.tiffRepresentation, try bitmap(of: text).tiffRepresentation, message)
+                try await approvals.withdraw(request)
+                try await waitFor { self.requestText == nil }
+            }
+            await approvals.session.close()
+        }
+    }
+
+    func testALongToolNameInTheTitleOfAnApprovalWrapsWithoutAHyphen() async throws {
+        let request = toolApproval("a", "mcp__files__" + Self.longWord, input: ["path": .string("a")])
+        // Answering keeps the buttons disabled, so they look the same each time.
+        let card = ToolApprovalCard(snapshot: ApprovalSnapshot(request, after: nil), waiting: 0, isAnswering: true, onAnswer: { _ in })
+        /// Draws view as it looks inside a view with language, which applies to text without a language of its own.
+        func drawing(of view: some View, in language: String, width: CGFloat) async throws -> Data? {
+            host(view.typesettingLanguage(.init(identifier: language)), width: width, height: 420)
+            try await settle()
+            return try bitmap(of: XCTUnwrap(window?.contentView)).tiffRepresentation
+        }
+        for width in [488, 800] as [CGFloat] {
+            let title = Text(request.title).font(.headline)
+            let hyphenated = try await drawing(of: title, in: "en", width: width)
+            let plain = try await drawing(of: title, in: "zxx", width: width)
+            XCTAssertNotEqual(hyphenated, plain, "The title must be long enough for a hyphen at \(width).")
+            let inEnglish = try await drawing(of: card, in: "en", width: width)
+            let expected = try await drawing(of: card, in: "zxx", width: width)
+            XCTAssertEqual(inEnglish, expected, "\(width)")
+        }
+    }
+
     /// The parts of text in the color of names, in order. Everything else must have the color of values.
     private func coloredNames(in text: NSAttributedString, _ message: String) -> [(name: String, range: NSRange)] {
         var found: [(name: String, range: NSRange)] = []
@@ -1143,13 +1201,13 @@ final class ChatViewTests: XCTestCase {
         return field
     }
 
-    /// Draws field at two pixels per point.
-    private func bitmap(of field: NSTextField) throws -> NSBitmapImageRep {
+    /// Draws view at two pixels per point.
+    private func bitmap(of view: NSView) throws -> NSBitmapImageRep {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(field.bounds.width) * 2, pixelsHigh: Int(field.bounds.height) * 2, bitsPerSample: 8,
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        bitmap.size = field.bounds.size
-        field.cacheDisplay(in: field.bounds, to: bitmap)
+        bitmap.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: bitmap)
         return bitmap
     }
 
@@ -1237,8 +1295,8 @@ final class ChatViewTests: XCTestCase {
         }
     }
 
-    /// string with a line separator wherever it wraps in a label of width. Unlike a wrap, a separator never adds a hyphen.
-    private func separatingLines(of string: NSAttributedString, width: CGFloat) -> NSAttributedString {
+    /// string with a line separator wherever it wraps in a label of width.
+    private func separatingLines(of string: NSAttributedString, width: CGFloat) throws -> NSAttributedString {
         let content = NSTextContentStorage(), manager = NSTextLayoutManager()
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         // The label's own padding.
@@ -1246,6 +1304,13 @@ final class ChatViewTests: XCTestCase {
         manager.textContainer = container
         content.addTextLayoutManager(manager)
         content.attributedString = string
+        // The manager doesn't keep its content.
+        return try withExtendedLifetime(content) { try separatingLines(of: string, in: manager) }
+    }
+
+    /// string with a line separator wherever it wraps in manager, which lays it out. Unlike a wrap, a separator never adds a hyphen.
+    private func separatingLines(of string: NSAttributedString, in manager: NSTextLayoutManager) throws -> NSAttributedString {
+        let content = try XCTUnwrap(manager.textContentManager)
         var ends: [Int] = []
         manager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
             let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
@@ -1267,7 +1332,7 @@ final class ChatViewTests: XCTestCase {
         let (field, approvals) = try await showCodexApproval(codexApproval(["command": .string("rm -rf " + path), "cwd": .string(path)]))
         let shown = field.attributedStringValue
         for width in stride(from: CGFloat(150), through: 400, by: 50) {
-            let separated = separatingLines(of: shown, width: width)
+            let separated = try separatingLines(of: shown, width: width)
             XCTAssertGreaterThan(separated.length, shown.length, "\(width) must be narrow enough to wrap.")
             let wrapped = try bitmap(of: label(shown, width: width)), expected = try bitmap(of: label(separated, width: width))
             XCTAssertEqual(wrapped.tiffRepresentation, expected.tiffRepresentation, "\(width)")
