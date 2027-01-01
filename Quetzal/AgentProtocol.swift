@@ -193,18 +193,17 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
     }
 
     var details: [String] {
-        if kind == .tool {
-            let (lines, fields) = toolContents
-            return lines + fields.map(\.line)
-        }
-        return contents.map { name, text in name.map { "\($0): \(text)" } ?? text }
+        let tool = kind == .tool ? toolContents : nil
+        let lines = (tool?.lines ?? contents).map { name, text in name.map { "\($0): \(text)" } ?? text }
+        return lines + (tool?.fields ?? []).map(\.line)
     }
 
-    /// What the card shows, in order. Quetzal words every name, and text without one can be from the CLI.
+    /// What the card shows, in order. A name is worded by Quetzal or is the name of a field, and text without one can be from
+    /// the CLI.
     var contents: [(name: String?, text: String)] {
         if kind == .tool {
             let (lines, fields) = toolContents
-            return lines.map { (nil, $0) } + fields.map { ($0.name, $0.value) }
+            return lines + fields.map { ($0.name, $0.value) }
         }
         var rows: [(name: String?, text: String)] = []
         if let command, !command.isEmpty { rows.append((nil, command)) }
@@ -219,11 +218,11 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
         return rows
     }
 
-    /// Everything in a tool request. lines are worded by Quetzal, and fields are the rest of the request.
-    var toolContents: (lines: [String], fields: [ApprovalField]) {
+    /// Everything in a tool request. lines are what Quetzal picks out, and fields are the rest of the request.
+    var toolContents: (lines: [(name: String?, text: String)], fields: [ApprovalField]) {
         var request = params.fields ?? [:], input = params["input"].fields ?? [:]
         if !input.isEmpty { request["input"] = nil }
-        var lines: [String] = []
+        var lines: [(name: String?, text: String)] = []
         /// The text of a field for a line that shows all of it. Blank text can't be seen there, so its field stays listed.
         func take(_ key: String, from fields: inout [String: JSON]) -> String? {
             guard let text = fields[key]?.text else { return nil }
@@ -232,21 +231,21 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
         }
         switch toolName {
         case "Bash":
-            if let command = take("command", from: &input) { lines.append(command) }
-            if let description = take("description", from: &input) { lines.append(description) }
+            if let command = take("command", from: &input) { lines.append((nil, command)) }
+            if let description = take("description", from: &input) { lines.append((nil, description)) }
         case "Write", "Edit", "MultiEdit", "NotebookEdit":
-            if let path = take("file_path", from: &input) ?? take("notebook_path", from: &input) { lines.append(path) }
+            if let path = take("file_path", from: &input) ?? take("notebook_path", from: &input) { lines.append((nil, path)) }
         case "Skill":
-            if let skill = take("skill", from: &input) { lines.append("Skill: \(skill)") }
-            if let args = take("args", from: &input) { lines.append("Arguments: \(args)") }
-            lines.append("Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.")
+            if let skill = take("skill", from: &input) { lines.append(("Skill", skill)) }
+            if let args = take("args", from: &input) { lines.append(("Arguments", args)) }
+            lines.append((nil, "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself."))
         default:
-            lines.append(params["input"].formatted)
+            lines.append((nil, params["input"].formatted))
             input = [:]
             request["input"] = nil
         }
-        if let reason = take("decision_reason", from: &request) { lines.append(reason) }
-        if let path = take("blocked_path", from: &request) { lines.append("Blocked path: \(path)") }
+        if let reason = take("decision_reason", from: &request) { lines.append((nil, reason)) }
+        if let path = take("blocked_path", from: &request) { lines.append(("Blocked path", path)) }
         if title == "Use \(toolName)" { _ = take("tool_name", from: &request) }
         return (lines, ApprovalField.list(input) + ApprovalField.list(request))
     }

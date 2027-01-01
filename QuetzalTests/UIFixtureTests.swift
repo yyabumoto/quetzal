@@ -460,7 +460,8 @@ final class UIFixtureTests: XCTestCase {
             (.toolApprovalSmallWindow, [UIFixture.toolCommand]),
             (.toolApprovalsWaiting, [UIFixture.toolCommand, UIFixture.nextToolCommand]),
             (.toolApprovalInvisibleCharacters, [UIFixture.toolInvisibleCharacters]),
-            (.toolApprovalLongWord, [UIFixture.toolLongWord])
+            (.toolApprovalLongWord, [UIFixture.toolLongWord]),
+            (.toolApprovalNames, [UIFixture.toolNames])
         ]
         for (scenario, params) in scenarios {
             let session = await prepared(scenario).session
