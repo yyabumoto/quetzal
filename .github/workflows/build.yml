@@ -56,6 +56,19 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Run unit tests
+        env:
+          # xcodebuild doesn't pass DEVELOPER_DIR on, and the git and python3 that the tests start would use the default Xcode.
+          TEST_RUNNER_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+        run: |
+          xcodebuild test \
+            -project Quetzal.xcodeproj \
+            -scheme Quetzal \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile
+
   build-macos-26:
     name: Build (macOS 26)
     runs-on: macos-26
@@ -98,3 +111,16 @@ jobs:
             -skipPackagePluginValidation \
             -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Run unit tests
+        env:
+          # xcodebuild doesn't pass DEVELOPER_DIR on, and the git and python3 that the tests start would use the default Xcode.
+          TEST_RUNNER_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+        run: |
+          xcodebuild test \
+            -project Quetzal.xcodeproj \
+            -scheme Quetzal \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -onlyUsePackageVersionsFromResolvedFile

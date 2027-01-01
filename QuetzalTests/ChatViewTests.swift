@@ -1241,9 +1241,14 @@ final class ChatViewTests: XCTestCase {
         ]
     }
 
-    /// The content of the card of a Codex approval. The composer's field is editable.
+    /// The content of the card of a Codex approval. The composer's field is editable. On macOS 26 SwiftUI also shows selectable
+    /// text, such as the folder in the header, in fields like the card's, but without the indent of ToolRequestText.
     private var codexText: NSTextField? {
-        views(NSTextField.self, in: window?.contentView).first { $0.isSelectable && !$0.isEditable }
+        views(NSTextField.self, in: window?.contentView).first { field in
+            let text = field.attributedStringValue
+            guard field.isSelectable, !field.isEditable, text.length > 0 else { return false }
+            return (text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.headIndent == 16
+        }
     }
 
     /// Shows request in a chat of width and returns its content.

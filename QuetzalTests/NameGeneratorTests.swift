@@ -76,9 +76,9 @@ final class NameGeneratorTests: XCTestCase {
 
     private func assertTemporaryWorkFolder(_ call: FakeNamingCLI.Call, file: StaticString = #filePath, line: UInt = #line) {
         // getcwd returns the real path (/private/var/…), so compare the temporary folder through realpath too.
-        let temporary = realpath(FileManager.default.temporaryDirectory.path, nil).map {
-            defer { free($0) }
-            return String(cString: $0)
+        let temporary = realpath(FileManager.default.temporaryDirectory.path, nil).map { path in
+            defer { free(path) }
+            return String(cString: path)
         } ?? ""
         XCTAssertTrue(call.cwd.hasPrefix(temporary + "/"), call.cwd, file: file, line: line)
         XCTAssertEqual(call.entries, [], file: file, line: line)
