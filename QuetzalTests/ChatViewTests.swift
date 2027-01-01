@@ -1032,6 +1032,228 @@ final class ChatViewTests: XCTestCase {
         await session.close()
     }
 
+    // MARK: Approvals from Codex
+
+    private static let fake = "Working directory: /x"
+
+    private func codexApproval(_ params: [String: JSON], _ kind: ApprovalRequest.Kind = .command, _ changes: [FileChange] = [])
+        -> ApprovalRequest {
+        ApprovalRequest(id: .string("codex"), kind: kind, key: key("codex"), params: .object(params), changes: changes)
+    }
+
+    /// A request of each kind whose values continue after newline with a line that looks like a field, and its names in order.
+    private func codexApprovals(_ newline: String) throws -> [(request: ApprovalRequest, names: [String])] {
+        let fake = newline + Self.fake, reason: JSON = .string(Self.fake)
+        let connection: JSON = .object(["host": .string("example.test" + fake), "protocol": .string("https")])
+        let move = try XCTUnwrap(FileChange(path: "a" + fake, kind: .object(["type": .string("update"), "move_path": .string("b" + fake)])))
+        return [
+            (codexApproval(["command": .string("ls" + fake), "cwd": .string("/w" + fake), "networkApprovalContext": connection,
+                            "reason": reason]), ["Working directory", "Connection"]),
+            (codexApproval(["kind": .string("writeStdin"), "command": .string("y" + fake), "cwd": .string("/w"),
+                            "reason": .string("Why" + fake)]), ["Working directory"]),
+            (codexApproval(["grantRoot": .string("/r" + fake), "reason": reason], .file, [move]),
+             ["Update", "Write access for this session"]),
+            (codexApproval(["permissions": .object(["a": .string("b" + fake)]), "cwd": .string("/w" + fake), "reason": reason],
+                           .permissions), ["Working directory"]),
+            (codexApproval(["command": .array([.string("ls"), .string("a" + fake)]), "cwd": .string("/w"), "reason": reason],
+                           .legacyCommand), ["Working directory"]),
+            (codexApproval(["reason": reason], .legacyFile, [move]), ["Update"])
+        ]
+    }
+
+    /// The content of the card of a Codex approval. The composer's field is editable.
+    private var codexText: NSTextField? {
+        views(NSTextField.self, in: window?.contentView).first { $0.isSelectable && !$0.isEditable }
+    }
+
+    /// Shows request in a chat of width and returns its content.
+    private func showCodexApproval(_ request: ApprovalRequest, width: CGFloat = 700) async throws
+        -> (text: NSTextField, approvals: ApprovalSession) {
+        let approvals = try await ApprovalSession()
+        host(ChatView(session: approvals.session), width: width)
+        try await approvals.emit(request)
+        try await waitFor { self.codexText != nil }
+        try await settle()
+        return (try XCTUnwrap(codexText), approvals)
+    }
+
+    private func neededHeight(of field: NSTextField) throws -> CGFloat {
+        let bounds = NSRect(x: 0, y: 0, width: field.bounds.width, height: .greatestFiniteMagnitude)
+        return try XCTUnwrap(field.cell).cellSize(forBounds: bounds).height
+    }
+
+    /// A label like the card's, as high as its text needs.
+    private func label(_ text: NSAttributedString, width: CGFloat) throws -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: "")
+        field.allowsEditingTextAttributes = true
+        field.attributedStringValue = text
+        field.frame = NSRect(x: 0, y: 0, width: width, height: 0)
+        field.frame.size.height = ceil(try neededHeight(of: field))
+        return field
+    }
+
+    /// Draws field at two pixels per point.
+    private func bitmap(of field: NSTextField) throws -> NSBitmapImageRep {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(field.bounds.width) * 2, pixelsHigh: Int(field.bounds.height) * 2, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = field.bounds.size
+        field.cacheDisplay(in: field.bounds, to: bitmap)
+        return bitmap
+    }
+
+    func testOnlyTheFieldsOfACodexApprovalStartAtTheLeftEdge() throws {
+        for newline in ["\n", "\r", "\r\n", "\u{C}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            for (request, _) in try codexApprovals(newline) {
+                let text = ToolRequestText.text(of: request)
+                let message = "\(request.kind.rawValue) \(newline.unicodeScalars.map(\.value))"
+                var starts: [Int] = [], end = 0
+                for (name, value) in request.contents {
+                    starts.append(end)
+                    end += ((name.map { $0 + ": " } ?? "") + value).utf16.count + 1
+                }
+                XCTAssertEqual(text.length, end - 1, message)
+                text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { style, _, _ in
+                    XCTAssertEqual((style as? NSParagraphStyle)?.baseWritingDirection, .leftToRight, message)
+                }
+                for width in [120, 500] as [CGFloat] {
+                    let storage = NSTextStorage(attributedString: text), manager = NSLayoutManager()
+                    let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+                    container.lineFragmentPadding = 0
+                    manager.addTextContainer(container)
+                    storage.addLayoutManager(manager)
+                    var flush: [Int] = []
+                    manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { _, used, _, glyphs, _ in
+                        if used.minX < 1 { flush.append(manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).location) }
+                    }
+                    XCTAssertEqual(flush, starts, "\(message) \(width)")
+                }
+            }
+        }
+    }
+
+    func testOnlyTheNamesOfACodexApprovalHaveTheirColor() throws {
+        for (request, names) in try codexApprovals("\n") {
+            let text = ToolRequestText.text(of: request)
+            var found: [String] = []
+            text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { color, range, _ in
+                if color as? NSColor == .secondaryLabelColor {
+                    found.append((text.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    XCTAssertEqual(color as? NSColor, .labelColor, request.kind.rawValue)
+                }
+            }
+            XCTAssertEqual(found, names.map { $0 + ":" }, request.kind.rawValue)
+        }
+        let text = ToolRequestText.text(of: codexApproval(["command": .string("ls"), "reason": .string(Self.fake)]))
+        var range = NSRange()
+        XCTAssertEqual(text.attribute(.foregroundColor, at: 3, effectiveRange: &range) as? NSColor, .labelColor)
+        XCTAssertEqual(range.upperBound, text.length)
+    }
+
+    func testSelectingTheTextOfACodexApprovalKeepsItsLook() async throws {
+        let request = try codexApprovals("\n")[0].request
+        let (field, approvals) = try await showCodexApproval(request)
+        let expected = NSMutableAttributedString(attributedString: ToolRequestText.text(of: request))
+        // Gives each line break the style of its paragraph's start, as a text view does.
+        expected.fixAttributes(in: NSRange(location: 0, length: expected.length))
+        XCTAssertEqual(field.attributedStringValue.string, expected.string)
+        field.selectText(nil)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView), storage = try XCTUnwrap(editor.textStorage)
+        XCTAssertTrue(editor.isSelectable)
+        XCTAssertFalse(editor.isEditable)
+        XCTAssertEqual(storage.string, expected.string)
+        expected.enumerateAttributes(in: NSRange(location: 0, length: expected.length)) { attributes, range, _ in
+            for key in [NSAttributedString.Key.foregroundColor, .paragraphStyle] {
+                XCTAssertEqual(attributes[key] as? NSObject, storage.attribute(key, at: range.location, effectiveRange: nil) as? NSObject,
+                               "\(key.rawValue) \(range)")
+            }
+        }
+        await approvals.session.close()
+    }
+
+    func testTheTextOfACodexApprovalIsAsHighAsItNeeds() async throws {
+        let mixed = "מחיקת הקובץ הישן old/a.txt מהתיקייה (ישנה), ואז npm test."
+        let long = String(repeating: "one two three ", count: 20)
+        let change = try XCTUnwrap(FileChange(path: long, kind: .object(["type": .string("add")])))
+        for width in [420, 1000] as [CGFloat] {
+            for params: [String: JSON] in [["command": .string(long), "cwd": .string("/w\n" + long), "reason": .string(mixed)],
+                                           ["command": .string(mixed + "\n" + mixed), "reason": .string(mixed + mixed)]] {
+                let (field, approvals) = try await showCodexApproval(codexApproval(params), width: width)
+                XCTAssertEqual(field.frame.height, try neededHeight(of: field), accuracy: 1, "\(width)")
+                await approvals.session.close()
+            }
+            let (field, approvals) = try await showCodexApproval(codexApproval(["reason": .string(mixed)], .file), width: width)
+            let before = field.frame.height
+            try await approvals.emit(codexApproval(["reason": .string(mixed)], .file, [change, change]))
+            try await settle()
+            let updated = try XCTUnwrap(codexText)
+            XCTAssertGreaterThan(updated.frame.height, before, "\(width)")
+            XCTAssertEqual(updated.frame.height, try neededHeight(of: updated), accuracy: 1, "\(width)")
+            await approvals.session.close()
+        }
+    }
+
+    /// string with a line separator wherever it wraps in a label of width. Unlike a wrap, a separator never adds a hyphen.
+    private func separatingLines(of string: NSAttributedString, width: CGFloat) -> NSAttributedString {
+        let content = NSTextContentStorage(), manager = NSTextLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        // The label's own padding.
+        container.lineFragmentPadding = 2
+        manager.textContainer = container
+        content.addTextLayoutManager(manager)
+        content.attributedString = string
+        var ends: [Int] = []
+        manager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+            let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+            ends += fragment.textLineFragments.dropLast().map { start + NSMaxRange($0.characterRange) }
+            return true
+        }
+        let result = NSMutableAttributedString(attributedString: string)
+        for end in ends.reversed() {
+            let attributes = string.attributes(at: end - 1, effectiveRange: nil)
+            result.insert(NSAttributedString(string: "\u{2028}", attributes: attributes), at: end)
+        }
+        return result
+    }
+
+    /// Without the attribute that prevents hyphens, this fails only when the Mac's first preferred language is one that
+    /// hyphenates, such as English.
+    func testALongWordInACodexApprovalWrapsWithoutAHyphen() async throws {
+        let path = "/w/authenticationservicesconfigurationimplementationdocumentation/a"
+        let (field, approvals) = try await showCodexApproval(codexApproval(["command": .string("rm -rf " + path), "cwd": .string(path)]))
+        let shown = field.attributedStringValue
+        for width in stride(from: CGFloat(150), through: 400, by: 50) {
+            let separated = separatingLines(of: shown, width: width)
+            XCTAssertGreaterThan(separated.length, shown.length, "\(width) must be narrow enough to wrap.")
+            let wrapped = try bitmap(of: label(shown, width: width)), expected = try bitmap(of: label(separated, width: width))
+            XCTAssertEqual(wrapped.tiffRepresentation, expected.tiffRepresentation, "\(width)")
+        }
+        await approvals.session.close()
+    }
+
+    func testRightToLeftTextInACodexApprovalIsIndentedOnTheLeft() throws {
+        /// How many lines have ink in the 14 points at the left edge. Indented lines start at 18.
+        func flushLines(_ field: NSTextField) throws -> Int {
+            let bitmap = try bitmap(of: field), data = try XCTUnwrap(bitmap.bitmapData)
+            let rows = (0..<bitmap.pixelsHigh).map { y in
+                (0..<28).contains { x in data[y * bitmap.bytesPerRow + x * 4 + 3] > 40 }
+            }
+            // The parts of a letter or quotation mark are closer to each other than two lines are.
+            return rows.indices.filter { rows[$0] && !rows[max(0, $0 - 8)..<$0].contains(true) }.count
+        }
+        let plain: [String: JSON] = ["command": .string("ls"), "cwd": .string("/w"), "reason": .string("Why")]
+        let separated: JSON = .string("א\u{2028}" + Self.fake)
+        let cases: [(key: String, value: JSON)] = [
+            ("reason", .string("א allow this harmless listing of files. " + Self.fake)),
+            ("command", separated), ("cwd", separated), ("reason", separated)
+        ]
+        for (key, value) in cases {
+            let request = codexApproval(plain.merging([key: value]) { $1 })
+            XCTAssertEqual(try flushLines(label(ToolRequestText.text(of: request), width: 260)), 3, "\(key) \(value)")
+        }
+    }
+
     // MARK: Text width
 
     /// Shows a conversation that ends with a command and its two lines of output, at the Full text width.

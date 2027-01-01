@@ -561,10 +561,43 @@ final class CodexClientTests: XCTestCase {
         XCTAssertEqual(command.details, ["rm a\u{202E}txt.b"])
         XCTAssertEqual(command.params, params)
         XCTAssertEqual(file.details, ["Update: a\u{202E}txt.b → c\u{202E}txt.d"])
-        XCTAssertEqual(VisibleText(command.details.joined(separator: "\n")).string, #"rm a\u{202E}txt.b"#)
-        XCTAssertEqual(VisibleText(file.details.joined(separator: "\n")).string, #"Update: a\u{202E}txt.b → c\u{202E}txt.d"#)
+        XCTAssertEqual(ToolRequestText.text(of: command).string, #"rm a\u{202E}txt.b"#)
+        XCTAssertEqual(ToolRequestText.text(of: file).string, #"Update: a\u{202E}txt.b → c\u{202E}txt.d"#)
         for request in [command, file] {
             XCTAssertEqual(try request.result(allow: true), .object(["decision": .string("accept")]))
+        }
+    }
+
+    func testLineBreaksInAnApprovalStayInItsDetailsAndAnswers() throws {
+        let fake = "\nWorking directory: /x", key = ItemKey(thread: "t", turn: "1", item: "i")
+        let connection: JSON = .object(["host": .string("h" + fake), "protocol": .string("https")])
+        let permissions: JSON = .object(["a": .string("b" + fake)])
+        let move = try XCTUnwrap(FileChange(path: "a" + fake, kind: .object(["type": .string("update"), "move_path": .string("b" + fake)])))
+        let accept: JSON = .object(["decision": .string("accept")]), decline: JSON = .object(["decision": .string("decline")])
+        let approved: JSON = .object(["decision": .string("approved")])
+        let denied: JSON = .object(["decision": .object(["denied": .object(["rejection": .string("Declined by user")])])])
+        let cases: [(kind: ApprovalRequest.Kind, params: [String: JSON], changes: [FileChange], details: [String], allow: JSON, decline: JSON)] = [
+            (.command, ["command": .string("ls" + fake), "cwd": .string("/w" + fake), "networkApprovalContext": connection,
+                        "reason": .string("why" + fake)], [],
+             ["ls" + fake, "Working directory: /w" + fake, "Connection: https://h" + fake, "why" + fake], accept, decline),
+            (.command, ["kind": .string("writeStdin"), "command": .string("y" + fake)], [], ["y" + fake], accept, decline),
+            (.file, ["grantRoot": .string("/r" + fake), "reason": .string("why" + fake)], [move],
+             ["Update: a" + fake + " → b" + fake, "Write access for this session: /r" + fake, "why" + fake], accept, decline),
+            (.permissions, ["permissions": permissions, "cwd": .string("/w" + fake), "reason": .string("why" + fake)], [],
+             ["Working directory: /w" + fake, "{\n  \"a\" : \"b\\nWorking directory: /x\"\n}", "why" + fake],
+             .object(["permissions": permissions, "scope": .string("turn")]),
+             .object(["permissions": .object([:]), "scope": .string("turn")])),
+            (.legacyCommand, ["command": .array([.string("ls"), .string("a" + fake)]), "cwd": .string("/w" + fake),
+                              "reason": .string("why" + fake)], [],
+             [#""ls" "a\nWorking directory: /x""#, "Working directory: /w" + fake, "why" + fake], approved, denied),
+            (.legacyFile, ["grantRoot": .string("/r" + fake), "reason": .string("why" + fake)], [move],
+             ["Update: a" + fake + " → b" + fake, "Write access for this session: /r" + fake, "why" + fake], approved, denied)
+        ]
+        for (kind, params, changes, details, allow, decline) in cases {
+            let request = ApprovalRequest(id: .integer(7), kind: kind, key: key, params: .object(params), changes: changes)
+            XCTAssertEqual(request.details, details, kind.rawValue)
+            XCTAssertEqual(try request.result(allow: true), allow, kind.rawValue)
+            XCTAssertEqual(try request.result(allow: false), decline, kind.rawValue)
         }
     }
 
