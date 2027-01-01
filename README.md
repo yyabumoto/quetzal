@@ -42,7 +42,7 @@ xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platfo
 | `QuetzalTests/` | Unit tests |
 | `QuetzalUITests/` | UI tests that capture screenshots of fixture states |
 | `design/` | Specifications of current behavior. Start at [design/README.md](design/README.md) |
-| `.github/workflows/` | Workflows that build the app and run the UI tests on macOS 26 and 27, and publish releases |
+| `.github/workflows/` | Workflows that build the app and run the unit and UI tests on macOS 26 and 27, and publish releases |
 | `.github/scripts/` | Scripts that the workflows run |
 
 ## License
