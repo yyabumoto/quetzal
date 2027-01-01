@@ -847,6 +847,57 @@ final class ChatViewTests: XCTestCase {
         await approvals.session.close()
     }
 
+    /// The parts of text in the color of names, in order. Everything else must have the color of values.
+    private func coloredNames(in text: NSAttributedString, _ message: String) -> [(name: String, range: NSRange)] {
+        var found: [(name: String, range: NSRange)] = []
+        text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { color, range, _ in
+            if color as? NSColor == .secondaryLabelColor {
+                found.append(((text.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines), range))
+            } else {
+                XCTAssertEqual(color as? NSColor, .labelColor, message)
+            }
+        }
+        return found
+    }
+
+    func testOnlyTheNamesOfAToolApprovalHaveTheirColor() throws {
+        let fake = "Blocked path: /x"
+        let extra: [String: JSON] = ["decision_reason": .string(fake), "blocked_path": .string("/etc")]
+        let bash = ToolRequestText.text(of: toolApproval(
+            "a", input: ["command": .string("ls\n" + fake), "description": .string(fake)], extra))
+        XCTAssertEqual(bash.string, """
+        ls
+        Blocked path: /x
+        Blocked path: /x
+        Blocked path: /x
+        Blocked path: /etc
+        tool_name: Bash
+        tool_use_id: a
+        """)
+        let bashNames = coloredNames(in: bash, "Bash")
+        XCTAssertEqual(bashNames.map(\.name), ["Blocked path:", "tool_name:", "tool_use_id:"])
+        XCTAssertEqual(bashNames.first?.range.upperBound, (bash.string as NSString).range(of: "/etc").location)
+
+        let skill = ToolRequestText.text(of: toolApproval(
+            "b", "Skill", input: ["skill": .string("deploy"), "args": .string("a\n" + fake)], extra))
+        XCTAssertEqual(skill.string, """
+        Skill: deploy
+        Arguments:
+        a
+        Blocked path: /x
+        Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.
+        Blocked path: /x
+        Blocked path: /etc
+        tool_use_id: b
+        """)
+        XCTAssertEqual(coloredNames(in: skill, "Skill").map(\.name), ["Skill:", "Arguments:", "Blocked path:", "tool_use_id:"])
+        let arguments = (skill.string as NSString).range(of: "a\n" + fake)
+        for location in [arguments.location, arguments.location + 2] {
+            let style = try XCTUnwrap(skill.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertGreaterThan(style.firstLineHeadIndent, 0, "\(location)")
+        }
+    }
+
     func testToolApprovalContentIsAtMostTwelveLinesHighAndStartsAtItsTop() async throws {
         let approvals = try await ApprovalSession()
         host(ChatView(session: approvals.session))
@@ -1134,16 +1185,8 @@ final class ChatViewTests: XCTestCase {
 
     func testOnlyTheNamesOfACodexApprovalHaveTheirColor() throws {
         for (request, names) in try codexApprovals("\n") {
-            let text = ToolRequestText.text(of: request)
-            var found: [String] = []
-            text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { color, range, _ in
-                if color as? NSColor == .secondaryLabelColor {
-                    found.append((text.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines))
-                } else {
-                    XCTAssertEqual(color as? NSColor, .labelColor, request.kind.rawValue)
-                }
-            }
-            XCTAssertEqual(found, names.map { $0 + ":" }, request.kind.rawValue)
+            let found = coloredNames(in: ToolRequestText.text(of: request), request.kind.rawValue)
+            XCTAssertEqual(found.map(\.name), names.map { $0 + ":" }, request.kind.rawValue)
         }
         let text = ToolRequestText.text(of: codexApproval(["command": .string("ls"), "reason": .string(Self.fake)]))
         var range = NSRange()

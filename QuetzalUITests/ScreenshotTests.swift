@@ -61,6 +61,8 @@ final class ScreenshotTests: XCTestCase {
     func testToolApprovalsWaitingDark() { captureToolApprovalsWaiting("dark") }
     func testToolApprovalInvisibleCharactersLight() { captureToolApprovalInvisibleCharacters("light") }
     func testToolApprovalInvisibleCharactersDark() { captureToolApprovalInvisibleCharacters("dark") }
+    func testToolApprovalNamesLight() { captureToolApprovalNames("light") }
+    func testToolApprovalNamesDark() { captureToolApprovalNames("dark") }
     func testErrorNoticeLight() { captureErrorNotice("light") }
     func testErrorNoticeDark() { captureErrorNotice("dark") }
     func testSettingsLight() { captureSettings("light") }
@@ -476,6 +478,13 @@ final class ScreenshotTests: XCTestCase {
         capture("tool-approval-invisible-characters", appearance) { app in
             [.clickable(app.buttons["Allow"]), .exists(output(#"Use mcp__files__write\u{200B}"#, in: app)),
              .exists(request(showing: #"/a\u{202E}txt.b"#, in: app))]
+        }
+    }
+
+    private func captureToolApprovalNames(_ appearance: String) {
+        capture("tool-approval-names", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "Skill: deploy\nArguments: --prod", in: app)),
+             .exists(request(showing: "Blocked path: /x\nBlocked path: /Users/example/.ssh", in: app))]
         }
     }
 

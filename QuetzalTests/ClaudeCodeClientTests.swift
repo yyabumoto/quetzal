@@ -899,6 +899,16 @@ final class ClaudeCodeClientTests: XCTestCase {
             "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
             #"args: ["--prod"]"#
         ])
+        try check(#"{"tool_name":"Skill","input":{"skill":"a\nb","args":"c\nd"},"blocked_path":"/x\ny"}"#, [
+            "Skill: a\nb", "Arguments: c\nd",
+            "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
+            "Blocked path: /x\ny"
+        ])
+        try check(#"{"tool_name":"Skill","input":{"skill":"  "}}"#, [
+            "Skill:   ",
+            "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
+            #"skill: "  ""#
+        ])
     }
 
     func testAToolApprovalFieldCantLookLikeAnother() throws {
