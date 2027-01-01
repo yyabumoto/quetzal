@@ -101,6 +101,18 @@ final class ShellConnectionTests: XCTestCase {
         XCTAssertFalse(shell.connection.hasRunningCommand)
     }
 
+    func testReportsTheExitStatusWhenTheExitIsAnnouncedEarly() async throws {
+        let shell = try started()
+        try await waitUntilReady(shell)
+        shell.run("sleep 0.3; exit 3")
+        let process = try XCTUnwrap(shell.connection.process)
+        shell.connection.processTerminated(process, exitCode: 0)
+        XCTAssertEqual(shell.exits, [.status(3)])
+        XCTAssertTrue(isGone(process.shellPid))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(shell.exits.count, 1)
+    }
+
     func testResizesThePseudoTerminal() async throws {
         let shell = try started()
         shell.connection.resize(TerminalSize(columns: 91, rows: 17, pixelWidth: 0, pixelHeight: 0))
