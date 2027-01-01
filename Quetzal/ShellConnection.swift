@@ -26,6 +26,21 @@ nonisolated enum ShellExit: Equatable, Sendable {
         self = signal == 0 ? .status((waitStatus >> 8) & 0xff) : .signal(signal)
     }
 
+    /// How the child pid ended, and reaps it if SwiftTerm didn't. reported is the wait status from SwiftTerm.
+    ///
+    /// The kernel announces an exit just before the child can be reaped. SwiftTerm calls waitpid only once, without
+    /// waiting, and reports 0 when that is too early, so a 0 is only right when the child is already reaped.
+    init(ofEndedChild pid: pid_t, reported: Int32?) {
+        var status = reported ?? 0
+        if status == 0 {
+            var late: Int32 = 0, result: pid_t
+            // The child is past everything that can take long, so this wait is short.
+            repeat { result = waitpid(pid, &late, 0) } while result == -1 && errno == EINTR
+            if result == pid { status = late }
+        }
+        self.init(waitStatus: status)
+    }
+
     var message: String {
         switch self {
         case .status(0): "The shell exited."
@@ -142,7 +157,8 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
     private let environment: [String: String]
     private let shell: () -> ShellCommand?
     private let script: String?
-    private var process: LocalProcess?
+    /// Not private only for tests. nil before start.
+    private(set) var process: LocalProcess?
     /// Set once the process is reaped, which can be before exit is called. Its ID can belong to another process then.
     private var isReaped = false
     private var receivedOutput = false
@@ -240,8 +256,8 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
 
     nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         MainActor.assumeIsolated {
+            let status = ShellExit(ofEndedChild: source.shellPid, reported: exitCode)
             isReaped = true
-            let status = ShellExit(waitStatus: exitCode ?? 0)
             guard script != nil else { return reportExit(status) }
             Task {
                 await waitForRemainingOutput(of: source)
