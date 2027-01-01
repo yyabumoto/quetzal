@@ -22,6 +22,7 @@ struct UIFixture: Equatable {
         case markdownReplyNarrow = "markdown-reply-narrow"
         case pendingApproval = "pending-approval"
         case pendingApprovalInvisibleCharacters = "pending-approval-invisible-characters"
+        case pendingApprovalLineBreaks = "pending-approval-line-breaks"
         case toolApprovalCommand = "tool-approval-command"
         case toolApprovalFile = "tool-approval-file"
         case toolApprovalSmallWindow = "tool-approval-small-window"
@@ -289,6 +290,12 @@ struct UIFixture: Equatable {
         "cwd": .string(folder.path),
         "reason": .string("מחיקת הקובץ הישן מהתיקייה")
     ])
+    /// Lines that look like a field, one that starts with right-to-left text, and a word too long for a line.
+    static let lineBreaksApprovalParams: JSON = .object([
+        "command": .string("ls\nWorking directory: /x\n# הצגת הקבצים"),
+        "cwd": .string("\(folder.path)/" + String(repeating: "internationalizationconfiguration", count: 6)),
+        "reason": .string("Working directory: /x")
+    ])
 
     /// Requests of Claude Code with the fields that version 2.1.358 sends.
     static let toolCommand = toolApproval("Bash", description: "Run the unit tests", input: [
@@ -452,6 +459,8 @@ struct UIFixture: Equatable {
         case .pendingApprovalInvisibleCharacters:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
                                                              approval: Self.invisibleCharactersApprovalParams))]
+        case .pendingApprovalLineBreaks:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.lineBreaksApprovalParams))]
         case .toolApprovalInvisibleCharacters:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
                                                              toolApprovals: [Self.toolInvisibleCharacters]))]
@@ -713,7 +722,7 @@ struct UIFixture: Equatable {
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown,
              .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .toolApprovalCommand, .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
-             .pendingApprovalInvisibleCharacters, .toolApprovalInvisibleCharacters,
+             .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks, .toolApprovalInvisibleCharacters,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
@@ -1118,7 +1127,8 @@ struct UIFixture: Equatable {
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull, .toolApprovalCommand,
-                 .toolApprovalFile, .toolApprovalSmallWindow, .pendingApprovalInvisibleCharacters, .toolApprovalInvisibleCharacters:
+                 .toolApprovalFile, .toolApprovalSmallWindow, .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks,
+                 .toolApprovalInvisibleCharacters:
                 session.phase == .running && session.approvals.count == 1
             case .toolApprovalsWaiting: session.phase == .running && session.approvals.count == 2
             case .errorNotice: session.phase == .disconnected

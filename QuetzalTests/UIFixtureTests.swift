@@ -439,7 +439,8 @@ final class UIFixtureTests: XCTestCase {
 
     func testPendingApproval() async {
         for (scenario, params) in [(.pendingApproval, UIFixture.approvalParams),
-                                   (.pendingApprovalInvisibleCharacters, UIFixture.invisibleCharactersApprovalParams)]
+                                   (.pendingApprovalInvisibleCharacters, UIFixture.invisibleCharactersApprovalParams),
+                                   (.pendingApprovalLineBreaks, UIFixture.lineBreaksApprovalParams)]
             as [(UIFixture.Scenario, JSON)] {
             let session = await prepared(scenario).session
             XCTAssertEqual(session.phase, .running, scenario.rawValue)
