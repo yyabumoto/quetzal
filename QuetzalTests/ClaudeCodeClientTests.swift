@@ -44,8 +44,8 @@ struct ClaudeMockServer {
             expected +=["--permission-prompt-tool","stdio","--include-partial-messages"]
             expected += ["--session-id",sid] if resume is None else ["--resume",resume]
             expected += ["--disallowedTools","AskUserQuestion","--setting-sources","user"]
-            if settings is None: assert args == expected, args
-            else: assert args[:-1] == expected + ["--settings"] and json.loads(args[-1]) == settings, args
+            settings = dict(settings or {}, showThinkingSummaries=True)
+            assert args[:-1] == expected + ["--settings"] and json.loads(args[-1]) == settings, args
             assert os.path.samefile(os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))
             with open("sid", "w") as marker: marker.write(sid)
             req = read()
@@ -75,6 +75,17 @@ struct ClaudeMockServer {
         def assistant(msg, text, model="claude-test", parent=None):
             content = [{"type":"text","text":text}]
             return {"type":"assistant","message":{"id":msg,"model":model,"role":"assistant","content":content},"parent_tool_use_id":parent,"session_id":sid}
+        def think_block(index): return stream({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}})
+        def think(index, text, parent=None):
+            return stream({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":text}}, parent)
+        def content(msg, *blocks, parent=None): return dict(assistant(msg, "", parent=parent), message={"id":msg,"model":"claude-test","content":list(blocks)})
+        def thought(msg, text, parent=None): return content(msg, {"type":"thinking","thinking":text,"signature":"x"}, parent=parent)
+        def use(msg, id, name, input, parent=None): return content(msg, {"type":"tool_use","id":id,"name":name,"input":input}, parent=parent)
+        def used(id, text, is_error=False, meta=None, parent=None):
+            line = {"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":text,"is_error":is_error}]},"parent_tool_use_id":parent,"session_id":sid}
+            if meta is not None: line["tool_result_meta"] = [dict(meta, id=id)]
+            return line
         def result(subtype="success", is_error=False, **extra):
             return dict({"type":"result","subtype":subtype,"is_error":is_error,"session_id":sid}, **extra)
         def ask(request_id, tool, input, **extra):
@@ -107,6 +118,10 @@ func describe(_ event: AgentEvent) -> String {
     }
     switch event {
     case let .message(key, text, final): return "message \(key.turn) \(key.item) \(text)\(final ? " final" : "")"
+    case let .thinking(key, text, final): return "thinking \(key.turn) \(key.item) \(text)\(final ? " final" : "")"
+    case let .tool(key, call):
+        return "tool \(key.turn) \(key.item) \(call.name) \(call.summary) \(call.status)"
+            + (call.result.text.isEmpty ? "" : ": \(call.result.text)")
     case let .completed(_, turn, status, error): return "completed \(turn) \(status)" + (error.map { " \($0)" } ?? "")
     case let .approval(request): return "approval \(request.key.turn) \(name(request.id))"
     case let .resolved(_, id): return "resolved \(name(id))"
@@ -383,6 +398,124 @@ final class ClaudeCodeClientTests: XCTestCase {
         await withinDeadline("Close session") { await client.close() }
     }
 
+    /// The events of a turn in which the CLI sends messages, a list in Python, before the result.
+    private func events(of messages: String) async throws -> [String] {
+        let server = try ClaudeMockServer("start()\nuser(1)\nburst(\(messages), result())\nwait()")
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        var seen: [String] = []
+        while true {
+            let event = try await next(&events)
+            if case .completed = event { break }
+            seen.append(describe(event))
+        }
+        await withinDeadline("Close session") { await client.close() }
+        return seen
+    }
+
+    func testThinkingIsSeparateFromTheReply() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), think_block(0), think(0,"Let me"), think(0," see.\n\n"), thought("m","Let me see!\n\n"), block(1), delta(1,"Hi"),
+        assistant("m","Hi.")
+        """#)
+        XCTAssertEqual(seen, ["thinking 1 m:0 Let me", "thinking 1 m:0 Let me see.", "thinking 1 m:0 Let me see! final",
+                              "message 1 m:1 Hi", "message 1 m:1 Hi. final"])
+    }
+
+    func testInterleavedThinkingAndRepliesKeepTheirItems() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), think_block(0), think(0,"a"), block(1), delta(1,"b"), think_block(2), think(2,"c"), block(3), delta(3,"d"),
+        thought("m","A"), assistant("m","B"), thought("m","C"), assistant("m","D")
+        """#)
+        XCTAssertEqual(seen, ["thinking 1 m:0 a", "message 1 m:1 b", "thinking 1 m:2 c", "message 1 m:3 d",
+                              "thinking 1 m:0 A final", "message 1 m:1 B final", "thinking 1 m:2 C final", "message 1 m:3 D final"])
+    }
+
+    func testThinkingWithoutDeltasOrInOneDelta() async throws {
+        let seen = try await events(of: #"""
+        thought("m1","only final"), begin("m2"), think_block(0), think(0,"at once"), thought("m2","at once")
+        """#)
+        XCTAssertEqual(seen, ["thinking 1 m1:final-1 only final final", "thinking 1 m2:0 at once", "thinking 1 m2:0 at once final"])
+    }
+
+    func testThinkingWithoutTextIsLeftOut() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), think_block(0), think(0,""), thought("m",""), think_block(1), think(1," \n"), thought("m"," \n"),
+        stream({"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"x"}}),
+        content("m",{"type":"redacted_thinking","data":"x"}), block(3), delta(3,"Hi"), assistant("m","Hi!"),
+        think_block(4), think(4,"kept"), thought("m","")
+        """#)
+        XCTAssertEqual(seen, ["message 1 m:3 Hi", "message 1 m:3 Hi! final", "thinking 1 m:4 kept", "thinking 1 m:4 kept final"])
+    }
+
+    func testToolCallsAndTheirResults() async throws {
+        let seen = try await events(of: #"""
+        begin("m"), use("m","a","Bash",{"command":"ls"}), use("m","b","Read",{"file_path":os.getcwd() + "/x/y.txt"}),
+        used("b","text"), used("a",[{"type":"text","text":"No such file"}],is_error=True)
+        """#)
+        XCTAssertEqual(seen, ["tool 1 a Bash ls running", "tool 1 b Read x/y.txt running", "tool 1 b Read x/y.txt finished: text",
+                              "tool 1 a Bash ls failed: No such file"])
+    }
+
+    func testToolCallsRejectedByTheCLIAndInterruptedOnes() async throws {
+        // An interrupted call has the same non_execution_kind as one that the settings reject.
+        let seen = try await events(of: #"""
+        use("m","a","Bash",{"command":"ls /"}),
+        used("a","Blocked",True,{"non_execution_kind":"user-rejected","permission_decision":{"decision":"reject","source":"config"}}),
+        use("m","b","Bash",{"command":"sleep 30"}),
+        used("b","Stopped",True,{"non_execution_kind":"user-rejected","call_ended":"stopped_during_run"}),
+        use("m","c","Bash",{"command":"false"}), used("c","",True,{"permission_decision":{"decision":"accept"}})
+        """#)
+        XCTAssertEqual(seen, ["tool 1 a Bash ls / running", "tool 1 a Bash ls / declined: Blocked",
+                              "tool 1 b Bash sleep 30 running", "tool 1 b Bash sleep 30 failed: Stopped",
+                              "tool 1 c Bash false running", "tool 1 c Bash false failed"])
+    }
+
+    func testToolCallTheUserDeclined() async throws {
+        let server = try ClaudeMockServer(#"""
+        start()
+        user(1)
+        send(use("m","use-a","Write",{"file_path":"/x","content":"hi"}))
+        send(ask("a","Write",{"file_path":"/x","content":"hi"}))
+        read()
+        send(used("use-a","The user declined this tool use.",True))
+        send(result())
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let client = server.client()
+        var events = client.events.makeAsyncIterator()
+        let thread = try await client.start(worktree: server.folder, settings: settings)
+        _ = try await client.startTurn(threadID: thread, text: "1", settings: settings)
+        try await expect(&events, "tool 1 use-a Write /x running")
+        guard case .approval(let request) = try await next(&events) else { return XCTFail("Expected an approval") }
+        try await client.answer(request, allow: false)
+        try await expect(&events, "tool 1 use-a Write /x declined: The user declined this tool use.")
+        try await expect(&events, "completed 1 completed")
+        await withinDeadline("Close session") { await client.close() }
+    }
+
+    func testSubagentActivityIsLeftOut() async throws {
+        let seen = try await events(of: #"""
+        use("m","task","Agent",{"prompt":"Look"}), begin("m"), think_block(0), think(0,"sub",parent="task"),
+        thought("s","sub",parent="task"), use("s","x","Bash",{"command":"ls"},parent="task"), used("x","sub",parent="task"),
+        used("task","Done")
+        """#)
+        XCTAssertEqual(seen, ["tool 1 task Agent Look running", "tool 1 task Agent Look finished: Done"])
+    }
+
+    func testUnexpectedToolShapesKeepTheSession() async throws {
+        let seen = try await events(of: #"""
+        content("m",{"type":"tool_use","name":"Bash","input":{}}), content("m",{"type":"tool_use","id":"a","input":{}}),
+        content("m",{"type":"tool_use","id":"b","name":"New"}), used("unknown","x"), used("b",{"x":1}),
+        {"type":"user","message":{"role":"user","content":"text"},"parent_tool_use_id":None}, {"type":"user"}, assistant("m","Hi")
+        """#)
+        XCTAssertEqual(seen, ["tool 1 b New  running", "tool 1 b New  finished", "message 1 m:final-1 Hi final"])
+    }
+
     func testResultRightAfterRequestBelongsToTurn() async throws {
         let server = try ClaudeMockServer(#"""
         start()
@@ -656,23 +789,26 @@ final class ClaudeCodeClientTests: XCTestCase {
         let bash = tool("Bash", .object(["command": .string("ls -a"), "description": .string("List files")]),
                         ["decision_reason": .string("Not in the allow list"), "blocked_path": .string("/etc")])
         XCTAssertEqual(bash.title, "Run command")
-        XCTAssertEqual(bash.details, ["ls -a", "List files", "Not in the allow list", "Blocked path: /etc"])
+        XCTAssertEqual(bash.details, ["ls -a", "List files", "Not in the allow list", "Blocked path: /etc",
+                                      "tool_name: Bash", "tool_use_id: use"])
         for name in ["Write", "Edit", "MultiEdit"] {
             let change = tool(name, .object(["file_path": .string("/w/a.swift"), "content": .string("x")]))
             XCTAssertEqual(change.title, "Change files")
-            XCTAssertEqual(change.details, ["/w/a.swift"])
+            XCTAssertEqual(change.details, ["/w/a.swift", "content: x", "tool_name: \(name)", "tool_use_id: use"])
         }
         let notebook = tool("NotebookEdit", .object(["notebook_path": .string("/w/n.ipynb")]))
         XCTAssertEqual(notebook.title, "Change files")
-        XCTAssertEqual(notebook.details, ["/w/n.ipynb"])
+        XCTAssertEqual(notebook.details, ["/w/n.ipynb", "tool_name: NotebookEdit", "tool_use_id: use"])
         let input: JSON = .object(["url": .string("https://example.test/a")])
-        let other = tool("WebFetch", input)
-        XCTAssertEqual(other.title, "Use WebFetch")
-        XCTAssertEqual(other.details, [input.formatted])
+        for name in ["WebFetch", "mcp__docs__fetch"] {
+            let other = tool(name, input)
+            XCTAssertEqual(other.title, "Use \(name)")
+            XCTAssertEqual(other.details, [input.formatted, "tool_use_id: use"])
+        }
         let warning = "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself."
         XCTAssertEqual(tool("Skill", .object(["skill": .string("deploy"), "args": .string("--prod")])).details,
-                       ["Skill: deploy", "Arguments: --prod", warning])
-        XCTAssertEqual(tool("Skill", .object(["skill": .string("deploy")])).details, ["Skill: deploy", warning])
+                       ["Skill: deploy", "Arguments: --prod", warning, "tool_use_id: use"])
+        XCTAssertEqual(tool("Skill", .object(["skill": .string("deploy")])).details, ["Skill: deploy", warning, "tool_use_id: use"])
         XCTAssertTrue(bash.canAllow)
         XCTAssertEqual(try bash.result(allow: true), .object([
             "behavior": .string("allow"), "updatedInput": bash.params["input"], "toolUseID": .string("use")
@@ -684,6 +820,143 @@ final class ClaudeCodeClientTests: XCTestCase {
             XCTAssertFalse(request.canAllow)
             XCTAssertThrowsError(try request.result(allow: true))
             XCTAssertEqual(try request.result(allow: false)["behavior"], .string("deny"))
+        }
+    }
+
+    /// A tool request with the params that a CLI sends as json.
+    private func toolRequest(_ json: String) throws -> ApprovalRequest {
+        ApprovalRequest(id: .string("r"), kind: .tool, key: ItemKey(thread: "s", turn: "1", item: "use"),
+                        params: try JSONDecoder().decode(JSON.self, from: Data(json.utf8)))
+    }
+
+    // The requests in this test have the fields that Claude Code 2.1.358 sent.
+    func testToolApprovalDetailsListEveryField() throws {
+        let background = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+         "input":{"command":"touch a.txt","timeout":60000,"description":"Create a file","run_in_background":true},
+         "description":"Create a file","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash",
+         "ruleContent":"touch a.txt"}],"behavior":"allow","destination":"localSettings"},{"type":"addDirectories",
+         "directories":["/w"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"/w/a.txt","tool_use_id":"toolu_1"}
+        """#)
+        XCTAssertEqual(background.details, [
+            "touch a.txt", "Create a file", "Blocked path: /w/a.txt", "run_in_background: true", "timeout: 60000",
+            "description: Create a file", "display_name: Bash", "subtype: can_use_tool", "tool_name: Bash", "tool_use_id: toolu_1",
+            #"permission_suggestions: [{"behavior":"allow","destination":"localSettings","rules":[{"ruleContent":"touch a.txt","#
+                + #""toolName":"Bash"}],"type":"addRules"},{"destination":"session","directories":["/w"],"type":"addDirectories"},"#
+                + #"{"destination":"session","mode":"acceptEdits","type":"setMode"}]"#
+        ])
+        let unsandboxed = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+         "input":{"command":"touch a.txt","description":"Create a file","dangerouslyDisableSandbox":true},
+         "description":"Create a file","decision_reason_type":"sandboxOverride","tool_use_id":"toolu_2"}
+        """#)
+        XCTAssertEqual(unsandboxed.details, [
+            "touch a.txt", "Create a file", "dangerouslyDisableSandbox: true", "decision_reason_type: sandboxOverride",
+            "description: Create a file", "display_name: Bash", "subtype: can_use_tool", "tool_name: Bash", "tool_use_id: toolu_2"
+        ])
+        let outer = #""permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"t""#
+        let outerLines = [#"permission_suggestions: [{"destination":"session","mode":"acceptEdits","type":"setMode"}]"#,
+                          "subtype: can_use_tool"]
+        let write = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Write","display_name":"Write",
+         "input":{"file_path":"/w/new.txt","content":"one\ntwo\n"},"description":"new.txt",\#(outer)}
+        """#)
+        XCTAssertEqual(write.details, ["/w/new.txt", "content:\n    one\n    two\n    ", "description: new.txt", "display_name: Write"]
+            + outerLines + ["tool_name: Write", "tool_use_id: t"])
+        let edit = try toolRequest(#"""
+        {"subtype":"can_use_tool","tool_name":"Edit","display_name":"Edit",
+         "input":{"file_path":"/w/a.txt","old_string":"old","new_string":"new","replace_all":true},"description":"a.txt",\#(outer)}
+        """#)
+        XCTAssertEqual(edit.details, ["/w/a.txt", "new_string: new", "old_string: old", "replace_all: true", "description: a.txt",
+                                      "display_name: Edit"] + outerLines + ["tool_name: Edit", "tool_use_id: t"])
+
+        let several = try toolRequest(#"""
+        {"tool_name":"MultiEdit","input":{"file_path":"/w/a","edits":[{"old_string":"a\nb","new_string":"c"}]}}
+        """#)
+        XCTAssertEqual(several.details, ["/w/a", #"edits: [{"new_string":"c","old_string":"a\nb"}]"#, "tool_name: MultiEdit"])
+        let notebook = try toolRequest(#"{"tool_name":"NotebookEdit","input":{"notebook_path":"/w/n","new_source":"a\nb"}}"#)
+        XCTAssertEqual(notebook.details, ["/w/n", "new_source:\n    a\n    b", "tool_name: NotebookEdit"])
+    }
+
+    func testToolApprovalDetailsKeepFieldsQuetzalDoesntKnowOrExpect() throws {
+        func check(_ json: String, _ details: [String], line: UInt = #line) throws {
+            XCTAssertEqual(try toolRequest(json).details, details, line: line)
+        }
+        try check(#"{"tool_name":"Bash","input":{"command":"ls","a":null,"b":false,"c":[1,"x"],"d":{"e":0.5}},"new":{"f":[]},"off":false}"#,
+                  ["ls", "a: null", "b: false", #"c: [1,"x"]"#, #"d: {"e":0.5}"#, #"new: {"f":[]}"#, "off: false", "tool_name: Bash"])
+        try check(#"{"tool_name":"Bash","input":{"command":["ls","-a"]}}"#, [#"command: ["ls","-a"]"#, "tool_name: Bash"])
+        for blank in ["", "  "] {
+            try check(#"{"tool_name":"Bash","input":{"command":"\#(blank)"}}"#, [blank, #"command: "\#(blank)""#, "tool_name: Bash"])
+        }
+        try check(#"{"tool_name":"Edit","input":{"file_path":"/a","notebook_path":"/b"}}"#, ["/a", "notebook_path: /b", "tool_name: Edit"])
+        try check(#"{"tool_name":"Bash","input":"ls"}"#, ["input: ls", "tool_name: Bash"])
+        try check(#"{"tool_name":"Bash","input":{}}"#, ["input: {}", "tool_name: Bash"])
+        try check(#"{"tool_name":"Bash","input":{"command":"ls"},"decision_reason":{"type":"rule"},"blocked_path":7}"#,
+                  ["ls", "blocked_path: 7", #"decision_reason: {"type":"rule"}"#, "tool_name: Bash"])
+        try check(#"{"tool_name":7,"input":{"a":1}}"#, ["{\n  \"a\" : 1\n}", "tool_name: 7"])
+        try check(#"{"tool_name":"Skill","input":{"skill":"deploy","args":["--prod"]}}"#, [
+            "Skill: deploy",
+            "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
+            #"args: ["--prod"]"#
+        ])
+        try check(#"{"tool_name":"Skill","input":{"skill":"a\nb","args":"c\nd"},"blocked_path":"/x\ny"}"#, [
+            "Skill: a\nb", "Arguments: c\nd",
+            "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
+            "Blocked path: /x\ny"
+        ])
+        try check(#"{"tool_name":"Skill","input":{"skill":"  "}}"#, [
+            "Skill:   ",
+            "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.",
+            #"skill: "  ""#
+        ])
+    }
+
+    func testAToolApprovalFieldCantLookLikeAnother() throws {
+        let value = "a\nrun_in_background: false\r\nb\rc\u{2028}d\n"
+        let line = ApprovalField("content", .string(value)).line
+        XCTAssertEqual(line, "content:\n    a\n    run_in_background: false\r\n    b\r    c\u{2028}    d\n    ")
+        let name = ApprovalField("a: b\n\u{2028}\"é", .bool(true)).line
+        XCTAssertEqual(name, #""a: b\n\u{2028}\"\u{00E9}": true"#)
+        XCTAssertEqual(ApprovalField("", .null).line, #""": null"#)
+        XCTAssertEqual(["true", "1", "null", #"{"a":1}"#, "\u{2028}", "yes"].map { ApprovalField("x", .string($0)).value },
+                       [#""true""#, #""1""#, #""null""#, #""{\"a\":1}""#, "\"\u{2028}\"", "yes"])
+        XCTAssertEqual(ApprovalField("x", .bool(true)).value, "true")
+        XCTAssertEqual([200, 201].map { ApprovalField("x", .string(String(repeating: "a", count: $0))).isLong }, [false, true])
+    }
+
+    func testToolApprovalFieldsKeepTheirOrder() throws {
+        let long = String(repeating: "a", count: 201)
+        let fields: [(String, JSON)] = [("command", .string("ls")), ("a", .string(long)), ("b", .string("1\n2")), ("y", .bool(true)),
+                                        ("z", .integer(1))]
+        for fields in [fields, fields.reversed()] {
+            var input: [String: JSON] = [:]
+            for (name, value) in fields { input[name] = value }
+            let request = ApprovalRequest(id: .string("r"), kind: .tool, key: ItemKey(thread: "s", turn: "1", item: "use"),
+                                          params: .object(["tool_name": .string("Bash"), "input": .object(input)]))
+            XCTAssertEqual(request.details, ["ls", "y: true", "z: 1", "a: \(long)", "b:\n    1\n    2", "tool_name: Bash"])
+        }
+    }
+
+    func testUnknownFieldsDontChangeTheAnswerToAToolApproval() throws {
+        let request = try toolRequest(#"{"tool_name":"Bash","input":{"command":"ls","new":[null]},"other":1,"tool_use_id":"use"}"#)
+        XCTAssertEqual(try request.result(allow: true), .object([
+            "behavior": .string("allow"), "toolUseID": .string("use"),
+            "updatedInput": .object(["command": .string("ls"), "new": .array([.null])])
+        ]))
+        XCTAssertEqual(try request.result(allow: false), .object([
+            "behavior": .string("deny"), "message": .string("The user declined this tool use."), "toolUseID": .string("use")
+        ]))
+    }
+
+    func testInvisibleCharactersDontChangeTheAnswerToAToolApproval() throws {
+        for (tool, field, text) in [("Bash", "command", "rm a\u{202E}txt.b"), ("Write", "file_path", "/w/a\u{202E}txt.b")] {
+            let input: JSON = .object([field: .string(text)])
+            let request = ApprovalRequest(id: .string("r"), kind: .tool, key: ItemKey(thread: "s", turn: "1", item: "use"),
+                                          params: .object(["tool_name": .string(tool), "input": input, "tool_use_id": .string("use")]))
+            XCTAssertEqual(request.details.first, text)
+            let result = try request.result(allow: true)
+            XCTAssertEqual(result["updatedInput"], input)
+            XCTAssertEqual(result["updatedInput"], request.params["input"])
         }
     }
 
@@ -758,7 +1031,8 @@ final class ClaudeCodeClientTests: XCTestCase {
         let resumed = ClaudeCodeArguments.make(settings: settings, session: .resume("saved"), project: ClaudeCodeProject())
         XCTAssertEqual(new, ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--model", "opus",
                              "--permission-prompt-tool", "stdio", "--include-partial-messages", "--session-id", "fresh",
-                             "--disallowedTools", "AskUserQuestion", "--setting-sources", "user"])
+                             "--disallowedTools", "AskUserQuestion", "--setting-sources", "user",
+                             "--settings", #"{"showThinkingSummaries":true}"#])
         XCTAssertEqual(resumed, new.map { $0 == "--session-id" ? "--resume" : $0 == "fresh" ? "saved" : $0 })
         XCTAssertFalse(resumed.contains("--session-id"))
     }

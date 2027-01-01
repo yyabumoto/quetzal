@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// The General tab of Settings.
 struct SettingsView: View {
     /// The chosen folder whose alert is open when the view appears.
     var pendingFolder: NewWorktreeFolderChoice? = nil

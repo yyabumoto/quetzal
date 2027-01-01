@@ -9,6 +9,8 @@ final class ScreenshotTests: XCTestCase {
         static func exists(_ element: XCUIElement) -> Self { Self { element.exists } }
         static func enabled(_ element: XCUIElement) -> Self { Self { element.exists && element.isEnabled } }
         static func disabled(_ element: XCUIElement) -> Self { Self { element.exists && !element.isEnabled } }
+        /// Enabled and in view, so that a click reaches it without scrolling.
+        static func clickable(_ element: XCUIElement) -> Self { Self { element.exists && element.isEnabled && element.isHittable } }
         static func absent(_ element: XCUIElement) -> Self { Self { !element.exists } }
     }
 
@@ -45,6 +47,24 @@ final class ScreenshotTests: XCTestCase {
     func testSessionInProgressDark() { captureSessionInProgress("dark") }
     func testPendingApprovalLight() { capturePendingApproval("light") }
     func testPendingApprovalDark() { capturePendingApproval("dark") }
+    func testPendingApprovalInvisibleCharactersLight() { capturePendingApprovalInvisibleCharacters("light") }
+    func testPendingApprovalInvisibleCharactersDark() { capturePendingApprovalInvisibleCharacters("dark") }
+    func testPendingApprovalLineBreaksLight() { capturePendingApprovalLineBreaks("light") }
+    func testPendingApprovalLineBreaksDark() { capturePendingApprovalLineBreaks("dark") }
+    func testToolApprovalCommandLight() { captureToolApprovalCommand("light") }
+    func testToolApprovalCommandDark() { captureToolApprovalCommand("dark") }
+    func testToolApprovalFileLight() { captureToolApprovalFile("light") }
+    func testToolApprovalFileDark() { captureToolApprovalFile("dark") }
+    func testToolApprovalSmallWindowLight() { captureToolApprovalSmallWindow("light") }
+    func testToolApprovalSmallWindowDark() { captureToolApprovalSmallWindow("dark") }
+    func testToolApprovalsWaitingLight() { captureToolApprovalsWaiting("light") }
+    func testToolApprovalsWaitingDark() { captureToolApprovalsWaiting("dark") }
+    func testToolApprovalInvisibleCharactersLight() { captureToolApprovalInvisibleCharacters("light") }
+    func testToolApprovalInvisibleCharactersDark() { captureToolApprovalInvisibleCharacters("dark") }
+    func testToolApprovalLongWordLight() { captureToolApprovalLongWord("light") }
+    func testToolApprovalLongWordDark() { captureToolApprovalLongWord("dark") }
+    func testToolApprovalNamesLight() { captureToolApprovalNames("light") }
+    func testToolApprovalNamesDark() { captureToolApprovalNames("dark") }
     func testErrorNoticeLight() { captureErrorNotice("light") }
     func testErrorNoticeDark() { captureErrorNotice("dark") }
     func testSettingsLight() { captureSettings("light") }
@@ -121,6 +141,12 @@ final class ScreenshotTests: XCTestCase {
     func testClaudeCodeSetupDark() { captureClaudeCodeSetup("dark") }
     func testClaudeCodeRunningLight() { captureClaudeCodeRunning("light") }
     func testClaudeCodeRunningDark() { captureClaudeCodeRunning("dark") }
+    func testThinkingInProgressLight() { captureThinkingInProgress("light") }
+    func testThinkingInProgressDark() { captureThinkingInProgress("dark") }
+    func testToolCallsFinishedLight() { captureToolCallsFinished("light") }
+    func testToolCallsFinishedDark() { captureToolCallsFinished("dark") }
+    func testToolCallsInterruptedLight() { captureToolCallsInterrupted("light") }
+    func testToolCallsInterruptedDark() { captureToolCallsInterrupted("dark") }
     func testFolderSelectedLight() { captureFolderSelected("light") }
     func testFolderSelectedDark() { captureFolderSelected("dark") }
     func testFolderSessionLight() { captureFolderSession("light") }
@@ -147,6 +173,21 @@ final class ScreenshotTests: XCTestCase {
 
     func testModeMenuNothingChosenLight() { captureModeMenuNothingChosen("light") }
     func testModeMenuNothingChosenDark() { captureModeMenuNothingChosen("dark") }
+
+    func testPluginAlertLight() { capturePluginAlert("light") }
+    func testPluginAlertDark() { capturePluginAlert("dark") }
+    func testSettingsPluginsEmptyLight() { captureSettingsPluginsEmpty("light") }
+    func testSettingsPluginsEmptyDark() { captureSettingsPluginsEmpty("dark") }
+    func testSettingsPluginsLoadedLight() { captureSettingsPluginsLoaded("light") }
+    func testSettingsPluginsLoadedDark() { captureSettingsPluginsLoaded("dark") }
+    func testSettingsPluginsFailedLight() { captureSettingsPluginsFailed("light") }
+    func testSettingsPluginsFailedDark() { captureSettingsPluginsFailed("dark") }
+    func testSettingsPluginsKeyLeftOutLight() { captureSettingsPluginsKeyLeftOut("light") }
+    func testSettingsPluginsKeyLeftOutDark() { captureSettingsPluginsKeyLeftOut("dark") }
+    func testSettingsPluginsLoadingLight() { captureSettingsPluginsLoading("light") }
+    func testSettingsPluginsLoadingDark() { captureSettingsPluginsLoading("dark") }
+    func testSettingsPluginsFolderUnreadableLight() { captureSettingsPluginsFolderUnreadable("light") }
+    func testSettingsPluginsFolderUnreadableDark() { captureSettingsPluginsFolderUnreadable("dark") }
 
     private func captureNoRepository(_ appearance: String) {
         capture("no-repository", appearance) { app in
@@ -176,7 +217,7 @@ final class ScreenshotTests: XCTestCase {
         capture("claude-code-running", appearance) { app in
             [.exists(app.staticTexts[Self.copyReply]), .enabled(app.buttons["Interrupt"]),
              .enabled(composerMenu("Model[, ]+opus", in: app)), .enabled(composerMenu("Effort[, ]+high", in: app)),
-             .enabled(modeMenu(showing: "[, ]+Auto", in: app))]
+             .enabled(modeMenu(showing: "[, ]+Auto", in: app)), requestRuns(in: app), .absent(app.staticTexts["Running…"])]
         }
     }
 
@@ -196,6 +237,49 @@ final class ScreenshotTests: XCTestCase {
             }
             app.terminate()
         }
+    }
+
+    private func captureThinkingInProgress(_ appearance: String) {
+        capture("thinking-in-progress", appearance) { app in
+            [.exists(element(showing: Self.thinking, in: app)), .exists(element(showing: "swift test --filter SettingsTests", in: app)),
+             .enabled(app.buttons["Interrupt"]), requestRuns(in: app), .absent(app.staticTexts["Running…"])]
+        }
+    }
+
+    private func captureToolCallsFinished(_ appearance: String) {
+        capture("tool-calls-finished", appearance) { app in
+            [.exists(element(showing: "Executed 12 tests, with 0 failures", in: app)), .exists(element(showing: "Failed", in: app)),
+             .exists(element(showing: "Giving each case its own suite fixes it.", in: app)), .exists(app.buttons["Send"]),
+             .absent(element(showing: Self.thinking, in: app)), .absent(app.buttons["Run"]), noProgress(in: app)]
+        }
+    }
+
+    private func captureToolCallsInterrupted(_ appearance: String) {
+        capture("tool-calls-interrupted", appearance) { app in
+            [.exists(element(showing: Self.thinking, in: app)), .exists(element(showing: "Declined", in: app)),
+             .exists(element(showing: "Stopped", in: app)), .exists(app.staticTexts["Turn interrupted."]), noProgress(in: app)]
+        }
+    }
+
+    /// Part of the thinking in the scenarios with thinking and tool calls.
+    private static let thinking = "The test fails only when the suite runs in parallel"
+
+    /// Any element whose text contains text. A disclosure group can merge the texts of its title into one element.
+    private func element(showing text: String, in app: XCUIApplication) -> XCUIElement {
+        // CONTAINS raises an exception for a number, which other elements can have as their value. On macOS 26 the query
+        // then times out.
+        app.windows.firstMatch.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR title CONTAINS %@ OR (elementType == %lu AND value CONTAINS %@)",
+            text, text, XCUIElement.ElementType.staticText.rawValue, text)).firstMatch
+    }
+
+    /// The progress indicator above the composer. It can appear as either kind of indicator.
+    private func requestRuns(in app: XCUIApplication) -> Condition {
+        Condition { app.progressIndicators["RequestRunning"].exists || app.activityIndicators["RequestRunning"].exists }
+    }
+
+    private func noProgress(in app: XCUIApplication) -> Condition {
+        Condition { app.progressIndicators.count == 0 && app.activityIndicators.count == 0 }
     }
 
     /// The Mode menu whose label is "Mode" followed by a match of the regular expression mode. By default any mode
@@ -374,6 +458,79 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    private func capturePendingApprovalInvisibleCharacters(_ appearance: String) {
+        capture("pending-approval-invisible-characters", appearance) { app in
+            [.enabled(app.buttons["Allow"]), .exists(output(#"rm a\u{202E}txt.b"#, in: app))]
+        }
+    }
+
+    private func capturePendingApprovalLineBreaks(_ appearance: String) {
+        capture("pending-approval-line-breaks", appearance) { app in
+            [.enabled(app.buttons["Allow"]), .exists(output("ls\nWorking directory: /x", in: app))]
+        }
+    }
+
+    private func captureToolApprovalCommand(_ appearance: String) {
+        capture("tool-approval-command", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .clickable(app.buttons["Decline"]),
+             .exists(request(showing: "dangerouslyDisableSandbox: true", in: app)),
+             .exists(request(showing: "run_in_background: true", in: app)), .absent(app.staticTexts[Self.scrollHint])]
+        }
+    }
+
+    private func captureToolApprovalFile(_ appearance: String) {
+        capture("tool-approval-file", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "final class SettingsTests: XCTestCase {", in: app)),
+             .exists(app.staticTexts[Self.scrollHint])]
+        }
+    }
+
+    private func captureToolApprovalSmallWindow(_ appearance: String) {
+        capture("tool-approval-small-window", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "dangerouslyDisableSandbox: true", in: app)),
+             Condition {
+                 let title = app.staticTexts["Run command"]
+                 return title.exists && title.isHittable
+             }]
+        }
+    }
+
+    private func captureToolApprovalsWaiting(_ appearance: String) {
+        capture("tool-approvals-waiting", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "xcodebuild test -scheme Quetzal", in: app)),
+             .exists(app.staticTexts["1 more request is waiting."])]
+        }
+    }
+
+    private func captureToolApprovalInvisibleCharacters(_ appearance: String) {
+        capture("tool-approval-invisible-characters", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(output(#"Use mcp__files__write\u{200B}"#, in: app)),
+             .exists(request(showing: #"/a\u{202E}txt.b"#, in: app))]
+        }
+    }
+
+    private func captureToolApprovalLongWord(_ appearance: String) {
+        let word = String(repeating: "internationalizationconfiguration", count: 4)
+        capture("tool-approval-long-word", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(output("Use mcp__files__" + word, in: app)),
+             .exists(request(showing: "/" + word, in: app))]
+        }
+    }
+
+    private func captureToolApprovalNames(_ appearance: String) {
+        capture("tool-approval-names", appearance) { app in
+            [.clickable(app.buttons["Allow"]), .exists(request(showing: "Skill: deploy\nArguments: --prod", in: app)),
+             .exists(request(showing: "Blocked path: /x\nBlocked path: /Users/example/.ssh", in: app))]
+        }
+    }
+
+    private static let scrollHint = "Scroll to see all of it."
+
+    /// The content of a tool approval's card containing text, also where it isn't scrolled into view.
+    private func request(showing text: String, in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+    }
+
     private func captureErrorNotice(_ appearance: String) {
         capture("error-notice", appearance) { app in
             [.exists(app.staticTexts["The Codex connection closed."]), .exists(app.buttons["Send"])]
@@ -387,7 +544,7 @@ final class ScreenshotTests: XCTestCase {
              .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
              .exists(app.staticTexts["Appearance"]),
              .exists(app.staticTexts["Updates"]), .exists(app.staticTexts["Automatically check for updates"]),
-             .enabled(onlyToggle(in: app))]
+             .enabled(onlyToggle(in: app)), .exists(pluginsTab(in: app))]
         }
     }
 
@@ -401,7 +558,8 @@ final class ScreenshotTests: XCTestCase {
 
     private func captureSettingsFolderChosen(_ appearance: String) {
         capture("settings-folder-chosen", appearance) { app in
-            [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Use Default"])]
+            [.exists(app.staticTexts[Self.chosenFolder]), .enabled(app.buttons["Use Default"]),
+             .exists(pluginsTab(in: app))]
         }
     }
 
@@ -424,8 +582,75 @@ final class ScreenshotTests: XCTestCase {
         capture(scenario, appearance) { app in
             [.exists(staticText(title, in: app)), .exists(staticText(message, in: app)),
              .enabled(app.windows.firstMatch.buttons["Use Folder"]), .enabled(app.windows.firstMatch.buttons["Cancel"]),
-             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"])]
+             .exists(app.staticTexts["~/.quetzal/worktrees"]), .disabled(app.buttons["Use Default"]),
+             .exists(pluginsTab(in: app))]
         }
+    }
+
+    private func capturePluginAlert(_ appearance: String) {
+        capture("plugin-alert", appearance, of: { $0.dialogs.firstMatch }) { app in
+            [.exists(staticText("Couldn't load the plugin “review”", in: app)),
+             .exists(staticText("~/.quetzal/plugins/review/init.lua, line 3\n<name> expected near '='", in: app)),
+             .enabled(app.dialogs.firstMatch.buttons["OK"]), .absent(app.staticTexts["Couldn't load the plugin “notes”"]),
+             .absent(app.staticTexts["Closing this window"])]
+        }
+    }
+
+    private func captureSettingsPluginsEmpty(_ appearance: String) {
+        capture("settings-plugins-empty", appearance) { app in
+            [.exists(app.staticTexts["No Plugins"])] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsLoaded(_ appearance: String) {
+        capture("settings-plugins-loaded", appearance) { app in
+            [.exists(app.staticTexts["Compare with Main"]), .exists(app.staticTexts["branches.compare"]),
+             .exists(app.staticTexts["cmd-shift-b"]), .exists(app.staticTexts["cmd-shift-n, n (sidebar, transcript)"])]
+                + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsFailed(_ appearance: String) {
+        capture("settings-plugins-failed", appearance) { app in
+            [.exists(staticText("Couldn't load this plugin.\n~/.quetzal/plugins/review/init.lua, line 3\n"
+                                + "<name> expected near '='", in: app)),
+             .exists(app.staticTexts["Add Note"])] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsKeyLeftOut(_ appearance: String) {
+        capture("settings-plugins-key-left-out", appearance) { app in
+            [.exists(staticText("~/.quetzal/plugins/review/init.lua, line 8\n“cmd-shift-r” doesn't run “review.open”, "
+                                + "because the plugin “alpha” already uses this key.", in: app)),
+             .exists(app.staticTexts["Open Review"]), .exists(app.staticTexts["cmd-shift-r"])] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsLoading(_ appearance: String) {
+        capture("settings-plugins-loading", appearance) { app in
+            [.exists(element(named: "Loading plugin…", in: app)),.exists(app.staticTexts["Add Note"]),
+             Condition { app.progressIndicators.count + app.activityIndicators.count > 0 }] + pluginButtons(in: app)
+        }
+    }
+
+    private func captureSettingsPluginsFolderUnreadable(_ appearance: String) {
+        capture("settings-plugins-folder-unreadable", appearance) { app in
+            [.exists(output("Couldn't read the plugins folder: ", in: app)), .exists(app.staticTexts["No Plugins"])]
+                + pluginButtons(in: app)
+        }
+    }
+
+    private func pluginButtons(in app: XCUIApplication) -> [Condition] {
+        [.enabled(app.buttons["Open Plugins Folder"]), .enabled(app.buttons["Reload"])]
+    }
+
+    /// The Plugins tab of Settings, while General is shown.
+    private func pluginsTab(in app: XCUIApplication) -> XCUIElement { element(named: "Plugins", in: app) }
+
+    /// The element of any type, such as a tab or a spinner, whose label or title is name.
+    private func element(named name: String, in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR title == %@", name, name)).firstMatch
     }
 
     private func captureSeveralRepositories(_ appearance: String) {
@@ -703,8 +928,10 @@ final class ScreenshotTests: XCTestCase {
         return app
     }
 
-    /// name is the screenshot's name, by default the scenario. menu finds a menu to open before waiting for the conditions.
+    /// name is the screenshot's name, by default the scenario. window finds the window to capture, by default the first
+    /// one. menu finds a menu to open before waiting for the conditions.
     private func capture(_ scenario: String, _ appearance: String, named name: String? = nil,
+                         of window: ((XCUIApplication) -> XCUIElement)? = nil,
                          opening menu: ((XCUIApplication) -> XCUIElement)? = nil,
                          until conditions: (XCUIApplication) -> [Condition]) {
         continueAfterFailure = false
@@ -717,7 +944,7 @@ final class ScreenshotTests: XCTestCase {
         }
         XCTAssertTrue(waitUntilAll(conditions(app), timeout: 10),
                       "\(name)-\(appearance) did not reach its final state")
-        let (png, settled, excluded) = settledScreenshot(of: app, timeout: 5)
+        let (png, settled, excluded) = settledScreenshot(of: window?(app) ?? app.windows.firstMatch, in: app, timeout: 5)
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = "\(name)-\(appearance)"
         attachment.lifetime = .keepAlways
@@ -733,13 +960,11 @@ final class ScreenshotTests: XCTestCase {
     // their frames are left out of the comparison. An indeterminate spinner can appear as an
     // activity indicator rather than a progress indicator, so both are left out.
     private func settledScreenshot(
-        of app: XCUIApplication, timeout: TimeInterval
+        of window: XCUIElement, in app: XCUIApplication, timeout: TimeInterval
     ) -> (png: Data, settled: Bool, excluded: Int) {
-        let window = app.windows.firstMatch
         // Query the spinners once: the conditions have already been met, and querying them
         // on every pass would slow each pass.
-        let excluded = (app.progressIndicators.allElementsBoundByIndex
-            + app.activityIndicators.allElementsBoundByIndex).map(\.frame)
+        let excluded = progressFrames(in: app)
         // Liquid Glass can reflect a spinner into neighboring surfaces. The reflected pixels changed
         // by at most three 8-bit channel levels in the starting-dark fixture.
         let tolerance = excluded.isEmpty ? 0 : 3
@@ -754,6 +979,21 @@ final class ScreenshotTests: XCTestCase {
             guard Date() < deadline else { return (screenshot.pngRepresentation, false, excluded.count) }
             previous = pixels
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    /// The frames of the progress indicators, read from one snapshot. Asking each element for its frame fails the test
+    /// when the indicator disappears in between.
+    private func progressFrames(in app: XCUIApplication) -> [CGRect] {
+        func frames(in element: any XCUIElementSnapshot) -> [CGRect] {
+            let isProgress = [.progressIndicator, .activityIndicator].contains(element.elementType)
+            return (isProgress ? [element.frame] : []) + element.children.flatMap(frames)
+        }
+        do {
+            return frames(in: try app.snapshot())
+        } catch {
+            XCTFail("Couldn't read the progress indicators: \(error)")
+            return []
         }
     }
 

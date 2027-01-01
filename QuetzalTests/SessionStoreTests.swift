@@ -467,6 +467,135 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(session.hasRunningCommand)
     }
 
+    // MARK: - Events
+
+    func testEventsDuringStartupFollowSessionStarted() async throws {
+        let approvals = try await ApprovalSession(), session = approvals.session
+        let sending = try await approvals.send()
+        try await approvals.emit(ApprovalSession.request())
+        let snapshot = try XCTUnwrap(session.approvalSnapshots.first)
+        try await approvals.complete("turn", "failed", error: "Overloaded")
+        await approvals.client.resumeTurn(.success("turn"))
+        _ = await sending.value
+
+        let store = store(index: index)
+        var events: [SessionEvent] = [], received: [SessionRecord] = []
+        store.onEvent = { event, record, conversation in
+            events.append(event)
+            received.append(record)
+            XCTAssertTrue(conversation.session === session)
+            XCTAssertEqual(self.index.load(), .loaded([record]), "The session is already saved.")
+        }
+        let id = try XCTUnwrap(store.adopt(session, in: RepositoryID(), repositoryIdentity: repositoryIdentity))
+        let expected: [SessionEvent] = [.started, .approvalWaiting(snapshot, isUpdate: false),
+                                        .responseFinished(.failed, error: "Overloaded")]
+        XCTAssertEqual(events, expected)
+        XCTAssertEqual(received.map(\.id), [id, id, id])
+        try await approvals.disconnect()
+        XCTAssertEqual(events, expected + [.closed(.disconnected)])
+        await store.closeAll()
+    }
+
+    func testEventsOfAFailedStartupDontReachTheNextSession() async throws {
+        let queue = ClientQueue()
+        let session = ChatSession(namer: .fallbackOnly, connect: queue.connect)
+        /// Starts the session until the CLI has the first message.
+        func start() async throws -> Task<Bool, Never> {
+            let count = queue.clients.count + 1
+            let starting = Task { await session.start(worktree: worktreeA, settings: settings, executable: executable) }
+            try await waitFor { queue.clients.count == count }
+            let client = queue.clients[count - 1]
+            _ = await client.waitForStart()
+            await client.resumeStart(.success("thread"))
+            await starting.value
+            let sending = Task { await session.send("first") }
+            _ = await client.waitForTurn()
+            return sending
+        }
+        let store = store()
+        var events: [SessionEvent] = []
+        store.onEvent = { event, _, _ in events.append(event) }
+
+        let failing = try await start()
+        queue.last?.emit(.completed(thread: "thread", turn: "turn", status: "failed", error: "Overloaded"))
+        try await waitFor { session.phase == .ready }
+        await session.close()
+        _ = await failing.value
+
+        let sending = try await start()
+        queue.last?.emit(.completed(thread: "thread", turn: "turn", status: "completed", error: nil))
+        try await waitFor { session.phase == .ready }
+        await queue.last?.resumeTurn(.success("turn"))
+        _ = await sending.value
+        XCTAssertEqual(events, [])
+        store.adopt(session, in: RepositoryID(), repositoryIdentity: repositoryIdentity)
+        XCTAssertEqual(events, [.started, .responseFinished(.completed, error: nil)])
+        await store.closeAll()
+    }
+
+    func testADisconnectDuringStartupFollowsSessionStarted() async throws {
+        let approvals = try await ApprovalSession(), session = approvals.session
+        let sending = try await approvals.send()
+        XCTAssertEqual(session.phase, .sending)
+        try await approvals.disconnect()
+        await approvals.client.resumeTurn(.success("turn"))
+        let accepted = await sending.value
+        XCTAssertTrue(accepted)
+
+        let store = store()
+        var events: [SessionEvent] = []
+        store.onEvent = { event, _, _ in events.append(event) }
+        store.adopt(session, in: RepositoryID(), repositoryIdentity: repositoryIdentity)
+        XCTAssertEqual(events, [.started, .closed(.disconnected)])
+        await store.closeAll()
+        XCTAssertEqual(events, [.started, .closed(.disconnected)])
+    }
+
+    func testResumingARestoredSessionDoesntStartItAgain() async throws {
+        let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "thread", worktree: worktreeA.path, name: "Saved")
+        try index.save([record])
+        let client = ControlledAgentClient()
+        let store = SessionStore(index: index) { [settings] in
+            ChatSession(restoring: $0, settings: settings, namer: .fallbackOnly, connect: { _, _ in client })
+        }
+        var events: [SessionEvent] = [], received: [SessionRecord] = []
+        store.onEvent = { event, record, _ in
+            events.append(event)
+            received.append(record)
+        }
+        let session = try XCTUnwrap(store.session(record.id))
+        let sending = Task { await session.send("again", executable: { _ in .found(self.executable) }) }
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        _ = await client.waitForTurn()
+        await client.resumeTurn(.success("turn"))
+        _ = await sending.value
+        client.emit(.completed(thread: "thread", turn: "turn", status: "completed", error: nil))
+        try await waitFor { session.phase == .ready }
+        XCTAssertEqual(events, [.responseFinished(.completed, error: nil)])
+        XCTAssertEqual(received, [record])
+        await store.closeAll()
+    }
+
+    func testClosingReportsTheConversationBeforeItEnds() async throws {
+        let store = store()
+        let repository = RepositoryID()
+        var events: [SessionEvent] = [], conversations: [CommandConversation] = []
+        store.onEvent = { event, _, conversation in
+            events.append(event)
+            conversations.append(conversation)
+            XCTAssertTrue(conversation.isLive)
+        }
+        for close in [{ store.closeSessions(in: repository) }, { await store.closeAll() }] as [@MainActor () async -> Void] {
+            let session = try await running(in: worktreeA)
+            store.adopt(session, in: repository, repositoryIdentity: repositoryIdentity)
+            (events, conversations) = ([], [])
+            await close()
+            XCTAssertEqual(events, [.responseFinished(.interrupted, error: nil), .closed(.closed)])
+            XCTAssertEqual(conversations.map(\.isLive), [false, false])
+        }
+    }
+
     // MARK: - Outside Git
 
     private func folderIdentity(_ url: URL) -> OpenedFolderIdentity {

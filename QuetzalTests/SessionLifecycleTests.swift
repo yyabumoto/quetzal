@@ -134,7 +134,7 @@ final class SessionLifecycleTests: XCTestCase {
             let server = try MockServer("""
             start(\(threadOptions))
             req = read()
-            assert req["params"] == dict(\(turnOptions),threadId="t",input=[{"type":"text","text":"1"}])
+            assert req["params"] == dict(\(turnOptions),threadId="t",input=[{"type":"text","text":"1"}],summary="auto")
             response(req,{"turn":{"id":"1"}})
             """)
             defer { try? server.remove() }

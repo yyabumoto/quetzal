@@ -7,8 +7,8 @@ struct ChatView: View {
     let onResume: () -> Void
     /// Open in Terminal.
     let onOpenCommand: (CommandRun) -> Void
-    /// Whether the conversation follows its end while it grows.
-    @State private var staysAtEnd = false
+    @State private var following = EndFollowing()
+    @Environment(\.commandRegistry) private var commandRegistry
     @AppStorage private var savedModel: String
     @AppStorage private var savedEffort: String
     @AppStorage(ChatTextWidth.key) private var textWidth = ChatTextWidth.normal
@@ -48,6 +48,14 @@ struct ChatView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
+                let toolApprovals = session.approvalSnapshots.filter { $0.request.kind == .tool }
+                if let snapshot = toolApprovals.first {
+                    ToolApprovalCard(snapshot: snapshot, waiting: toolApprovals.count - 1,
+                                     isAnswering: session.answering.contains(snapshot.request.id)) { allow in
+                        commandRegistry?.answer(snapshot, allow: allow, in: session)
+                    }
+                    .id(snapshot.request.id)
+                }
                 if let notice = session.notice {
                     Text(verbatim: notice).foregroundStyle(.red).textSelection(.enabled)
                 }
@@ -56,7 +64,9 @@ struct ChatView: View {
                 }
                 if session.phase == .resuming { Text("Resuming…") }
                 if session.phase == .sending { Text("Sending…") }
-                if session.phase == .running { Text("Running…") }
+                if session.phase == .running {
+                    ProgressView().controlSize(.small).accessibilityLabel("Running").accessibilityIdentifier("RequestRunning")
+                }
                 if session.phase == .interrupting { Text("Interrupting…") }
                 MessageInput(provider: session.provider, text: $session.draft, isEditable: session.canEditDraft,
                              action: messageAction)
@@ -71,6 +81,8 @@ struct ChatView: View {
             .frame(maxWidth: textWidth.maxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding()
+            // A tool approval takes the height it needs from the conversation.
+            .layoutPriority(1)
         }
         // Selecting a closed session, or closing the one shown, reads its history from the CLI.
         .onChange(of: session.history, initial: true) { _, history in
@@ -85,14 +97,16 @@ struct ChatView: View {
                     ForEach(session.messages) { message in
                         let isUser = message.author == .user
                         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-                            Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
+                            if message.showsAuthor {
+                                Text(message.author.rawValue).font(.caption.bold()).foregroundStyle(.secondary)
+                            }
                             content(of: message)
                         }
                         .padding(.leading, isUser ? 32 : 0)
                         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
                     }
-                    ForEach(session.approvals) { request in
-                        approvalCard(request)
+                    ForEach(session.approvalSnapshots.filter { $0.request.kind != .tool }, id: \.request.id) { snapshot in
+                        approvalCard(snapshot)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -103,25 +117,42 @@ struct ChatView: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // Keeps the output of a command in the last response in view. defaultScrollAnchor for size changes doesn't
-            // follow it.
+            // Keeps thinking, tool calls, and the output of a command in view. defaultScrollAnchor for size changes doesn't
+            // follow them.
             .onScrollGeometryChange(for: ConversationGeometry.self, of: { ConversationGeometry($0) }) { old, new in
-                if new.isAtEnd {
-                    staysAtEnd = true
-                } else if new.offset < old.offset || new == old {
-                    // The user scrolled up, or a new scroll view starts at the top of a conversation read again.
-                    staysAtEnd = false
-                } else if staysAtEnd {
-                    // The output can grow again before this takes effect, so staysAtEnd outlasts isAtEnd.
-                    scroll.scrollTo("bottom", anchor: .bottom)
-                }
+                if following.update(from: old, to: new) { scroll.scrollTo("bottom", anchor: .bottom) }
             }
-            .onChange(of: session.messages.last?.text) { scroll.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: session.approvals.map(\.id)) { scroll.scrollTo("bottom", anchor: .bottom) }
+            // Thinking and tool calls would pull back a user who scrolled up to read, so they only follow the end.
+            .onChange(of: session.messages.last { $0.activity == nil }?.text) { scrollToEnd(scroll) }
+            .onChange(of: session.approvals.filter { $0.kind != .tool }.map(\.id)) { scrollToEnd(scroll) }
+            // Only when the card appears or goes. When one request takes the place of another, the conversation can be at its
+            // end and stay the same, and scrolling to the end then makes SwiftUI scroll too little for the next rows.
+            .onChange(of: session.approvals.contains { $0.kind == .tool }) { scrollToEnd(scroll) }
         }
     }
 
+    private func scrollToEnd(_ scroll: ScrollViewProxy) {
+        following.scrolledToEnd()
+        scroll.scrollTo("bottom", anchor: .bottom)
+    }
+
+    @ViewBuilder
     private func content(of message: ChatSession.Message) -> some View {
+        switch message.activity {
+        case .thinking: ThinkingView(text: message.text, isExpanded: isExpanded(message))
+        case .tool(let call): ToolCallView(call: call, isExpanded: isExpanded(message))
+        case nil: messageContent(of: message)
+        }
+    }
+
+    private func isExpanded(_ message: ChatSession.Message) -> Binding<Bool> {
+        Binding(get: { message.isExpanded }, set: { isExpanded in
+            following.userSetExpanded(isExpanded)
+            session.setExpanded(isExpanded, message: message.id)
+        })
+    }
+
+    private func messageContent(of message: ChatSession.Message) -> some View {
         let isUser = message.author == .user
         return VStack(alignment: isUser ? .trailing : .leading, spacing: 12) {
             if let text = message.content {
@@ -167,14 +198,15 @@ struct ChatView: View {
         Task { await session.send(session.draft) }
     }
 
-    private func approvalCard(_ request: ApprovalRequest) -> some View {
-        GroupBox {
+    private func approvalCard(_ snapshot: ApprovalSnapshot) -> some View {
+        let request = snapshot.request
+        return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Text(request.title).font(.headline)
-                Text(verbatim: request.details.joined(separator: "\n")).textSelection(.enabled)
+                CodexRequestText(request: request)
                 HStack {
-                    Button("Decline") { Task { await session.answer(request.id, allow: false) } }
-                    Button("Allow") { Task { await session.answer(request.id, allow: true, reviewed: request) } }
+                    Button("Decline") { commandRegistry?.answer(snapshot, allow: false, in: session) }
+                    Button("Allow") { commandRegistry?.answer(snapshot, allow: true, in: session) }
                         .disabled(!request.canAllow)
                 }
                 .disabled(session.answering.contains(request.id))
@@ -182,22 +214,6 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-}
-
-private nonisolated struct ConversationGeometry: Equatable {
-    let offset: CGFloat
-    /// How far the end of the conversation is below the visible part.
-    private let hiddenHeight: CGFloat
-    private let isLaidOut: Bool
-
-    init(_ geometry: ScrollGeometry) {
-        offset = geometry.contentOffset.y
-        hiddenHeight = geometry.contentSize.height - geometry.containerSize.height - offset
-        isLaidOut = geometry.contentSize.height > 0 && geometry.containerSize.height > 0
-    }
-
-    /// Scrolling to the end leaves the padding below the last message hidden. False before the first layout.
-    var isAtEnd: Bool { isLaidOut && hiddenHeight < 20 }
 }
 
 struct MessageInput: View {

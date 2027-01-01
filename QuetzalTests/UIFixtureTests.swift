@@ -168,6 +168,46 @@ final class UIFixtureTests: XCTestCase {
         }
     }
 
+    func testPluginAlertLeavesModelsUntouched() async {
+        let models = await prepared(.pluginAlert)
+        XCTAssertTrue(models.repositories.entries.isEmpty)
+        XCTAssertNil(models.worktreeStart.target)
+        XCTAssertEqual(models.session.phase, .setup)
+    }
+
+    func testPluginSettingsShowTheirList() async throws {
+        let states: [UIFixture.Scenario: [String]] = [
+            .settingsPluginsEmpty: [], .settingsPluginsLoaded: ["branches", "notes", "reload", "review", "tests", "timer"],
+            .settingsPluginsFailed: ["notes", "review"], .settingsPluginsKeyLeftOut: ["alpha", "review"],
+            .settingsPluginsLoading: ["index", "notes"], .settingsPluginsFolderUnreadable: []
+        ]
+        for (scenario, names) in states {
+            let models = await prepared(scenario)
+            XCTAssertTrue(models.repositories.entries.isEmpty, "\(scenario)")
+            XCTAssertNil(models.worktreeStart.target, "\(scenario)")
+            XCTAssertTrue(fixture(scenario).showsSettings, "\(scenario)")
+            XCTAssertEqual(fixture(scenario).settingsTab, .plugins, "\(scenario)")
+            let list = try XCTUnwrap(fixture(scenario).pluginList, "\(scenario)")
+            XCTAssertEqual(list.plugins.map(\.name), names, "\(scenario)")
+            XCTAssertEqual(list.folderError != nil, scenario == .settingsPluginsFolderUnreadable, "\(scenario)")
+        }
+        XCTAssertEqual(fixture(.settings).settingsTab, .general)
+        XCTAssertNil(fixture(.settings).pluginList)
+    }
+
+    func testOnlyTheReloadScenarioLoadsAPluginFromATemporaryFolder() throws {
+        for scenario in UIFixture.Scenario.allCases where scenario != .settingsPluginsReload {
+            XCTAssertNil(fixture(scenario).makePluginsFolder(), "\(scenario)")
+        }
+        let reload = fixture(.settingsPluginsReload)
+        XCTAssertTrue(reload.showsSettings)
+        XCTAssertNil(reload.pluginList)
+        let folder = try XCTUnwrap(reload.makePluginsFolder())
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertTrue(folder.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "reload/init.lua").path))
+    }
+
     func testNewWorktreeFolderChosen() async {
         let models = await prepared(.newWorktreeFolderChosen)
         XCTAssertEqual(models.worktreeStart.selectedItem, models.repositoryID.map { .newWorktree($0) })
@@ -354,17 +394,84 @@ final class UIFixtureTests: XCTestCase {
         await session.close()
     }
 
+    func testThinkingAndToolCalls() async {
+        typealias Row = (summary: String?, status: ToolCall.Status?, isExpanded: Bool)
+        let cases: [(scenario: UIFixture.Scenario, phase: ChatSession.Phase, rows: [Row])] = [
+            (.thinkingInProgress, .running, [
+                ("Tests/SettingsTests.swift", .finished, false), ("swift test --filter SettingsTests", .running, false),
+                (nil, nil, true)
+            ]),
+            (.toolCallsFinished, .ready, [
+                (nil, nil, false), ("Tests/SettingsTests.swift", .finished, false),
+                ("swift test --filter SettingsTests", .finished, true), ("swift test --parallel", .failed, false)
+            ]),
+            (.toolCallsInterrupted, .ready, [
+                (nil, nil, true), ("defaults delete com.example.Settings", .declined, false),
+                ("swift test --parallel", .stopped, false)
+            ])
+        ]
+        for (scenario, phase, rows) in cases {
+            let session = await prepared(scenario).session
+            XCTAssertEqual(session.phase, phase, scenario.rawValue)
+            XCTAssertEqual(session.provider, .claudeCode)
+            let activity = session.messages.filter { $0.activity != nil }
+            XCTAssertEqual(activity.count, rows.count, scenario.rawValue)
+            for (message, row) in zip(activity, rows) {
+                switch message.activity {
+                case .tool(let call):
+                    XCTAssertEqual(call.summary, row.summary)
+                    XCTAssertEqual(call.status, row.status, "\(scenario.rawValue) \(call.summary)")
+                default:
+                    XCTAssertNil(row.summary)
+                    XCTAssertEqual(message.text, UIFixture.activityThinking)
+                }
+                XCTAssertEqual(message.isExpanded, row.isExpanded, "\(scenario.rawValue) \(row.summary ?? "thinking")")
+            }
+            let last = switch scenario {
+            case .toolCallsFinished: UIFixture.activityReply
+            case .toolCallsInterrupted: "Turn interrupted."
+            default: UIFixture.activityThinking
+            }
+            XCTAssertEqual(session.messages.last?.text, last)
+            await session.close()
+        }
+    }
+
     func testPendingApproval() async {
-        let models = await prepared(.pendingApproval)
-        let session = models.session
-        XCTAssertEqual(session.phase, .running)
-        XCTAssertEqual(session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply,
-                                                      UIFixture.approvalPrompt, UIFixture.approvalReply])
-        XCTAssertEqual(session.approvals.count, 1)
-        XCTAssertEqual(session.approvals.first?.title, "Run command")
-        XCTAssertEqual(session.approvals.first?.canAllow, true)
-        XCTAssertTrue(session.canInterrupt)
-        await session.close()
+        for (scenario, params) in [(.pendingApproval, UIFixture.approvalParams),
+                                   (.pendingApprovalInvisibleCharacters, UIFixture.invisibleCharactersApprovalParams),
+                                   (.pendingApprovalLineBreaks, UIFixture.lineBreaksApprovalParams)]
+            as [(UIFixture.Scenario, JSON)] {
+            let session = await prepared(scenario).session
+            XCTAssertEqual(session.phase, .running, scenario.rawValue)
+            XCTAssertEqual(session.messages.map(\.text), [UIFixture.firstPrompt, UIFixture.firstReply,
+                                                          UIFixture.approvalPrompt, UIFixture.approvalReply], scenario.rawValue)
+            XCTAssertEqual(session.approvals.map(\.params), [params], scenario.rawValue)
+            XCTAssertEqual(session.approvals.first?.title, "Run command", scenario.rawValue)
+            XCTAssertEqual(session.approvals.first?.canAllow, true, scenario.rawValue)
+            XCTAssertTrue(session.canInterrupt, scenario.rawValue)
+            await session.close()
+        }
+    }
+
+    func testToolApprovals() async {
+        let scenarios: [(UIFixture.Scenario, [JSON])] = [
+            (.toolApprovalCommand, [UIFixture.toolCommand]), (.toolApprovalFile, [UIFixture.toolFile]),
+            (.toolApprovalSmallWindow, [UIFixture.toolCommand]),
+            (.toolApprovalsWaiting, [UIFixture.toolCommand, UIFixture.nextToolCommand]),
+            (.toolApprovalInvisibleCharacters, [UIFixture.toolInvisibleCharacters]),
+            (.toolApprovalLongWord, [UIFixture.toolLongWord]),
+            (.toolApprovalNames, [UIFixture.toolNames])
+        ]
+        for (scenario, params) in scenarios {
+            let session = await prepared(scenario).session
+            XCTAssertEqual(session.phase, .running, scenario.rawValue)
+            XCTAssertEqual(session.provider, .claudeCode, scenario.rawValue)
+            XCTAssertEqual(session.approvals.map(\.params), params, scenario.rawValue)
+            XCTAssertTrue(session.approvals.allSatisfy { $0.kind == .tool && $0.canAllow }, scenario.rawValue)
+            await session.close()
+        }
+        XCTAssertEqual(fixture(.toolApprovalSmallWindow).windowSize, fixture(.setupSmallWindow).windowSize)
     }
 
     func testErrorNotice() async {

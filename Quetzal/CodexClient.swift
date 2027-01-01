@@ -15,6 +15,15 @@ actor CodexClient {
     private var pending: [RequestID: CheckedContinuation<JSON, Error>] = [:]
     private var approvals: [RequestID: ApprovalRequest] = [:]
     private var fileChanges: [ItemKey: [FileChange]] = [:]
+    private var activity = CodexActivity()
+    private var worktree: URL?
+    /// The config/read request that hasn't been answered.
+    private var configRequest: RequestID?
+    /// The first turn, while it waits for the answer to configRequest.
+    private var configWaiter: CheckedContinuation<Void, Never>?
+    private var waitedForConfig = false
+    /// Whether the user's configuration says nothing about reasoning summaries. Codex then sends none.
+    private var asksForSummaries = false
     private var turns: [String: String] = [:]
     private var terminalTurns: Set<String> = []
 
@@ -95,6 +104,7 @@ actor CodexClient {
 
     private func open(_ worktree: URL, method: String, params: [String: JSON]) async throws -> String {
         guard process == nil, !finished else { throw CodexFailure.disconnected }
+        self.worktree = worktree
         let timeout = Task {
             try await Task.sleep(for: .seconds(20))
             finish(CodexFailure("Codex did not finish starting. Check the executable and try again."))
@@ -108,11 +118,47 @@ actor CodexClient {
                     == worktree.resolvingSymlinksInPath().standardizedFileURL.path else {
                 throw CodexFailure("Codex did not open the selected folder.")
             }
+            readConfig(for: worktree)
             return thread
         } catch {
             finish(error)
             throw error
         }
+    }
+
+    /// Asks for the user's configuration without waiting for it, so that it can't keep a conversation from opening.
+    private func readConfig(for worktree: URL) {
+        nextID += 1
+        let id = RequestID.integer(nextID)
+        configRequest = id
+        enqueue(.object(["id": id.json, "method": .string("config/read"),
+                         "params": .object(["cwd": .string(worktree.path)])])) { _ in }
+    }
+
+    /// An error, or a reply without a configuration, leaves the summaries to Codex.
+    private func configArrived(_ reply: JSON) {
+        configRequest = nil
+        if let config = reply["result"]["config"].fields {
+            asksForSummaries = config["model_reasoning_summary"] ?? .null == .null
+        }
+        resumeConfigWaiter()
+    }
+
+    private func resumeConfigWaiter() {
+        configWaiter?.resume()
+        configWaiter = nil
+    }
+
+    /// Waits once, for at most a second. A later answer still counts for the turns after it.
+    private func waitForConfig() async {
+        guard configRequest != nil, !waitedForConfig else { return }
+        waitedForConfig = true
+        let timer = Task {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            resumeConfigWaiter()
+        }
+        await withCheckedContinuation { configWaiter = $0 }
+        timer.cancel()
     }
 
     private func handshake(at worktree: URL) async throws {
@@ -165,6 +211,9 @@ actor CodexClient {
         ])]
         params["model"] = settings.model.map(JSON.string)
         params["effort"] = settings.effort.map(JSON.string)
+        await waitForConfig()
+        // The setting would override the user's for later turns too, so it is sent only when there is none.
+        if asksForSummaries { params["summary"] = .string("auto") }
         let result = try await request("turn/start", params)
         guard let turn = result["turn"]["id"].text else {
             finish(CodexFailure.malformed)
@@ -234,9 +283,12 @@ actor CodexClient {
                 if message.fields?["id"] != nil {
                     guard let id else { throw CodexFailure.malformed }
                     try await serverRequest(method, id: id, params: message["params"])
-                } else if let event = try AgentEvent.notification(method, message["params"]) {
-                    publish(event)
+                } else {
+                    if let event = try AgentEvent.notification(method, message["params"]) { publish(event) }
+                    for event in activity.events(method, message["params"], worktree: worktree) { publish(event) }
                 }
+            } else if let id, id == configRequest {
+                configArrived(message)
             } else {
                 guard let id, let response = pending[id] else { throw CodexFailure.malformed }
                 if let error = message["error"]["message"].text {
@@ -311,6 +363,9 @@ actor CodexClient {
         pending.removeAll()
         approvals.removeAll()
         fileChanges.removeAll()
+        activity.reset()
+        configRequest = nil
+        resumeConfigWaiter()
         if let error { stream.finish(throwing: error) } else { stream.finish() }
         if let input {
             writer.async { try? input.close() }

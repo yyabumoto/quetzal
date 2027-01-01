@@ -49,4 +49,4 @@ xcodebuild build -project Quetzal.xcodeproj -scheme Quetzal -destination 'platfo
 
 Licensed under the [Apache License 2.0](LICENSE).
 
-Quetzal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), [Swift Markdown](https://github.com/swiftlang/swift-markdown), and [Sparkle](https://github.com/sparkle-project/Sparkle). The app contains their notices and license texts in [ThirdPartyLicenses.txt](Quetzal/ThirdPartyLicenses.txt).
+Quetzal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), [Swift Markdown](https://github.com/swiftlang/swift-markdown), [Sparkle](https://github.com/sparkle-project/Sparkle), and [Lua](https://www.lua.org). The app contains their notices and license texts in [ThirdPartyLicenses.txt](Quetzal/ThirdPartyLicenses.txt).

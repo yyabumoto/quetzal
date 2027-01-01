@@ -12,9 +12,13 @@ nonisolated struct CommandBlock: Identifiable, Equatable, Sendable {
     let id: ID
     var script: String { id.script }
 
+    var title: String { script.firstLine }
+}
+
+nonisolated extension String {
     /// The first line that isn't blank, with "…" when more lines that aren't blank follow.
-    var title: String {
-        let lines = script.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    var firstLine: String {
+        let lines = split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard let first = lines.first else { return "" }
         return lines.count > 1 ? first + "…" : first
     }

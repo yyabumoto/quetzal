@@ -25,11 +25,21 @@ final class ChatSession {
 
     struct Message: Identifiable {
         enum Author: String { case user = "You", codex = "Codex", claude = "Claude", status = "Session" }
+        /// What a row shows other than a message. text holds the thinking, and is empty for a tool call.
+        enum Activity: Equatable { case thinking(isComplete: Bool), tool(ToolCall) }
         let id = UUID()
         let author: Author
         private(set) var text: String
         /// text split into text and command blocks. nil unless the agent wrote it.
         private(set) var content: AgentText?
+        /// nil for messages and notices.
+        private(set) var activity: Activity?
+        /// Whether the row starts with the author's name.
+        fileprivate(set) var showsAuthor = true
+        /// What the user chose. nil until then.
+        fileprivate(set) var userExpanded: Bool?
+        /// Thinking is open until it is complete, unless the user chose otherwise.
+        var isExpanded: Bool { userExpanded ?? (activity == .thinking(isComplete: false)) }
 
         init(author: Author, text: String) {
             self.author = author
@@ -42,6 +52,16 @@ final class ChatSession {
             content = AgentText(message: id, text: text, isComplete: isComplete)
         }
 
+        init(thinking text: String, by author: Author, isComplete: Bool) {
+            self.init(author: author, text: text)
+            activity = .thinking(isComplete: isComplete)
+        }
+
+        init(tool call: ToolCall, by author: Author) {
+            self.init(author: author, text: "")
+            activity = .tool(call)
+        }
+
         mutating func append(_ delta: String) {
             text += delta
             content?.append(delta)
@@ -52,8 +72,27 @@ final class ChatSession {
             content?.finish(with: text)
         }
 
-        mutating func finish() {
+        /// Replaces the thinking. Does nothing once it is complete, so a late delta can't replace the final text.
+        mutating func update(thinking text: String, isComplete: Bool) {
+            guard activity == .thinking(isComplete: false) else { return }
+            self.text = text
+            activity = .thinking(isComplete: isComplete)
+        }
+
+        mutating func update(tool call: ToolCall) {
+            activity = .tool(call)
+        }
+
+        /// Nothing more follows. A tool call that still runs gets the status unfinishedTool.
+        mutating func finish(unfinishedTool: ToolCall.Status) {
             content?.finish()
+            switch activity {
+            case .thinking: activity = .thinking(isComplete: true)
+            case .tool(var call) where call.status == .running:
+                call.status = unfinishedTool
+                activity = .tool(call)
+            default: break
+            }
         }
     }
 
@@ -72,7 +111,15 @@ final class ChatSession {
     private(set) var provider: Provider = .codex
     private(set) var worktree: URL?
     private(set) var messages: [Message] = []
-    private(set) var approvals: [ApprovalRequest] = []
+    private(set) var approvals: [ApprovalRequest] = [] {
+        didSet {
+            approvalSnapshots = approvals.map { request in
+                ApprovalSnapshot(request, after: approvalSnapshots.first { $0.request.id == request.id })
+            }
+        }
+    }
+    /// The latest snapshot of each pending approval, in the order of approvals.
+    private(set) var approvalSnapshots: [ApprovalSnapshot] = []
     private(set) var answering: Set<RequestID> = []
     private(set) var notice: String?
     /// Session name derived from the first message. nil until it is decided.
@@ -88,6 +135,12 @@ final class ChatSession {
     private var sendsOnlyResults = false
     var draft = ""
     @ObservationIgnored var onTitleChange: ((String?) -> Void)?
+    /// Changes when the session is closed. A disconnect and resuming after it keep it.
+    @ObservationIgnored private(set) var lifetime = UUID()
+    /// Receives the session's events. nil until the session store takes the session.
+    @ObservationIgnored private var onEvent: ((SessionEvent) -> Void)?
+    /// What happened before that.
+    @ObservationIgnored private var earlyEvents: [SessionEvent] = []
 
     @ObservationIgnored private let connect: Connect
     @ObservationIgnored private let readHistory: ReadHistory
@@ -186,6 +239,20 @@ final class ChatSession {
     var hasRunningCommand: Bool { commands.values.contains { $0.state == .running } }
     /// Whether the CLI or a command runs, so closing has something to stop.
     var isActive: Bool { phase != .closed || hasRunningCommand }
+    /// Whether the CLI is connected to the conversation.
+    private var isOpen: Bool { [.ready, .sending, .running, .interrupting].contains(phase) }
+
+    /// Reports what has happened since the session started, and from now on each event as it happens.
+    func reportEvents(to receive: @escaping (SessionEvent) -> Void) {
+        onEvent = receive
+        let early = earlyEvents
+        earlyEvents = []
+        early.forEach(receive)
+    }
+
+    private func report(_ event: SessionEvent) {
+        if let onEvent { onEvent(event) } else { earlyEvents.append(event) }
+    }
 
     /// Applies the model and effort. The permission mode changes only through selectPermissionMode.
     func updateSettings(_ settings: ModelSettings) {
@@ -484,24 +551,31 @@ final class ChatSession {
         }
     }
 
-    func answer(_ id: RequestID, allow: Bool, reviewed: ApprovalRequest? = nil) async {
-        guard let request = approvals.first(where: { $0.id == id }), let client,
-              !allow || request.canAllow else { return }
-        if allow, let reviewed, reviewed != request {
-            notice = "Approval details changed. Review the updated request."
-            return
-        }
-        guard answering.insert(id).inserted else { return }
+    /// Answers a pending request. The task ends when the CLI has the answer, and throws when it didn't get it. The approval
+    /// commands check the request before they call this.
+    func answer(_ request: ApprovalRequest, allow: Bool) -> Task<Void, any Error> {
+        answering.insert(request.id)
         let token = generation
-        do {
-            try await client.answer(request, allow: allow)
-            guard generation == token else { return }
-            approvals.removeAll { $0.id == id }
-        } catch {
-            guard generation == token else { return }
-            if approvals.contains(where: { $0.id == id }) { notice = error.localizedDescription }
+        let client = client
+        return Task {
+            do {
+                guard let client else { throw CommandUnavailableReason.staleTarget }
+                try await client.answer(request, allow: allow)
+                guard generation == token else { return }
+                approvals.removeAll { $0.id == request.id }
+                answering.remove(request.id)
+            } catch {
+                guard generation == token else { throw CommandUnavailableReason.staleTarget }
+                answering.remove(request.id)
+                guard approvals.contains(where: { $0.id == request.id }) else { throw CommandUnavailableReason.staleTarget }
+                throw error
+            }
         }
-        answering.remove(id)
+    }
+
+    /// Shows why the approval card's answer failed, while its request is still pending.
+    func answerFailed(_ id: RequestID, reason: String) {
+        if approvals.contains(where: { $0.id == id }) { notice = reason }
     }
 
     func interrupt() async {
@@ -528,6 +602,10 @@ final class ChatSession {
     @discardableResult
     func closeKeepingRecordImmediately() -> Task<Void, Never> {
         guard phase != .setup, phase != .connecting, isActive else { return Task {} }
+        // Before lifetime changes, so that the events belong to the conversation that ends.
+        if turnID != nil { report(.responseFinished(.interrupted, error: nil)) }
+        if isOpen { report(.closed(.closed)) }
+        lifetime = UUID()
         let token = UUID()
         generation = token
         historyToken = UUID()
@@ -568,6 +646,7 @@ final class ChatSession {
     /// Returns the session to setup right away and returns the task that closes the connection.
     @discardableResult
     func closeImmediately() -> Task<Void, Never> {
+        lifetime = UUID()
         generation = UUID()
         historyToken = UUID()
         cancelNaming()
@@ -583,6 +662,7 @@ final class ChatSession {
         cliSessionID = nil
         resumingText = nil
         resetTurns()
+        earlyEvents = []
         let stopping = stopCommands()
         messages.removeAll()
         commands.removeAll()
@@ -628,12 +708,28 @@ final class ChatSession {
         namingID = nil
     }
 
-    /// Ends the responses of turn, or of every turn, which can't get more text.
-    private func finishResponses(of turn: String? = nil) {
+    /// Ends the responses, thinking, and tool calls of turn, or of every turn, which can't get more events.
+    private func finishResponses(of turn: String? = nil, unfinishedTools: ToolCall.Status = .stopped) {
         for (key, index) in messageIndices where turn == nil || key.turn == turn {
-            messages[index].finish()
+            messages[index].finish(unfinishedTool: unfinishedTools)
             messageIndices[key] = nil
         }
+    }
+
+    /// Adds the first event of an item. Rows of the agent that include thinking or tool calls share one name.
+    private func append(_ message: Message, for key: ItemKey) {
+        var message = message
+        if let previous = messages.last, previous.author == message.author {
+            message.showsAuthor = previous.activity == nil && message.activity == nil
+        }
+        messageIndices[key] = messages.count
+        messages.append(message)
+    }
+
+    /// Opens or closes the thinking or tool call of a row.
+    func setExpanded(_ isExpanded: Bool, message id: UUID) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].userExpanded = isExpanded
     }
 
     private func began(_ turn: String) {
@@ -653,14 +749,33 @@ final class ChatSession {
             if let index = messageIndices[key] {
                 if final { messages[index].finish(with: text) } else { messages[index].append(text) }
             } else {
-                messageIndices[key] = messages.count
-                messages.append(Message(agent: agent, text: text, isComplete: final))
+                append(Message(agent: agent, text: text, isComplete: final), for: key)
+            }
+        case let .thinking(key, text, final) where key.thread == threadID && !completed.contains(key.turn):
+            began(key.turn)
+            if let index = messageIndices[key] {
+                messages[index].update(thinking: text, isComplete: final)
+            } else {
+                append(Message(thinking: text, by: agent, isComplete: final), for: key)
+            }
+        case .tool(let key, var call) where key.thread == threadID && !completed.contains(key.turn):
+            began(key.turn)
+            // The CLIs report a call the interruption ended as failed, and nothing in the result tells them apart.
+            if call.status == .failed, phase == .interrupting, key.turn == turnID { call.status = .stopped }
+            if let index = messageIndices[key] {
+                messages[index].update(tool: call)
+            } else {
+                append(Message(tool: call, by: agent), for: key)
             }
         case let .approval(request) where request.key.thread == threadID && !completed.contains(request.key.turn):
             if !request.key.turn.isEmpty { began(request.key.turn) }
+            let previous = approvalSnapshots.first { $0.request.id == request.id }
             if let index = approvals.firstIndex(where: { $0.id == request.id }) {
                 approvals[index] = request
             } else { approvals.append(request) }
+            if let snapshot = approvalSnapshots.first(where: { $0.request.id == request.id }), snapshot != previous {
+                report(.approvalWaiting(snapshot, isUpdate: snapshot.approval == previous?.approval))
+            }
         case let .permissionMode(mode):
             settings.permissionMode = mode
         case let .resolved(thread, id) where thread == threadID:
@@ -671,7 +786,8 @@ final class ChatSession {
             if retrying { notice = message }
         case let .completed(thread, turn, status, error) where thread == threadID:
             guard completed.insert(turn).inserted else { return }
-            finishResponses(of: turn)
+            // A call without a result in a completed turn can still run in the background, so it isn't shown as stopped.
+            finishResponses(of: turn, unfinishedTools: status == "completed" ? .finished : .stopped)
             let resolved = approvals.filter { $0.key.turn == turn || $0.key.turn.isEmpty }.map(\.id)
             approvals.removeAll { resolved.contains($0.id) }
             answering.subtract(resolved)
@@ -684,6 +800,8 @@ final class ChatSession {
                 phase = .ready
                 notice = nil
                 if status == "failed" || status == "interrupted" { holdResults() } else { sendWaitingResults() }
+                report(.responseFinished(SessionEvent.ResponseStatus(rawValue: status) ?? .completed,
+                                         error: status == "failed" ? error ?? reason : nil))
             }
         default: break
         }
@@ -693,6 +811,7 @@ final class ChatSession {
     /// and the composer stays so the next message resumes the session.
     private func disconnect(_ error: Error) {
         guard phase != .disconnected else { return }
+        let wasOpen = isOpen, wasResponding = turnID != nil
         if phase == .connecting {
             notice = error.localizedDescription
         } else {
@@ -704,5 +823,7 @@ final class ChatSession {
         approvals.removeAll()
         answering.removeAll()
         turnID = nil
+        if wasResponding { report(.responseFinished(.failed, error: error.localizedDescription)) }
+        if wasOpen { report(.closed(.disconnected)) }
     }
 }

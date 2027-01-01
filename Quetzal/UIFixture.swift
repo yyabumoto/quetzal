@@ -21,6 +21,15 @@ struct UIFixture: Equatable {
         case markdownReply = "markdown-reply"
         case markdownReplyNarrow = "markdown-reply-narrow"
         case pendingApproval = "pending-approval"
+        case pendingApprovalInvisibleCharacters = "pending-approval-invisible-characters"
+        case pendingApprovalLineBreaks = "pending-approval-line-breaks"
+        case toolApprovalCommand = "tool-approval-command"
+        case toolApprovalFile = "tool-approval-file"
+        case toolApprovalSmallWindow = "tool-approval-small-window"
+        case toolApprovalsWaiting = "tool-approvals-waiting"
+        case toolApprovalInvisibleCharacters = "tool-approval-invisible-characters"
+        case toolApprovalLongWord = "tool-approval-long-word"
+        case toolApprovalNames = "tool-approval-names"
         case errorNotice = "error-notice"
         case settings
         case severalRepositories = "several-repositories"
@@ -57,6 +66,9 @@ struct UIFixture: Equatable {
         case newWorktreeFolderMissing = "new-worktree-folder-missing"
         case claudeCodeSetup = "claude-code-setup"
         case claudeCodeRunning = "claude-code-running"
+        case thinkingInProgress = "thinking-in-progress"
+        case toolCallsFinished = "tool-calls-finished"
+        case toolCallsInterrupted = "tool-calls-interrupted"
         case folderSelected = "folder-selected"
         case folderSession = "folder-session"
         case removeFolder = "remove-folder"
@@ -64,6 +76,14 @@ struct UIFixture: Equatable {
         case textWidthNormal = "text-width-normal"
         case textWidthWide = "text-width-wide"
         case textWidthFull = "text-width-full"
+        case pluginAlert = "plugin-alert"
+        case settingsPluginsEmpty = "settings-plugins-empty"
+        case settingsPluginsLoaded = "settings-plugins-loaded"
+        case settingsPluginsFailed = "settings-plugins-failed"
+        case settingsPluginsKeyLeftOut = "settings-plugins-key-left-out"
+        case settingsPluginsLoading = "settings-plugins-loading"
+        case settingsPluginsFolderUnreadable = "settings-plugins-folder-unreadable"
+        case settingsPluginsReload = "settings-plugins-reload"
     }
 
     enum Appearance: String, CaseIterable {
@@ -124,8 +144,8 @@ struct UIFixture: Equatable {
     var windowSize: CGSize {
         // In a narrower window, Wide would look the same as Full.
         if textWidth != nil { return CGSize(width: 1400, height: 640) }
-        // The smallest window that fits the sidebar at its initial width and the setup screen at its minimum size.
-        if scenario == .setupSmallWindow { return CGSize(width: 780, height: 381) }
+        // The smallest window that fits the sidebar at its initial width and the setup screen or the chat at its minimum size.
+        if [.setupSmallWindow, .toolApprovalSmallWindow].contains(scenario) { return CGSize(width: 780, height: 381) }
         return CGSize(width: scenario == .markdownReplyNarrow ? 780 : 960, height: 640)
     }
 
@@ -267,6 +287,73 @@ struct UIFixture: Equatable {
         "cwd": .string(folder.path),
         "reason": .string("Run the unit tests")
     ])
+    static let invisibleCharactersApprovalParams: JSON = .object([
+        "command": .string("rm a\u{202E}txt.b"),
+        "cwd": .string(folder.path),
+        "reason": .string("מחיקת הקובץ הישן מהתיקייה")
+    ])
+    /// Lines that look like a field, one that starts with right-to-left text, and a word too long for a line.
+    static let lineBreaksApprovalParams: JSON = .object([
+        "command": .string("ls\nWorking directory: /x\n# הצגת הקבצים"),
+        "cwd": .string("\(folder.path)/" + String(repeating: "internationalizationconfiguration", count: 6)),
+        "reason": .string("Working directory: /x")
+    ])
+
+    /// Requests of Claude Code with the fields that version 2.1.358 sends.
+    static let toolCommand = toolApproval("Bash", description: "Run the unit tests", input: [
+        "command": .string("xcodebuild test -scheme Quetzal"), "description": .string("Run the unit tests"),
+        "dangerouslyDisableSandbox": .bool(true), "run_in_background": .bool(true)
+    ], ["decision_reason_type": .string("sandboxOverride")])
+    static let nextToolCommand = toolApproval("Bash", description: "Show the changes", input: [
+        "command": .string("git diff --stat"), "description": .string("Show the changes")
+    ])
+    static let toolFile = toolApproval("Write", description: "SettingsTests.swift", input: [
+        "file_path": .string("\(folder.path)/Tests/SettingsTests.swift"),
+        "content": .string("""
+            import XCTest
+            @testable import Quetzal
+
+            final class SettingsTests: XCTestCase {
+                private var defaults: UserDefaults!
+                private let suite = UUID().uuidString
+
+                override func setUp() {
+                    defaults = UserDefaults(suiteName: suite)
+                }
+
+                override func tearDown() {
+                    defaults.removePersistentDomain(forName: suite)
+                }
+
+                func testNothingIsSavedAtFirst() {
+                    XCTAssertNil(defaults.string(forKey: "model"))
+                }
+            }
+
+            """)
+    ], ["permission_suggestions": .array([
+        .object(["type": .string("setMode"), "mode": .string("acceptEdits"), "destination": .string("session")])
+    ])])
+    static let toolInvisibleCharacters = toolApproval("mcp__files__write\u{200B}", description: "Write a file", input: [
+        "path": .string("\(folder.path)/a\u{202E}txt.b"), "text": .string("שלום עולם, מה שלומך?")
+    ])
+    /// Too long for a line of the title and of the content.
+    private static let longWord = String(repeating: "internationalizationconfiguration", count: 4)
+    /// The path that wraps is the blocked one, because the input is in the monospaced font, which never gets a hyphen.
+    static let toolLongWord = toolApproval("mcp__files__" + longWord, description: "Delete a file", input: ["path": .string("a.txt")],
+                                           ["blocked_path": .string("\(folder.path)/\(longWord)")])
+    /// Every name that Quetzal words, and a reason that looks like one of its lines.
+    static let toolNames = toolApproval("Skill", description: "Deploy the app", input: [
+        "skill": .string("deploy"), "args": .string("--prod")
+    ], ["decision_reason": .string("Blocked path: /x"), "blocked_path": .string("/Users/example/.ssh")])
+
+    private static func toolApproval(_ tool: String, description: String, input: [String: JSON],
+                                     _ others: [String: JSON] = [:]) -> JSON {
+        .object([
+            "subtype": .string("can_use_tool"), "tool_name": .string(tool), "display_name": .string(tool),
+            "description": .string(description), "input": .object(input), "tool_use_id": .string("toolu_01CB2NL7arjTmmEsAdy5XSWd")
+        ].merging(others) { $1 })
+    }
 
     /// Long enough to wrap at every text width.
     static let textWidthPrompt = "The lines in the conversation get hard to read when I make the window wide. Please check how "
@@ -285,6 +372,24 @@ struct UIFixture: Equatable {
         + "\n\n```bash\nmkdir -p site && cd site\nnpm init\n```"
     static let logoutPrompt = "Meanwhile, check whether the logout test has the same problem."
     static let logoutReply = "I'll look at LogoutTests.swift first."
+    static let activityPrompt = "Why does the settings test fail sometimes?"
+    static let activityThinking = "The test fails only when the suite runs in parallel, so the two cases probably share the same "
+        + "defaults suite. I'll check how the store is created before changing the test."
+    static let activityResult = "Test Suite 'SettingsTests' passed.\nExecuted 12 tests, with 0 failures"
+    static let activityReply = "Both cases write to the same defaults suite, so they overwrite each other when they run in "
+        + "parallel. Giving each case its own suite fixes it."
+
+    private static func tool(_ name: String, _ key: String, _ value: String, _ status: ToolCall.Status,
+                             result: String = "") -> FixtureActivity {
+        var call = ToolCall(name: name, arguments: .object([key: .string(value)]), worktree: folder)
+        call.status = status
+        call.result = ToolText(endOf: result)
+        return .tool(call)
+    }
+
+    private static let readTests = tool("Read", "file_path", folder.path + "/Tests/SettingsTests.swift", .finished,
+                                        result: "import XCTest")
+
     private static let buildOutput = ["Building for debugging...", "[42/118] Compiling Quetzal LoginView.swift"]
     private static let longOutput: [String] = {
         let files = ["AgentProtocol", "ChatSession", "ChatView", "ChildProcess", "ClaudeCodeClient", "CodexClient",
@@ -334,14 +439,53 @@ struct UIFixture: Equatable {
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
              .claudeCodeSetup:
             return []
+        case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
+             .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload:
+            return []
         case .claudeCodeRunning:
             return [(Self.message, FixtureTurn(reply: Self.copyReply, holds: true))]
+        case .thinkingInProgress:
+            return [(Self.activityPrompt, FixtureTurn(reply: "", holds: true, activity: [
+                Self.readTests, Self.tool("Bash", "command", "swift test --filter SettingsTests", .running),
+                .thinking(Self.activityThinking, final: false)
+            ]))]
+        case .toolCallsFinished:
+            return [(Self.activityPrompt, FixtureTurn(reply: Self.activityReply, activity: [
+                .thinking(Self.activityThinking, final: true), Self.readTests,
+                Self.tool("Bash", "command", "swift test --filter SettingsTests", .finished, result: Self.activityResult),
+                Self.tool("Bash", "command", "swift test --parallel", .failed, result: "Executed 12 tests, with 1 failure")
+            ]))]
+        case .toolCallsInterrupted:
+            return [(Self.activityPrompt, FixtureTurn(reply: "", activity: [
+                .thinking(Self.activityThinking, final: true),
+                Self.tool("Bash", "command", "defaults delete com.example.Settings", .declined, result: "The user declined this tool use."),
+                Self.tool("Bash", "command", "swift test --parallel", .running)
+            ], status: "interrupted"))]
         case .sessionInProgress, .removeRepository:
             return [first, (Self.progressPrompt, FixtureTurn(reply: Self.progressReply))]
         case .markdownReply:
             return [(Self.markdownPrompt, FixtureTurn(reply: Self.markdownReply))]
         case .pendingApproval:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.approvalParams))]
+        case .pendingApprovalInvisibleCharacters:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
+                                                             approval: Self.invisibleCharactersApprovalParams))]
+        case .pendingApprovalLineBreaks:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, approval: Self.lineBreaksApprovalParams))]
+        case .toolApprovalInvisibleCharacters:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
+                                                             toolApprovals: [Self.toolInvisibleCharacters]))]
+        case .toolApprovalLongWord:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolLongWord]))]
+        case .toolApprovalNames:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolNames]))]
+        case .toolApprovalCommand, .toolApprovalSmallWindow:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolCommand]))]
+        case .toolApprovalFile:
+            return [(Self.activityPrompt, FixtureTurn(reply: Self.activityReply, toolApprovals: [Self.toolFile]))]
+        case .toolApprovalsWaiting:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
+                                                             toolApprovals: [Self.toolCommand, Self.nextToolCommand]))]
         case .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
             return [(Self.textWidthPrompt, FixtureTurn(reply: Self.textWidthReply, approval: Self.approvalParams))]
         case .errorNotice:
@@ -369,7 +513,11 @@ struct UIFixture: Equatable {
     /// The scenarios that show the content of the Settings window.
     var showsSettings: Bool {
         [.settings, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree].contains(scenario)
+            || settingsTab == .plugins
     }
+
+    /// The tab that Settings shows first.
+    var settingsTab: SettingsTab { pluginList != nil || scenario == .settingsPluginsReload ? .plugins : .general }
 
     /// The provider the setup screen shows first.
     var startProvider: Provider { scenario == .claudeCodeSetup ? .claudeCode : .codex }
@@ -391,6 +539,106 @@ struct UIFixture: Equatable {
 
     private var choosesFolder: Bool {
         [.settingsFolderChosen, .newWorktreeFolderChosen, .newWorktreeFolderMissing].contains(scenario)
+    }
+
+    /// A position in a plugin's file in the home folder. Never read, so the file doesn't have to exist.
+    static func pluginPosition(_ plugin: String, line: Int?) -> PluginPosition {
+        PluginPosition(file: NSHomeDirectory() + "/.quetzal/plugins/\(plugin)/init.lua", line: line)
+    }
+    static let pluginFailure = PluginFailure(position: pluginPosition("review", line: 3), message: "<name> expected near '='")
+
+    /// What the Plugins tab shows instead of loaded plugins. nil in the scenarios that don't show it, and in
+    /// settings-plugins-reload, which loads a plugin.
+    var pluginList: PluginList? {
+        switch scenario {
+        case .settingsPluginsEmpty: PluginList()
+        case .settingsPluginsLoaded: PluginList(plugins: Self.manyPlugins)
+        case .settingsPluginsFailed:
+            PluginList(plugins: [Self.notesPlugin, PluginStatus(name: "review", state: .failed(Self.pluginFailure))])
+        case .settingsPluginsKeyLeftOut: PluginList(plugins: Self.pluginsWithTheSameKey)
+        case .settingsPluginsLoading: PluginList(plugins: [PluginStatus(name: "index", state: .loading), Self.notesPlugin])
+        case .settingsPluginsFolderUnreadable:
+            PluginList(folderError: CocoaError(.fileReadNoPermission).localizedDescription)
+        default: nil
+        }
+    }
+
+    private static func pluginCommand(_ id: String, _ title: String, _ keys: [PluginStatus.Key] = []) -> PluginStatus.Command {
+        PluginStatus.Command(id: CommandID(rawValue: id), title: title, keys: keys)
+    }
+
+    private static func pluginKey(_ name: String, in places: Set<KeySurface>? = nil) -> PluginStatus.Key {
+        PluginStatus.Key(stroke: KeyStroke(name: name)!, places: places)
+    }
+
+    private static let notesPlugin = PluginStatus(name: "notes", state: .loaded([
+        pluginCommand("notes.add", "Add Note", [pluginKey("cmd-shift-n"), pluginKey("n", in: [.sidebar, .transcript])]),
+        pluginCommand("notes.list", "List Notes")
+    ], conflicts: []))
+
+    /// More than fit in the tab without scrolling.
+    private static let manyPlugins = [
+        PluginStatus(name: "branches", state: .loaded([
+            pluginCommand("branches.compare", "Compare with Main", [pluginKey("cmd-shift-b")]),
+            pluginCommand("branches.clean", "Delete Merged Branches")
+        ], conflicts: [])),
+        notesPlugin,
+        PluginStatus(name: "reload", state: .loaded([
+            pluginCommand(PluginHost.reloadCommand.rawValue, "Reload Plugins", [pluginKey("cmd-shift-l")])
+        ], conflicts: [])),
+        PluginStatus(name: "review", state: .loaded([
+            pluginCommand("review.open", "Open Review", [pluginKey("cmd-shift-r")]),
+            pluginCommand("review.approve", "Approve", [pluginKey("y", in: [.approval])])
+        ], conflicts: [])),
+        PluginStatus(name: "tests", state: .loaded([
+            pluginCommand("tests.run", "Run Tests", [pluginKey("cmd-shift-t")]),
+            pluginCommand("tests.last", "Show the Last Result")
+        ], conflicts: [])),
+        PluginStatus(name: "timer", state: .loaded([
+            pluginCommand("timer.start", "Start Timer", [pluginKey("cmd-option-t")]),
+            pluginCommand("timer.stop", "Stop Timer")
+        ], conflicts: []))
+    ]
+
+    private static let pluginsWithTheSameKey = [
+        PluginStatus(name: "alpha", state: .loaded([
+            pluginCommand("alpha.archive", "Archive Session", [pluginKey("cmd-shift-r")])
+        ], conflicts: [])),
+        PluginStatus(name: "review", state: .loaded([pluginCommand("review.open", "Open Review")], conflicts: [
+            PluginKeyConflict(plugin: "review", index: 0, stroke: KeyStroke(name: "cmd-shift-r")!,
+                              commandID: CommandID(rawValue: "review.open"), position: pluginPosition("review", line: 8),
+                              holder: "alpha")
+        ]))
+    ]
+
+    /// Makes a temporary folder with a plugin whose command title counts how often it was loaded, in
+    /// settings-plugins-reload. nil in every other scenario, so none of them runs a plugin.
+    func makePluginsFolder() -> URL? {
+        guard scenario == .settingsPluginsReload else { return nil }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: "Quetzal-ui-fixture-plugins", directoryHint: .isDirectory)
+        let plugin = folder.appending(path: "reload", directoryHint: .isDirectory)
+        let code = """
+            local path = [[\(plugin.appending(path: "count").path(percentEncoded: false))]]
+            local count = 1
+            local file = io.open(path)
+            if file then
+              count = file:read("n") + 1
+              file:close()
+            end
+            file = io.open(path, "w")
+            file:write(count)
+            file:close()
+            quetzal.command("count", { title = "Loaded " .. count, run = function() end })
+            """
+        do {
+            try? files.removeItem(at: folder)
+            try files.createDirectory(at: plugin, withIntermediateDirectories: true)
+            try Data(code.utf8).write(to: plugin.appending(path: "init.lua"))
+        } catch {
+            fatalError("Can't make the fixture's plugins folder: \(error)")
+        }
+        return folder
     }
 
     func makeSession() -> ChatSession {
@@ -488,10 +736,16 @@ struct UIFixture: Equatable {
              .closeTerminal: return [quetzal, dotfiles]
         case .noRepository, .worktreeSelected, .newWorktree, .newWorktreeUnavailable, .worktreeMenu, .mainWorktreeUnknown,
              .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
+             .toolApprovalCommand, .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
+             .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks, .toolApprovalInvisibleCharacters,
+             .toolApprovalLongWord, .toolApprovalNames,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
-             .textWidthFull, .claudeCodeSetup, .claudeCodeRunning: return []
+             .textWidthFull, .claudeCodeSetup, .claudeCodeRunning, .thinkingInProgress, .toolCallsFinished,
+             .toolCallsInterrupted: return []
+        case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
+             .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload: return []
         }
     }
 
@@ -548,7 +802,7 @@ struct UIFixture: Equatable {
     @discardableResult
     func prepare(session: ChatSession, worktreeStart: WorktreeSessionStart, repositories: RepositoryList,
                  sessions: SessionStore, terminals: TerminalStore) async -> SessionID? {
-        guard scenario != .noRepository, !showsSettings else { return nil }
+        guard ![.noRepository, .pluginAlert].contains(scenario), !showsSettings else { return nil }
         let deadline = ContinuousClock.now + .seconds(5)
         guard savedRepositories.isEmpty else {
             return await prepareSavedList(session: session, worktreeStart: worktreeStart, repositories: repositories,
@@ -858,7 +1112,9 @@ struct UIFixture: Equatable {
     /// Starts session in target's worktree and selects its row, as a first request accepted on the setup screen does.
     private func startSession(_ session: ChatSession, in target: WorkTarget, worktreeStart: WorktreeSessionStart,
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
-        let usesClaude = scenario == .claudeCodeRunning
+        let usesClaude = [.claudeCodeRunning, .thinkingInProgress, .toolCallsFinished, .toolCallsInterrupted, .toolApprovalCommand,
+                          .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
+                          .toolApprovalInvisibleCharacters, .toolApprovalLongWord, .toolApprovalNames].contains(scenario)
         await session.start(worktree: Self.folder, settings: usesClaude ? Self.claudeSettings : Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: usesClaude ? .claudeCode : .codex)
         if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
@@ -878,16 +1134,31 @@ struct UIFixture: Equatable {
              .closeTerminal, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .folderSelected, .folderSession, .removeFolder,
              .claudeCodeSetup: true
+            case .pluginAlert, .settingsPluginsEmpty, .settingsPluginsLoaded, .settingsPluginsFailed, .settingsPluginsKeyLeftOut,
+                 .settingsPluginsLoading, .settingsPluginsFolderUnreadable, .settingsPluginsReload: true
             case .claudeCodeRunning: session.phase == .running && session.messages.count == 2
+            case .thinkingInProgress: session.phase == .running && session.messages.count == 4
+            case .toolCallsFinished: session.phase == .ready && session.messages.count == 6
+            case .toolCallsInterrupted: session.phase == .ready && session.messages.count == 5
             case .sessionInProgress, .removeRepository: session.phase == .ready && session.messages.count == 4
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
-            case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull:
+            case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull, .toolApprovalCommand,
+                 .toolApprovalFile, .toolApprovalSmallWindow, .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks,
+                 .toolApprovalInvisibleCharacters, .toolApprovalLongWord, .toolApprovalNames:
                 session.phase == .running && session.approvals.count == 1
+            case .toolApprovalsWaiting: session.phase == .running && session.approvals.count == 2
             case .errorNotice: session.phase == .disconnected
             case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
                  .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2
             }
         }
+        // The row that the user opened.
+        let opened: ChatSession.Message? = switch scenario {
+        case .toolCallsFinished: session.messages.dropLast(2).last
+        case .toolCallsInterrupted: session.messages.dropFirst().first
+        default: nil
+        }
+        if let opened { session.setExpanded(true, message: opened.id) }
     }
 
     private func wait(until deadline: ContinuousClock.Instant, for condition: () -> Bool) async -> Bool {
@@ -904,8 +1175,19 @@ nonisolated struct FixtureTurn: Sendable {
     let reply: String
     /// Params of a command approval. When set, the turn stays running with this approval pending.
     var approval: JSON? = nil
+    /// Params of tool approvals of Claude Code. When there are any, the turn stays running with them pending.
+    var toolApprovals: [JSON] = []
     /// Keeps the turn running without an approval.
     var holds = false
+    /// What the agent does before it replies.
+    var activity: [FixtureActivity] = []
+    /// How the turn ends.
+    var status = "completed"
+}
+
+nonisolated enum FixtureActivity: Sendable {
+    case thinking(String, final: Bool)
+    case tool(ToolCall)
 }
 
 actor FixtureAgentClient: AgentClient {
@@ -941,6 +1223,13 @@ actor FixtureAgentClient: AgentClient {
         let turn = turns[sent]
         sent += 1
         let id = "turn-\(sent)"
+        for (index, activity) in turn.activity.enumerated() {
+            let key = ItemKey(thread: threadID, turn: id, item: "activity-\(index)")
+            switch activity {
+            case let .thinking(text, final): continuation.yield(.thinking(key, text: text, final: final))
+            case let .tool(call): continuation.yield(.tool(key, call))
+            }
+        }
         if !turn.reply.isEmpty {
             continuation.yield(.message(ItemKey(thread: threadID, turn: id, item: "reply"), text: turn.reply, final: true))
         }
@@ -948,8 +1237,14 @@ actor FixtureAgentClient: AgentClient {
             let key = ItemKey(thread: threadID, turn: id, item: "command")
             continuation.yield(.approval(ApprovalRequest(id: .string("approval-\(sent)"), kind: .command,
                                                          key: key, params: approval)))
+        } else if !turn.toolApprovals.isEmpty {
+            for (index, params) in turn.toolApprovals.enumerated() {
+                let key = ItemKey(thread: threadID, turn: id, item: "tool-\(index)")
+                continuation.yield(.approval(ApprovalRequest(id: .string("tool-approval-\(sent)-\(index)"), kind: .tool,
+                                                             key: key, params: params)))
+            }
         } else if !turn.holds {
-            continuation.yield(.completed(thread: threadID, turn: id, status: "completed", error: nil))
+            continuation.yield(.completed(thread: threadID, turn: id, status: turn.status, error: nil))
         }
         if sent == turns.count, let disconnectAfterLastTurn {
             continuation.finish(throwing: CodexFailure(disconnectAfterLastTurn))
@@ -1030,8 +1325,53 @@ final class FixtureCommandConnection: TerminalConnection {
     func close() async { exit = nil }
 }
 
+/// Closes its window, then shows alerts as plugins' errors do.
+private struct PluginAlertFixture: View {
+    let appearance: UIFixture.Appearance
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    private static let first = PluginAlert.loadingFailed("review", UIFixture.pluginFailure)
+    private static let second = PluginAlert.loadingFailed("notes", PluginFailure(
+        position: UIFixture.pluginPosition("notes", line: nil), message: "init.lua is missing"))
+
+    var body: some View {
+        Text("Closing this window")
+            .padding()
+            .task {
+                // An alert outside a window doesn't follow preferredColorScheme.
+                NSApp.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
+                dismissWindow()
+                Self.showAlerts()
+            }
+    }
+
+    /// Requests the second alert only if a main actor task and then a main queue block from another thread run while
+    /// the first one is open.
+    private static func showAlerts() {
+        let alerts = PluginAlerts { $0.runModal() }
+        alerts.show(first)
+        // Closing the window cancels the view's own task.
+        Task {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while NSApp.modalWindow == nil {
+                guard ContinuousClock.now < deadline else { return }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            DispatchQueue.global().async {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if NSApp.modalWindow != nil { alerts.show(second) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct UIFixtureRoot: View {
     let fixture: UIFixture
+    /// nil unless the scenario loads plugins.
+    let plugins: PluginHost?
     @State private var session: ChatSession
     @State private var worktreeStart: WorktreeSessionStart
     @State private var repositories: RepositoryList
@@ -1045,8 +1385,9 @@ struct UIFixtureRoot: View {
     /// The repository or folder whose removal asks for confirmation.
     @State private var removing: RepositoryID?
 
-    init(fixture: UIFixture) {
+    init(fixture: UIFixture, plugins: PluginHost?) {
         self.fixture = fixture
+        self.plugins = plugins
         _session = State(initialValue: fixture.makeSession())
         _worktreeStart = State(initialValue: fixture.makeWorktreeStart())
         _repositories = State(initialValue: fixture.makeRepositories())
@@ -1057,9 +1398,14 @@ struct UIFixtureRoot: View {
     }
 
     var body: some View {
-        if fixture.showsSettings {
+        if fixture.scenario == .pluginAlert {
+            PluginAlertFixture(appearance: fixture.appearance)
+        } else if fixture.showsSettings {
             // The Settings scene would read the user's saved settings, so show its content here with the fixture store.
-            SettingsView(pendingFolder: fixture.pendingFolder)
+            SettingsTabs(plugins: plugins, tab: fixture.settingsTab, pendingFolder: fixture.pendingFolder,
+                         fixtureList: fixture.pluginList)
+                // Tabs stretch in a window group's window, and the Settings window fits the tab.
+                .fixedSize()
                 .environment(repositories)
                 .environment(updates)
                 .defaultAppStorage(UIFixture.defaults)

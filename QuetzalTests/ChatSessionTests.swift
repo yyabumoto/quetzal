@@ -320,7 +320,7 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(session.messages.map(\.author), [.user, .claude])
         let request = session.approvals[0]
         XCTAssertEqual(request.title, "Run command")
-        await session.answer(request.id, allow: true, reviewed: request)
+        try await session.answer(request, allow: true).value
         XCTAssertTrue(session.approvals.isEmpty)
         try await waitFor { session.phase == .ready }
         XCTAssertEqual(session.messages.map(\.text), ["1", "Hello!"])
@@ -463,6 +463,252 @@ final class ChatSessionTests: XCTestCase {
         await client.resumeStart(.success("thread"))
         await starting.value
         return (session, client)
+    }
+
+    // MARK: Thinking and tool calls
+
+    private func key(_ item: String, turn: String = "1", thread: String = "thread") -> ItemKey {
+        ItemKey(thread: thread, turn: turn, item: item)
+    }
+
+    private func call(_ command: String, _ status: ToolCall.Status = .running, result: String = "") -> ToolCall {
+        var call = ToolCall(name: "Bash", arguments: .object(["command": .string(command)]), worktree: nil)
+        call.status = status
+        call.result = ToolText(endOf: result)
+        return call
+    }
+
+    /// A session that runs turn 1.
+    private func running(_ provider: Provider = .claudeCode) async -> (ChatSession, ControlledAgentClient) {
+        let (session, client) = await controlled(provider)
+        let sending = Task { await session.send("Hi") }
+        _ = await client.waitForTurn()
+        await client.resumeTurn(.success("1"))
+        _ = await sending.value
+        return (session, client)
+    }
+
+    /// The rows after the user's message, such as "thinking text", "ls running", or a message's text.
+    private func rows(_ session: ChatSession) -> [String] {
+        session.messages.dropFirst().map { message in
+            switch message.activity {
+            case .thinking(let isComplete): "thinking\(isComplete ? "" : "…") \(message.text)"
+            case .tool(let call): "\(call.summary) \(call.status)"
+            case nil: message.text
+            }
+        }
+    }
+
+    private func toolStatuses(_ session: ChatSession) -> [ToolCall.Status] {
+        session.messages.compactMap { if case .tool(let call) = $0.activity { call.status } else { nil } }
+    }
+
+    func testActivityKeepsTheOrderItArrivedIn() async throws {
+        let (session, client) = await running()
+        client.emit(.thinking(key("t"), text: "Let", final: false))
+        client.emit(.thinking(key("t"), text: "Let me", final: false))
+        client.emit(.tool(key("a"), call("ls")))
+        client.emit(.message(key("m"), text: "Hel", final: false))
+        client.emit(.tool(key("b"), call("pwd")))
+        try await waitFor { session.messages.count == 5 }
+        XCTAssertEqual(rows(session), ["thinking… Let me", "ls running", "Hel", "pwd running"])
+
+        client.emit(.tool(key("a"), call("ls", .finished, result: "a.txt")))
+        client.emit(.thinking(key("t"), text: "Let me see.", final: true))
+        client.emit(.thinking(key("t"), text: "late", final: false))
+        client.emit(.message(key("m"), text: "lo", final: false))
+        client.emit(.tool(key("b"), call("pwd", .declined)))
+        try await waitFor { self.toolStatuses(session) == [.finished, .declined] }
+        XCTAssertEqual(rows(session), ["thinking Let me see.", "ls finished", "Hello", "pwd declined"])
+        await session.close()
+    }
+
+    func testCommandsRunOnlyFromReplies() async throws {
+        let client = ControlledAgentClient(), connection = FakeTerminalConnection()
+        let session = ChatSession(namer: .fallbackOnly, connect: { _, _ in client }, makeCommand: { _ in connection })
+        let starting = Task {
+            await session.start(worktree: URL(fileURLWithPath: "/temporary/work"), settings: settings,
+                                executable: URL(fileURLWithPath: "/usr/bin/false"), title: "Name")
+        }
+        _ = await client.waitForStart()
+        await client.resumeStart(.success("thread"))
+        await starting.value
+        client.emit(.thinking(key("t"), text: "```sh\nls\n```", final: true))
+        client.emit(.tool(key("a"), call("```sh\nls\n```", .finished)))
+        client.emit(.message(key("m"), text: "```sh\nls\n```", final: true))
+        client.emit(.completed(thread: "thread", turn: "1", status: "completed", error: nil))
+        try await waitFor { session.phase == .ready && session.messages.count == 3 }
+        XCTAssertNil(session.messages[0].content)
+        XCTAssertNil(session.messages[1].content)
+        guard case .command(let block)? = session.messages[2].content?.segments.first else { return XCTFail("No command") }
+        session.run(block)
+        XCTAssertEqual(session.commands[block.id]?.state, .running)
+        await session.close()
+    }
+
+    func testNoActivityStaysRunningAfterTheTurnEnds() async throws {
+        let ends: [(status: String, tool: String, notice: [String])] = [
+            ("completed", "finished", []), ("interrupted", "stopped", ["Turn interrupted."]), ("failed", "stopped", ["Turn failed."])
+        ]
+        for (status, tool, notice) in ends {
+            let (session, client) = await running()
+            client.emit(.thinking(key("t"), text: "Let me", final: false))
+            client.emit(.tool(key("a"), call("ls")))
+            client.emit(.tool(key("b"), call("pwd", .failed)))
+            client.emit(.completed(thread: "thread", turn: "1", status: status, error: nil))
+            try await waitFor { session.phase == .ready }
+            let expected = ["thinking Let me", "ls \(tool)", "pwd failed"] + notice
+            XCTAssertEqual(rows(session), expected)
+
+            client.emit(.thinking(key("t"), text: "late", final: true))
+            client.emit(.tool(key("a"), call("ls", .failed)))
+            client.emit(.tool(key("c"), call("late")))
+            client.emit(.permissionMode("plan"))
+            try await waitFor { session.settings.permissionMode == "plan" }
+            XCTAssertEqual(rows(session), expected)
+            XCTAssertEqual(session.phase, .ready)
+            await session.close()
+        }
+    }
+
+    func testNoActivityStaysRunningAfterADisconnectOrCloseSession() async throws {
+        for closes in [false, true] {
+            let (session, client) = await running()
+            client.emit(.thinking(key("t"), text: "Let me", final: false))
+            client.emit(.tool(key("a"), call("ls")))
+            try await waitFor { session.messages.count == 3 }
+            if closes {
+                let closing = session.closeKeepingRecordImmediately()
+                XCTAssertEqual(rows(session), ["thinking Let me", "ls stopped"])
+                await closing.value
+                XCTAssertTrue(session.messages.isEmpty)
+            } else {
+                client.finish(throwing: CodexFailure("Lost"))
+                try await waitFor { session.phase == .disconnected }
+                XCTAssertEqual(rows(session), ["thinking Let me", "ls stopped", "Lost"])
+            }
+            await session.close()
+        }
+    }
+
+    func testActivityOfAnotherThreadIsIgnored() async throws {
+        let (session, client) = await running()
+        client.emit(.thinking(key("t", thread: "sub"), text: "sub", final: true))
+        client.emit(.tool(key("a", thread: "sub"), call("ls")))
+        client.emit(.message(key("m"), text: "Hi", final: true))
+        try await waitFor { session.messages.count > 1 }
+        XCTAssertEqual(rows(session), ["Hi"])
+        await session.close()
+    }
+
+    func testActivityBeforeTheStartReplyBeginsTheTurn() async throws {
+        for event in [AgentEvent.thinking(key("t"), text: "Let me", final: false), .tool(key("a"), call("ls"))] {
+            let (session, client) = await controlled()
+            let sending = Task { await session.send("Hi") }
+            _ = await client.waitForTurn()
+            XCTAssertEqual(session.phase, .sending)
+            client.emit(event)
+            try await waitFor { session.phase == .running }
+            XCTAssertTrue(session.canInterrupt)
+            await client.resumeTurn(.success("1"))
+            _ = await sending.value
+            await session.close()
+        }
+    }
+
+    func testTheAuthorIsNamedOncePerGroup() async throws {
+        let (session, client) = await running()
+        client.emit(.thinking(key("t"), text: "Let me", final: true))
+        client.emit(.tool(key("a"), call("ls", .finished)))
+        client.emit(.message(key("m"), text: "One", final: true))
+        client.emit(.message(key("n"), text: "Two", final: true))
+        client.emit(.tool(key("b"), call("pwd", .finished)))
+        client.emit(.completed(thread: "thread", turn: "1", status: "interrupted", error: nil))
+        client.emit(.tool(key("c", turn: "2"), call("date", .finished)))
+        try await waitFor { session.messages.count == 8 }
+        XCTAssertEqual(session.messages.map(\.showsAuthor), [true, true, false, false, true, false, true, true])
+        await session.close()
+    }
+
+    func testThinkingClosesWhenItIsCompleteUnlessTheUserChose() async throws {
+        let (session, client) = await running()
+        for item in ["a", "b", "c"] { client.emit(.thinking(key(item), text: item, final: false)) }
+        client.emit(.tool(key("tool"), call("ls")))
+        try await waitFor { session.messages.count == 5 }
+        func expanded() -> [Bool] { session.messages.dropFirst().map(\.isExpanded) }
+        XCTAssertEqual(expanded(), [true, true, true, false])
+
+        session.setExpanded(false, message: session.messages[2].id)
+        session.setExpanded(false, message: session.messages[3].id)
+        session.setExpanded(true, message: session.messages[3].id)
+        session.setExpanded(true, message: session.messages[4].id)
+        XCTAssertEqual(expanded(), [true, false, true, true])
+        for item in ["a", "b", "c"] { client.emit(.thinking(key(item), text: item, final: true)) }
+        client.emit(.tool(key("tool"), call("ls", .finished)))
+        try await waitFor { self.toolStatuses(session) == [.finished] }
+        XCTAssertEqual(expanded(), [false, false, true, true])
+        session.setExpanded(true, message: session.messages[1].id)
+        XCTAssertEqual(expanded(), [true, false, true, true])
+        await session.close()
+    }
+
+    func testCodexToolsEndedByAnInterruptionAreStopped() async throws {
+        let server = try MockServer(#"""
+        start()
+        req = turn(1)
+        response(req,{"turn":{"id":"1"}})
+        def run(when, id, status): notify("item/" + when, {"threadId":"t","turnId":"1","item":{"type":"commandExecution",
+            "id":id,"command":id,"cwd":"/","commandActions":[],"status":status}})
+        for id in ["before","refused","declined","done","ended","left"]: run("started",id,"inProgress")
+        run("completed","before","failed")
+        interrupt = read()
+        send({"id":interrupt["id"],"error":{"code":-1,"message":"Not now"}})
+        time.sleep(.2)
+        run("completed","refused","failed")
+        interrupt = read()
+        run("completed","declined","declined")
+        run("completed","done","completed")
+        run("completed","ended","failed")
+        response(interrupt,{})
+        completed(1,"interrupted")
+        time.sleep(60)
+        """#)
+        defer { try? server.remove() }
+        let session = ChatSession(namer: .fallbackOnly)
+        await session.start(worktree: server.folder, settings: settings, executable: server.executable)
+        await session.send("1")
+        try await waitFor { self.toolStatuses(session).first == .failed && session.messages.count == 7 }
+        await session.interrupt()
+        XCTAssertEqual(session.notice, "Not now")
+        try await waitFor { self.toolStatuses(session)[1] == .failed }
+        await session.interrupt()
+        try await waitFor { session.phase == .ready }
+        XCTAssertEqual(toolStatuses(session), [.failed, .failed, .declined, .finished, .stopped, .stopped])
+        await withinDeadline("Close session") { await session.close() }
+    }
+
+    func testClaudeToolsEndedByAnInterruptionAreStopped() async throws {
+        let server = try ClaudeMockServer(#"""
+        start(effort="high")
+        user(1)
+        for id in ["before","ended","left"]: send(use("m",id,"Bash",{"command":id}))
+        send(used("before","No",True))
+        r = read()
+        assert r["request"] == {"subtype":"interrupt"}, r
+        burst(used("ended","Stopped",True,{"non_execution_kind":"user-rejected","call_ended":"stopped_during_run"}),
+            {"type":"control_response","response":{"subtype":"success","request_id":r["request_id"],"response":{}}},
+            result("error_during_execution"))
+        wait()
+        """#)
+        defer { try? server.remove() }
+        let session = ChatSession(namer: .fallbackOnly)
+        await session.start(worktree: server.folder, settings: settings, executable: server.executable, provider: .claudeCode)
+        await session.send("1")
+        try await waitFor { self.toolStatuses(session) == [.failed, .running, .running] }
+        await session.interrupt()
+        try await waitFor { session.phase == .ready }
+        XCTAssertEqual(rows(session), ["before failed", "ended stopped", "left stopped", "Turn interrupted."])
+        await withinDeadline("Close session") { await session.close() }
     }
 
     func testSelectedPermissionModeShowsOnceTheCLIReportsIt() async throws {

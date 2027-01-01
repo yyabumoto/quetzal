@@ -28,6 +28,39 @@ nonisolated struct KeyStroke: Hashable, Sendable {
         self.modifiers = modifiers
     }
 
+    /// Reads modifiers and a key joined with hyphens, such as `cmd-shift-r`.
+    init?(name: String) {
+        var rest = Substring(name)
+        var modifiers: Modifiers = []
+        while let (prefix, modifier) = Self.modifierNames.first(where: { rest.hasPrefix($0.name + "-") }) {
+            rest = rest.dropFirst(prefix.count + 1)
+            modifiers.insert(modifier)
+        }
+        if let base = Self.keyNames[String(rest)] {
+            self.init(base, modifiers: modifiers)
+        } else {
+            guard rest.count == 1, let character = rest.first else { return nil }
+            self.init(.character(character), modifiers: modifiers)
+        }
+        guard isValid else { return nil }
+    }
+
+    var name: String {
+        let key = Self.keyNames.first { $0.value == base }?.key
+        let character = if case .character(let character) = base { String(character) } else { "" }
+        return Self.modifierNames.filter { modifiers.contains($0.modifier) }.map { $0.name + "-" }.joined() + (key ?? character)
+    }
+
+    /// In the order that name writes them.
+    private static let modifierNames: [(name: String, modifier: Modifiers)] = [
+        ("cmd", .command), ("option", .option), ("shift", .shift), ("ctrl", .control)
+    ]
+    private static let keyNames: [String: Base] = [
+        "return": .return, "escape": .escape, "up": .up, "down": .down, "left": .left, "right": .right,
+        "page-up": .pageUp, "page-down": .pageDown, "home": .home, "end": .end, "backspace": .backspace,
+        "forward-delete": .forwardDelete, "tab": .tab, "space": .character(" ")
+    ]
+
     var isValid: Bool {
         guard modifiers.isSubset(of: .supported) else { return false }
         guard case .character(let character) = base else { return true }
@@ -72,11 +105,14 @@ nonisolated struct KeyStroke: Hashable, Sendable {
     ]
 }
 
-enum KeySurface: CaseIterable, Hashable, Sendable {
-    case sidebar, composer, transcript, approval, readOnlyText, settingsField, other
+/// The raw value is the name that plugins use.
+nonisolated enum KeySurface: String, CaseIterable, Hashable, Sendable {
+    case sidebar, composer, transcript, approval, terminal, other
+    case readOnlyText = "read-only-text"
+    case settingsField = "settings-field"
 
     var ownsTextInput: Bool {
-        self == .composer || self == .readOnlyText || self == .settingsField
+        self == .composer || self == .readOnlyText || self == .settingsField || self == .terminal
     }
 }
 
@@ -140,17 +176,40 @@ struct KeyBinding {
     let commandID: CommandID
     let argumentType: ObjectIdentifier
     let arguments: (KeyFocus) -> (any Sendable)?
+    /// What the arguments are converted from. nil when they already have their type.
+    private var unconverted: JSON?
 
     init<Arguments: Sendable>(
         _ stroke: KeyStroke, scope: KeyScope, repeatRule: RepeatRule = .suppress,
         command: CommandID, arguments: @escaping (KeyFocus) -> Arguments?
     ) {
+        self.init(stroke, scope: scope, repeatRule: repeatRule, command: command,
+                  argumentType: ObjectIdentifier(Arguments.self), arguments: arguments)
+    }
+
+    /// arguments are converted for the command when the binding is registered.
+    init(_ stroke: KeyStroke, scope: KeyScope, command: CommandID, converting arguments: JSON) {
+        self.init(stroke, scope: scope, repeatRule: .suppress, command: command,
+                  argumentType: ObjectIdentifier(JSON.self), arguments: { _ in nil })
+        unconverted = arguments
+    }
+
+    private init(_ stroke: KeyStroke, scope: KeyScope, repeatRule: RepeatRule, command: CommandID,
+                 argumentType: ObjectIdentifier, arguments: @escaping (KeyFocus) -> (any Sendable)?) {
         self.stroke = stroke
         self.scope = scope
         self.repeatRule = repeatRule
         commandID = command
-        argumentType = ObjectIdentifier(Arguments.self)
+        self.argumentType = argumentType
         self.arguments = arguments
+    }
+
+    /// The binding with arguments of the type that command takes.
+    func converted(for command: RegisteredCommand) throws(CommandArgumentError) -> KeyBinding {
+        guard let unconverted else { return self }
+        let arguments = try command.convert(unconverted)
+        return KeyBinding(stroke, scope: scope, repeatRule: repeatRule, command: commandID,
+                          argumentType: command.argumentType) { _ in arguments }
     }
 
     func isReserved(in context: KeyContext, owner: CommandOwner) -> Bool {
@@ -161,7 +220,7 @@ struct KeyBinding {
         if context.surface == .composer, stroke == KeyStroke(.escape) {
             return owner != .builtIn || commandID.rawValue != "quetzal.sidebar.focus" || repeatRule != .suppress
         }
-        return stroke.isNativeTextKey(in: context)
+        return owner == .builtIn && stroke.isNativeTextKey(in: context)
     }
 }
 
@@ -202,12 +261,16 @@ extension KeyStroke {
 @MainActor
 extension CommandRegistry {
     /// Returns true when the matching binding owns the event, including unavailable and suppressed actions.
-    func route(_ stroke: KeyStroke, repeating: Bool, focus: KeyFocus, in scene: CommandScene) -> Bool {
+    /// A contribution's binding takes priority over a built-in one. allowsBuiltIns is false when the focused view takes
+    /// text input that built-in bindings must leave alone.
+    func route(_ stroke: KeyStroke, repeating: Bool, focus: KeyFocus, in scene: CommandScene,
+               allowsBuiltIns: Bool = true) -> Bool {
         let context = focus.context
-        guard scene.isLive, scene.kind == context.scene, KeyContext.valid.contains(context),
-              let installed = bindings.first(where: {
-                  $0.binding.stroke == stroke && $0.binding.scope.matches(context)
-              }) else { return false }
+        guard scene.isLive, scene.kind == context.scene else { return false }
+        let matches = bindings.filter {
+            $0.binding.stroke == stroke && $0.contexts.contains(context) && (allowsBuiltIns || $0.owner != .builtIn)
+        }
+        guard let installed = matches.first(where: { $0.owner != .builtIn }) ?? matches.first else { return false }
         let binding = installed.binding
         let composerEscape = context.surface == .composer && stroke == KeyStroke(.escape)
         guard !repeating || binding.repeatRule == .allow else { return !composerEscape }
@@ -215,7 +278,10 @@ extension CommandRegistry {
             return !composerEscape
         }
         let result = invoke(binding.commandID, arguments: arguments, type: binding.argumentType, in: scene)
-        if composerEscape { return result == .performed || result == .scheduled }
-        return true
+        guard composerEscape else { return true }
+        return switch result {
+        case .performed, .scheduled: true
+        default: false
+        }
     }
 }

@@ -32,9 +32,13 @@ nonisolated enum JSON: Codable, Equatable, Sendable {
     var text: String? { if case .string(let value) = self { value } else { nil } }
     subscript(key: String) -> Self { fields?[key] ?? .null }
 
-    var formatted: String {
+    var formatted: String { encoded([.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) }
+    /// On one line.
+    var compact: String { encoded([.sortedKeys, .withoutEscapingSlashes]) }
+
+    private func encoded(_ formatting: JSONEncoder.OutputFormatting) -> String {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting = formatting
         return (try? String(decoding: encoder.encode(self), as: UTF8.self)) ?? ""
     }
 }
@@ -86,8 +90,55 @@ nonisolated struct FileChange: Equatable, Sendable {
         destination = kind["move_path"].text
     }
 
-    var summary: String {
-        "\(operation.capitalized): \(path)" + (destination.map { " → \($0)" } ?? "")
+    var label: String { operation.capitalized }
+    var paths: String { path + (destination.map { " → \($0)" } ?? "") }
+    var summary: String { "\(label): \(paths)" }
+}
+
+/// A field of a tool request that no other line of the card shows, as the CLI sent it.
+nonisolated struct ApprovalField: Equatable, Sendable {
+    let name: String
+    let value: String
+    /// Whether value has several lines or more than 200 characters.
+    let isLong: Bool
+
+    init(_ key: String, _ json: JSON) {
+        // Anything else in a name could make it look like another field.
+        let isPlain = !key.isEmpty && key.unicodeScalars.allSatisfy { scalar in
+            switch scalar {
+            case "a"..."z", "A"..."Z", "0"..."9", "_", "-", ".": true
+            default: false
+            }
+        }
+        name = isPlain ? key : "\"" + key.unicodeScalars.map { $0.escaped(asASCII: true) }.joined() + "\""
+        value = Self.text(of: json)
+        isLong = value.contains(where: \.isNewline) || value.prefix(201).count > 200
+    }
+
+    /// Text as it is, and everything else as JSON. Text that is blank or reads as JSON is quoted to tell "true" from true.
+    private static func text(of json: JSON) -> String {
+        guard let text = json.text else { return json.compact }
+        if text.allSatisfy(\.isWhitespace) { return json.compact }
+        let readsAsJSON = text.utf8.count <= 200 && !text.contains(where: \.isNewline)
+            && (try? JSONDecoder().decode(JSON.self, from: Data(text.utf8))) != nil
+        return readsAsJSON ? json.compact : text
+    }
+
+    /// The name and the value. Further lines of the value are indented, so that they can't look like another field.
+    var line: String {
+        guard value.contains(where: \.isNewline) else { return "\(name): \(value)" }
+        var line = "\(name):\n    "
+        for character in value {
+            line.append(character)
+            if character.isNewline { line += "    " }
+        }
+        return line
+    }
+
+    /// Short fields first, each part sorted by name.
+    static func list(_ fields: [String: JSON]) -> [Self] {
+        let sorted = fields.sorted { $0.key < $1.key }.map { Self($0.key, $0.value) }
+        return sorted.filter { !$0.isLong } + sorted.filter(\.isLong)
     }
 }
 
@@ -142,38 +193,61 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
     }
 
     var details: [String] {
-        if kind == .tool { return toolDetails }
-        var rows: [String] = []
-        if let command, !command.isEmpty { rows.append(command) }
-        if let cwd = params["cwd"].text { rows.append("Working directory: \(cwd)") }
-        if let connection { rows.append("Connection: \(connection)") }
-        if kind == .permissions { rows.append(params["permissions"].formatted) }
-        if kind == .file || kind == .legacyFile {
-            rows += changes.isEmpty ? ["File targets unavailable"] : changes.map(\.summary)
-            if let root = params["grantRoot"].text { rows.append("Write access for this session: \(root)") }
+        let tool = kind == .tool ? toolContents : nil
+        let lines = (tool?.lines ?? contents).map { name, text in name.map { "\($0): \(text)" } ?? text }
+        return lines + (tool?.fields ?? []).map(\.line)
+    }
+
+    /// What the card shows, in order. A name is worded by Quetzal or is the name of a field, and text without one can be from
+    /// the CLI.
+    var contents: [(name: String?, text: String)] {
+        if kind == .tool {
+            let (lines, fields) = toolContents
+            return lines + fields.map { ($0.name, $0.value) }
         }
-        if let reason = params["reason"].text { rows.append(reason) }
+        var rows: [(name: String?, text: String)] = []
+        if let command, !command.isEmpty { rows.append((nil, command)) }
+        if let cwd = params["cwd"].text { rows.append(("Working directory", cwd)) }
+        if let connection { rows.append(("Connection", connection)) }
+        if kind == .permissions { rows.append((nil, params["permissions"].formatted)) }
+        if kind == .file || kind == .legacyFile {
+            rows += changes.isEmpty ? [(nil, "File targets unavailable")] : changes.map { ($0.label, $0.paths) }
+            if let root = params["grantRoot"].text { rows.append(("Write access for this session", root)) }
+        }
+        if let reason = params["reason"].text { rows.append((nil, reason)) }
         return rows
     }
 
-    private var toolDetails: [String] {
-        let input = params["input"]
-        var rows: [String] = []
+    /// Everything in a tool request. lines are what Quetzal picks out, and fields are the rest of the request.
+    var toolContents: (lines: [(name: String?, text: String)], fields: [ApprovalField]) {
+        var request = params.fields ?? [:], input = params["input"].fields ?? [:]
+        if !input.isEmpty { request["input"] = nil }
+        var lines: [(name: String?, text: String)] = []
+        /// The text of a field for a line that shows all of it. Blank text can't be seen there, so its field stays listed.
+        func take(_ key: String, from fields: inout [String: JSON]) -> String? {
+            guard let text = fields[key]?.text else { return nil }
+            if !text.allSatisfy(\.isWhitespace) { fields[key] = nil }
+            return text
+        }
         switch toolName {
         case "Bash":
-            rows += [input["command"].text, input["description"].text].compactMap { $0 }
+            if let command = take("command", from: &input) { lines.append((nil, command)) }
+            if let description = take("description", from: &input) { lines.append((nil, description)) }
         case "Write", "Edit", "MultiEdit", "NotebookEdit":
-            if let path = input["file_path"].text ?? input["notebook_path"].text { rows.append(path) }
+            if let path = take("file_path", from: &input) ?? take("notebook_path", from: &input) { lines.append((nil, path)) }
         case "Skill":
-            if let skill = input["skill"].text { rows.append("Skill: \(skill)") }
-            if let args = input["args"].text { rows.append("Arguments: \(args)") }
-            rows.append("Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself.")
+            if let skill = take("skill", from: &input) { lines.append(("Skill", skill)) }
+            if let args = take("args", from: &input) { lines.append(("Arguments", args)) }
+            lines.append((nil, "Skills can let Claude use other tools without asking for the rest of this session. Allow only skills you installed yourself."))
         default:
-            rows.append(input.formatted)
+            lines.append((nil, params["input"].formatted))
+            input = [:]
+            request["input"] = nil
         }
-        if let reason = params["decision_reason"].text { rows.append(reason) }
-        if let path = params["blocked_path"].text { rows.append("Blocked path: \(path)") }
-        return rows
+        if let reason = take("decision_reason", from: &request) { lines.append((nil, reason)) }
+        if let path = take("blocked_path", from: &request) { lines.append(("Blocked path", path)) }
+        if title == "Use \(toolName)" { _ = take("tool_name", from: &request) }
+        return (lines, ApprovalField.list(input) + ApprovalField.list(request))
     }
 
     var canAllow: Bool {
@@ -237,6 +311,10 @@ nonisolated enum AgentEvent: Sendable {
     case started(thread: String, turn: String)
     case completed(thread: String, turn: String, status: String, error: String?)
     case message(ItemKey, text: String, final: Bool)
+    /// The whole thinking of an item so far. Replaces what was sent for the same key.
+    case thinking(ItemKey, text: String, final: Bool)
+    /// The current state of a tool call. Replaces what was sent for the same key.
+    case tool(ItemKey, ToolCall)
     case approval(ApprovalRequest)
     case resolved(thread: String, id: RequestID)
     case changes(ItemKey, [FileChange])
