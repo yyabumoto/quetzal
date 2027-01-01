@@ -90,9 +90,9 @@ nonisolated struct FileChange: Equatable, Sendable {
         destination = kind["move_path"].text
     }
 
-    var summary: String {
-        "\(operation.capitalized): \(path)" + (destination.map { " → \($0)" } ?? "")
-    }
+    var label: String { operation.capitalized }
+    var paths: String { path + (destination.map { " → \($0)" } ?? "") }
+    var summary: String { "\(label): \(paths)" }
 }
 
 /// A field of a tool request that no other line of the card shows, as the CLI sent it.
@@ -197,16 +197,25 @@ nonisolated struct ApprovalRequest: Identifiable, Equatable, Sendable {
             let (lines, fields) = toolContents
             return lines + fields.map(\.line)
         }
-        var rows: [String] = []
-        if let command, !command.isEmpty { rows.append(command) }
-        if let cwd = params["cwd"].text { rows.append("Working directory: \(cwd)") }
-        if let connection { rows.append("Connection: \(connection)") }
-        if kind == .permissions { rows.append(params["permissions"].formatted) }
-        if kind == .file || kind == .legacyFile {
-            rows += changes.isEmpty ? ["File targets unavailable"] : changes.map(\.summary)
-            if let root = params["grantRoot"].text { rows.append("Write access for this session: \(root)") }
+        return contents.map { name, text in name.map { "\($0): \(text)" } ?? text }
+    }
+
+    /// What the card shows, in order. Quetzal words every name, and text without one can be from the CLI.
+    var contents: [(name: String?, text: String)] {
+        if kind == .tool {
+            let (lines, fields) = toolContents
+            return lines.map { (nil, $0) } + fields.map { ($0.name, $0.value) }
         }
-        if let reason = params["reason"].text { rows.append(reason) }
+        var rows: [(name: String?, text: String)] = []
+        if let command, !command.isEmpty { rows.append((nil, command)) }
+        if let cwd = params["cwd"].text { rows.append(("Working directory", cwd)) }
+        if let connection { rows.append(("Connection", connection)) }
+        if kind == .permissions { rows.append((nil, params["permissions"].formatted)) }
+        if kind == .file || kind == .legacyFile {
+            rows += changes.isEmpty ? [(nil, "File targets unavailable")] : changes.map { ($0.label, $0.paths) }
+            if let root = params["grantRoot"].text { rows.append(("Write access for this session", root)) }
+        }
+        if let reason = params["reason"].text { rows.append((nil, reason)) }
         return rows
     }
 

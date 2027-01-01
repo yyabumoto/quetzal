@@ -49,6 +49,8 @@ final class ScreenshotTests: XCTestCase {
     func testPendingApprovalDark() { capturePendingApproval("dark") }
     func testPendingApprovalInvisibleCharactersLight() { capturePendingApprovalInvisibleCharacters("light") }
     func testPendingApprovalInvisibleCharactersDark() { capturePendingApprovalInvisibleCharacters("dark") }
+    func testPendingApprovalLineBreaksLight() { capturePendingApprovalLineBreaks("light") }
+    func testPendingApprovalLineBreaksDark() { capturePendingApprovalLineBreaks("dark") }
     func testToolApprovalCommandLight() { captureToolApprovalCommand("light") }
     func testToolApprovalCommandDark() { captureToolApprovalCommand("dark") }
     func testToolApprovalFileLight() { captureToolApprovalFile("light") }
@@ -429,6 +431,12 @@ final class ScreenshotTests: XCTestCase {
     private func capturePendingApprovalInvisibleCharacters(_ appearance: String) {
         capture("pending-approval-invisible-characters", appearance) { app in
             [.enabled(app.buttons["Allow"]), .exists(output(#"rm a\u{202E}txt.b"#, in: app))]
+        }
+    }
+
+    private func capturePendingApprovalLineBreaks(_ appearance: String) {
+        capture("pending-approval-line-breaks", appearance) { app in
+            [.enabled(app.buttons["Allow"]), .exists(output("ls\nWorking directory: /x", in: app))]
         }
     }
 

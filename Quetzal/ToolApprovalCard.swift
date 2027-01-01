@@ -116,32 +116,38 @@ struct ToolRequestText: NSViewRepresentable {
         return CGSize(width: width, height: max(least, min(wanted, proposal.height ?? least)))
     }
 
-    /// Only the names of fields have their color and, apart from the first line of each line of Quetzal's, start at the left
-    /// edge, so no value can look like a field. Apart from the escapes of VisibleText, copying a value gives what the CLI sent.
+    /// Only the names of fields have their color. Apart from them, only the first line of a text without a name starts at the
+    /// left edge, so no value can look like a field. Apart from the escapes of VisibleText, copying a value gives what the CLI sent.
     static func text(of request: ApprovalRequest) -> NSAttributedString {
         let first = NSMutableParagraphStyle(), further = NSMutableParagraphStyle()
         first.headIndent = 16
         further.headIndent = 16
         further.firstLineHeadIndent = 16
+        var common: [NSAttributedString.Key: Any] = [:]
+        if request.kind != .tool {
+            // Otherwise a paragraph that starts with right-to-left text has its indents on the right.
+            first.baseWritingDirection = .leftToRight
+            further.baseWritingDirection = .leftToRight
+            // "No linguistic content". Otherwise a long word wraps with a hyphen that isn't in the request.
+            common[.languageIdentifier] = "zxx"
+        }
         let body = NSFont.preferredFont(forTextStyle: .body)
         let monospaced = NSFont.monospacedSystemFont(ofSize: body.pointSize, weight: .regular)
         let result = NSMutableAttributedString()
         func add(_ text: String, font: NSFont, color: NSColor = .labelColor, style: NSParagraphStyle) {
-            result.append(VisibleText(text).attributed([.font: font, .foregroundColor: color, .paragraphStyle: style]))
+            let attributes = common.merging([.font: font, .foregroundColor: color, .paragraphStyle: style]) { $1 }
+            result.append(VisibleText(text).attributed(attributes))
         }
-        let (lines, fields) = request.toolContents
-        for line in lines {
+        for (name, text) in request.contents {
             if result.length > 0 { add("\n", font: body, style: first) }
+            let isMultiline = text.contains(where: \.isNewline)
+            if let name { add(name + (isMultiline ? ":\n" : ": "), font: body, color: .secondaryLabelColor, style: first) }
             let start = result.length
-            add(line, font: line.contains(where: \.isNewline) ? monospaced : body, style: further)
-            let paragraph = result.mutableString.paragraphRange(for: NSRange(location: start, length: 0))
-            result.addAttribute(.paragraphStyle, value: first, range: paragraph)
-        }
-        for field in fields {
-            if result.length > 0 { add("\n", font: body, style: first) }
-            let isMultiline = field.value.contains(where: \.isNewline)
-            add(field.name + (isMultiline ? ":\n" : ": "), font: body, color: .secondaryLabelColor, style: first)
-            add(field.value, font: isMultiline ? monospaced : body, style: isMultiline ? further : first)
+            add(text, font: isMultiline ? monospaced : body, style: further)
+            if name == nil || !isMultiline {
+                let paragraph = result.mutableString.paragraphRange(for: NSRange(location: start, length: 0))
+                result.addAttribute(.paragraphStyle, value: first, range: paragraph)
+            }
         }
         return result
     }
@@ -170,5 +176,36 @@ struct ToolRequestText: NSViewRepresentable {
                 if hides != hidesText.wrappedValue { hidesText.wrappedValue = hides }
             }
         }
+    }
+}
+
+/// The content of a Codex request as selectable text at its full height. SwiftUI's Text ignores the indents.
+struct CodexRequestText: NSViewRepresentable {
+    let request: ApprovalRequest
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: "")
+        // Without it, selecting the text drops its colors and indents.
+        field.allowsEditingTextAttributes = true
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        guard context.coordinator.request != request else { return }
+        context.coordinator.request = request
+        field.attributedStringValue = ToolRequestText.text(of: request)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width.isFinite, let cell = nsView.cell else { return nil }
+        // The frame is wider than the proposal by the label's alignment insets.
+        let frame = nsView.frame(forAlignmentRect: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(cell.cellSize(forBounds: frame).height))
+    }
+
+    final class Coordinator {
+        var request: ApprovalRequest?
     }
 }
