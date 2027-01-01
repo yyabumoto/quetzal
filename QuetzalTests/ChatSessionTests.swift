@@ -880,10 +880,15 @@ final class NamingProbe: @unchecked Sendable {
 }
 
 extension ChatSessionTests {
+    /// Rejects the first turn when sendRejected allows it.
     private static let turnErrorThenSuccess = #"""
     start()
     req = read()
     assert req["method"] == "turn/start"
+    for _ in range(200):
+        if os.path.exists("naming"): break
+        time.sleep(.03)
+    assert os.path.exists("naming")
     send({"id":req["id"],"error":{"code":-1,"message":"Busy"}})
     req = read()
     assert req["method"] == "turn/start"
@@ -891,6 +896,16 @@ extension ChatSessionTests {
     completed(1)
     time.sleep(60)
     """#
+
+    /// Sends the first message to a server running turnErrorThenSuccess, which rejects it only after probe has recorded its
+    /// naming. Otherwise the error could come first, and the calls could be missing or in another order.
+    @discardableResult
+    private func sendRejected(_ text: String, in session: ChatSession, to server: MockServer, probe: NamingProbe) async throws -> Bool {
+        let sending = Task { await session.send(text) }
+        try await waitFor { probe.messages.count == 1 }
+        try Data().write(to: server.folder.appendingPathComponent("naming"))
+        return await sending.value
+    }
 
     func testFirstMessageNamesSessionOnce() async throws {
         let server = try MockServer(#"""
@@ -970,7 +985,7 @@ extension ChatSessionTests {
         let probe = NamingProbe()
         let session = ChatSession(namer: probe.namer)
         await session.start(worktree: server.folder, settings: settings, executable: server.executable)
-        let rejected = await session.send("first")
+        let rejected = try await sendRejected("first", in: session, to: server, probe: probe)
         XCTAssertFalse(rejected)
         XCTAssertEqual(session.draft, "first")
         XCTAssertEqual(session.notice, "Busy")
@@ -1019,7 +1034,7 @@ extension ChatSessionTests {
         let probe = NamingProbe()
         let session = ChatSession(namer: probe.namer)
         await session.start(worktree: server.folder, settings: settings, executable: server.executable)
-        await session.send("first")
+        try await sendRejected("first", in: session, to: server, probe: probe)
         await session.send("second")
         try await waitFor { probe.messages.count == 2 }
         probe.resolve(0, title: "Old")
