@@ -57,6 +57,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Run unit tests
+        env:
+          # xcodebuild doesn't pass DEVELOPER_DIR on, and the git and python3 that the tests start would use the default Xcode.
+          TEST_RUNNER_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
         run: |
           xcodebuild test \
             -project Quetzal.xcodeproj \
@@ -110,6 +113,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Run unit tests
+        env:
+          # xcodebuild doesn't pass DEVELOPER_DIR on, and the git and python3 that the tests start would use the default Xcode.
+          TEST_RUNNER_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
         run: |
           xcodebuild test \
             -project Quetzal.xcodeproj \
