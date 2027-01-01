@@ -52,6 +52,7 @@ struct UIFixture: Equatable {
         case terminalElsewhere = "terminal-elsewhere"
         case closeTerminal = "close-terminal"
         case commandNotRun = "command-not-run"
+        case commandInvisibleCharacters = "command-invisible-characters"
         case commandRunning = "command-running"
         case commandLongOutput = "command-long-output"
         case commandInTerminal = "command-in-terminal"
@@ -367,6 +368,10 @@ struct UIFixture: Equatable {
     static let loginPrompt = "Fix the login test"
     static let loginReply = "I fixed the redirect in LoginView.swift. The sandbox doesn't let me run the tests, so please run them:"
         + "\n\n```bash\nswift package resolve\nswift test --filter LoginTests\n```"
+    static let invisibleCharactersPrompt = "Delete the file with the odd name."
+    static let invisibleCharactersCommand = "rm a\u{202E}txt.b\nls build\u{200B}"
+    static let invisibleCharactersReply = "This deletes it and lists the files that are left:"
+        + "\n\n```bash\n\(invisibleCharactersCommand)\n```"
     static let docsPrompt = "Set up the docs site"
     static let docsReply = "Create the package file for the docs site. npm asks you for its name and version:"
         + "\n\n```bash\nmkdir -p site && cd site\nnpm init\n```"
@@ -406,7 +411,7 @@ struct UIFixture: Equatable {
     /// The scenarios where the session's response suggests a command.
     private var suggestsCommand: Bool {
         [.commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
-         .commandStopped, .commandCouldntStart].contains(scenario)
+         .commandStopped, .commandCouldntStart, .commandInvisibleCharacters].contains(scenario)
     }
 
     private var commandOutput: [String] {
@@ -492,6 +497,8 @@ struct UIFixture: Equatable {
             return [first]
         case .commandInTerminal:
             return [(Self.docsPrompt, FixtureTurn(reply: Self.docsReply))]
+        case .commandInvisibleCharacters:
+            return [(Self.invisibleCharactersPrompt, FixtureTurn(reply: Self.invisibleCharactersReply))]
         case .commandNotRun, .commandRunning, .commandLongOutput, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart:
             return [(Self.loginPrompt, FixtureTurn(reply: Self.loginReply))]
@@ -740,7 +747,8 @@ struct UIFixture: Equatable {
              .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks, .toolApprovalInvisibleCharacters,
              .toolApprovalLongWord, .toolApprovalNames,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
-             .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
+             .commandCouldntStart, .commandInvisibleCharacters,
+             .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
              .textWidthFull, .claudeCodeSetup, .claudeCodeRunning, .thinkingInProgress, .toolCallsFinished,
              .toolCallsInterrupted: return []
@@ -850,7 +858,8 @@ struct UIFixture: Equatable {
     /// Runs the command session's response suggests, unless the scenario shows it before that, as Run does.
     private func prepareCommand(of session: ChatSession, in target: WorkTarget, terminals: TerminalStore,
                                 deadline: ContinuousClock.Instant) async {
-        guard scenario != .commandNotRun, case .command(let block)? = session.messages.last?.content?.segments.last,
+        guard ![.commandNotRun, .commandInvisibleCharacters].contains(scenario),
+              case .command(let block)? = session.messages.last?.content?.segments.last,
               case .existing(let selection, let repository) = target else { return }
         session.run(block)
         guard scenario != .commandCouldntStart, let run = session.commands[block.id],
@@ -1149,7 +1158,8 @@ struct UIFixture: Equatable {
             case .toolApprovalsWaiting: session.phase == .running && session.approvals.count == 2
             case .errorNotice: session.phase == .disconnected
             case .commandNotRun, .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting,
-                 .commandStopped, .commandCouldntStart: session.phase == .ready && session.messages.count == 2
+                 .commandStopped, .commandCouldntStart, .commandInvisibleCharacters:
+                session.phase == .ready && session.messages.count == 2
             }
         }
         // The row that the user opened.
