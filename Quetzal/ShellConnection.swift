@@ -256,6 +256,8 @@ final class ShellConnection: TerminalConnection, LocalProcessDelegate {
 
     nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         MainActor.assumeIsolated {
+            // Once the shell is reaped, its status can't be read again, and another notification would report 0.
+            guard !isReaped else { return }
             let status = ShellExit(ofEndedChild: source.shellPid, reported: exitCode)
             isReaped = true
             guard script != nil else { return reportExit(status) }
