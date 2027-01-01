@@ -9,14 +9,37 @@ Quetzal loads plugins, runs their commands and keys, calls their functions for e
 ```lua
 -- ~/.quetzal/plugins/tests/init.lua
 
+-- The fields of a request from Claude Code that may be there, apart from those of the command itself.
+local requestFields = {
+  subtype = true, tool_name = true, display_name = true, description = true, input = true, tool_use_id = true,
+  -- Offers such as rules that allow more. Allowing the request doesn't accept them.
+  permission_suggestions = true,
+}
+-- Leaves out dangerouslyDisableSandbox and run_in_background, so a request with one of them stays with the user.
+local commandFields = { command = true, description = true, timeout = true }
+
+local function hasOnly(fields, known)
+  for name in pairs(fields) do
+    if not known[name] then return false end
+  end
+  return true
+end
+
+local function isTestRun(approval)
+  -- Other kinds of requests have other fields.
+  if not approval.canAllow or approval.kind ~= "can_use_tool" then return false end
+  local request = approval.parameters
+  return request.tool_name == "Bash" and request.input.command == "swift test"
+    and hasOnly(request, requestFields) and hasOnly(request.input, commandFields)
+end
+
 -- Defines the command tests.allow.
 quetzal.command("allow", {
   title = "Allow Test Runs",
   run = function(ctx)
     -- Waits for the operation and returns its result.
     for _, approval in ipairs(ctx:invoke("quetzal.approval.list")) do
-      -- What the details contain depends on the kind of request. For a file change, the first line is a path.
-      if approval.canAllow and approval.title == "Run command" and approval.details[1] == "swift test" then
+      if isTestRun(approval) then
         -- A failed operation is a Lua error. Without pcall it ends the command.
         local ok, err = pcall(ctx.invoke, ctx, "quetzal.approval.allow", { snapshot = approval.snapshot })
         if not ok and err.code ~= "target-gone" then error(err) end
