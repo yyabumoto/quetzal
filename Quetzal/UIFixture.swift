@@ -227,13 +227,13 @@ struct UIFixture: Equatable {
     /// `@AppStorage` store for fixture windows, so screenshots show the same saved model and effort
     /// on every machine and nothing the fixture does writes the user's settings.
     static let defaults: UserDefaults = {
-        let name = "com.github.yyabumoto.Quetzal.ui-fixture"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
+        let defaults = FixtureDefaults(suiteName: suite)!
         defaults.set(settings.model, forKey: Provider.codex.key("model"))
         defaults.set(settings.effort, forKey: Provider.codex.key("effort"))
         return defaults
     }()
+    /// Differs in each process, and nothing is saved under it.
+    static let suite = "com.github.yyabumoto.Quetzal.ui-fixture.\(UUID().uuidString)"
 
     static let message = "Add a Copy button to each agent message so I can copy the response."
     static let proposal = NameProposal(type: "feat", slug: "copy-agent-message", title: "Copy agent messages")
@@ -1443,5 +1443,22 @@ struct UIFixtureRoot: View {
                 .frame(width: fixture.windowSize.width, height: fixture.windowSize.height)
         }
     }
+}
+
+/// Settings kept in memory, so that no other process sees them and no file is left, however the app ends.
+private nonisolated final class FixtureDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+
+    override func object(forKey key: String) -> Any? { values[key] }
+
+    override func set(_ value: Any?, forKey key: String) {
+        willChangeValue(forKey: key)
+        values[key] = value
+        didChangeValue(forKey: key)
+        // @AppStorage doesn't use KVO for a key that contains a dot, such as "Codex.model".
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: self)
+    }
+
+    override func removeObject(forKey key: String) { set(nil, forKey: key) }
 }
 #endif

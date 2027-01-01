@@ -1,4 +1,5 @@
 #if DEBUG
+import SwiftUI
 import XCTest
 @testable import Quetzal
 
@@ -597,6 +598,77 @@ final class UIFixtureTests: XCTestCase {
         let saved = data.flatMap { try? JSONDecoder().decode([SavedRepository].self, from: $0) }
         XCTAssertEqual(saved?.map(\.id), models.repositories.entries.map(\.id))
         XCTAssertEqual(UserDefaults.standard.data(forKey: RepositoryList.storageKey), standard)
+    }
+
+    func testFixtureSettingsStayInMemory() throws {
+        let store = UIFixture.defaults, textKey = "UIFixtureTests.text", dataKey = "UIFixtureTests.data"
+        defer { for key in [textKey, dataKey] { store.removeObject(forKey: key) } }
+        store.set("text", forKey: textKey)
+        store.set(Data([1]), forKey: dataKey)
+        XCTAssertEqual(store.string(forKey: textKey), "text")
+        XCTAssertEqual(store.data(forKey: dataKey), Data([1]))
+
+        let saved = try XCTUnwrap(UserDefaults(suiteName: UIFixture.suite))
+        XCTAssertNil(saved.string(forKey: textKey))
+        XCTAssertNil(saved.data(forKey: dataKey))
+    }
+
+    private final class ShownSettings {
+        var values: [String: String] = [:]
+    }
+
+    private struct SettingReader: View {
+        let key: String
+        let shown: ShownSettings
+        @AppStorage private var value: String
+
+        init(key: String, shown: ShownSettings) {
+            self.key = key
+            self.shown = shown
+            _value = AppStorage(wrappedValue: "", key)
+        }
+
+        var body: some View {
+            let _ = shown.values[key] = value
+            Text(value)
+        }
+    }
+
+    func testViewsFollowTheFixtureSettings() async throws {
+        let store = UIFixture.defaults
+        let keys = [NewWorktreeLocation.key, Provider.codex.key("model")]
+        let original = keys.map { store.string(forKey: $0) }
+        defer { for (key, value) in zip(keys, original) { store.set(value, forKey: key) } }
+        for key in keys { store.set("before", forKey: key) }
+
+        let shown = ShownSettings()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        // Each key has its own view, because an update for one key also refreshes the others in the same view.
+        window.contentView = NSHostingView(rootView: VStack {
+            ForEach(keys, id: \.self) { SettingReader(key: $0, shown: shown) }
+        }.defaultAppStorage(store))
+
+        for key in keys {
+            try await waitFor { shown.values[key] == "before" }
+            XCTAssertEqual(shown.values[key], "before", key)
+            store.set("after", forKey: key)
+            try await waitFor { shown.values[key] == "after" }
+            XCTAssertEqual(shown.values[key], "after", key)
+        }
+    }
+
+    /// Returns after 5 seconds even if condition isn't met, so the caller's assertion reports the value.
+    private func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     func testMessageBeyondTheScriptRestoresTheDraft() async {
