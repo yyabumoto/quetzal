@@ -34,7 +34,8 @@ final class CommandReaperTests: XCTestCase {
         sigemptyset(&unblocked)
         posix_spawnattr_setsigmask(&attributes, &unblocked)
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
-        var argv = ["/bin/sh", "-c", script].map { strdup($0) } + [nil]
+        let arguments: [String] = ["/bin/sh", "-c", script]
+        var argv = arguments.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
         var pid: pid_t = 0
         XCTAssertEqual(posix_spawn(&pid, "/bin/sh", &actions, &attributes, &argv, nil), 0)
