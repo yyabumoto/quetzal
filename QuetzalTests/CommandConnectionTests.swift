@@ -101,6 +101,23 @@ final class CommandConnectionTests: XCTestCase {
         }
     }
 
+    /// The exit can be announced before the shell can be reaped. SwiftTerm then reports 0 and leaves the shell a zombie.
+    func testReportsTheExitCodeWhenTheExitIsAnnouncedEarly() async throws {
+        for shell in Self.shells {
+            for (script, expected) in [("/bin/sleep 0.3\nexit 3", ShellExit.status(3)), ("/bin/sleep 0.3\nkill -KILL $$", .signal(SIGKILL))] {
+                let command = try started(script, shell: shell)
+                let process = try XCTUnwrap(command.connection.process)
+                command.connection.processTerminated(process, exitCode: 0)
+                XCTAssertTrue(isGone(process.shellPid), shell)
+                let exit = try await finished(command)
+                XCTAssertEqual(exit, expected, shell)
+                // SwiftTerm's own notification still comes.
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(command.exits.count, 1, shell)
+            }
+        }
+    }
+
     func testRunsAfterTheStartupFiles() async throws {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("tools"), withIntermediateDirectories: true)
         try write("#!/bin/sh\necho found\n", to: "tools/only-in-rc", executable: true)
