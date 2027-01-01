@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A command an agent suggested, with its controls and the output of its last run.
@@ -8,11 +9,12 @@ struct CommandBlockView: View {
     let onRun: () -> Void
     /// Open in Terminal.
     let onOpen: (CommandRun) -> Void
+    var pasteboard = NSPasteboard.general
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                ReplyCodeView(code: block.script + "\n")
+                ReplyCodeView(code: block.script + "\n", showsInvisibleCharacters: true, pasteboard: pasteboard)
                 controls
                 if let run { result(of: run) }
             }
