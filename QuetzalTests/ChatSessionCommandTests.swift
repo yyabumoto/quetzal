@@ -61,21 +61,21 @@ final class ChatSessionCommandTests: XCTestCase {
         return session
     }
 
-    /// A closed session that read a history with the same commands.
-    private func closed() async throws -> ChatSession {
+    /// A closed session that read a history whose last response is reply, by default with the same commands.
+    private func closed(reply: String = ChatSessionCommandTests.reply) async throws -> ChatSession {
         let record = SessionRecord(id: SessionID(), provider: .codex, cliSessionID: "thread", worktree: worktree.path, name: "Name")
         let session = ChatSession(restoring: record, settings: settings, namer: .fallbackOnly, connect: queue.connect,
                                   readHistory: history.read, makeCommand: { self.makeCommand($0) },
                                   findExecutable: { _ in self.foundExecutable })
         session.loadHistoryIfNeeded()
-        try await readHistory(session)
+        try await readHistory(session, reply: reply)
         return session
     }
 
-    private func readHistory(_ session: ChatSession) async throws {
+    private func readHistory(_ session: ChatSession, reply: String = ChatSessionCommandTests.reply) async throws {
         let reads = history.reads.count
         if reads == 0 { try await waitFor { self.history.reads.count == 1 } }
-        history.finish(.success([.user("go"), .agent(Self.reply)]))
+        history.finish(.success([.user("go"), .agent(reply)]))
         try await waitFor { session.history == .live }
     }
 
@@ -537,6 +537,14 @@ final class ChatSessionCommandTests: XCTestCase {
     }
 
     // MARK: Commands
+
+    func testRunGivesTheScriptWithItsInvisibleCharacters() async throws {
+        let script = "rm a\u{202E}txt.b"
+        let session = try await closed(reply: "```bash\n\(script)\n```")
+        try run(script, in: session)
+        XCTAssertEqual(Array(connections.keys), [script])
+        await session.close()
+    }
 
     func testStoppedAndFailedCommandsSendNothing() async throws {
         let session = try await ready()

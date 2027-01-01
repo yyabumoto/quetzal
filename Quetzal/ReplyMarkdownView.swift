@@ -180,21 +180,29 @@ private struct ReplyMarkdownTable: View {
 
 struct ReplyCodeView: View {
     let code: String
+    /// Shows invisible control characters as escapes. Copy still gives code as it is.
+    var showsInvisibleCharacters = false
+    var pasteboard = NSPasteboard.general
 
     var body: some View {
         HStack(alignment: .top) {
             ScrollView(.horizontal) {
-                Text(verbatim: code.hasSuffix("\n") ? String(code.dropLast()) : code)
+                text
                     .font(.body.monospaced())
                     .lineHeight(.normal)
                     .fixedSize(horizontal: true, vertical: false)
                     .textSelection(.enabled)
             }
             Button("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
+                pasteboard.clearContents()
+                pasteboard.setString(code, forType: .string)
             }
             .controlSize(.small)
         }
+    }
+
+    private var text: SwiftUI.Text {
+        let shown = code.hasSuffix("\n") ? String(code.dropLast()) : code
+        return showsInvisibleCharacters ? Text(VisibleText(shown)) : Text(verbatim: shown)
     }
 }

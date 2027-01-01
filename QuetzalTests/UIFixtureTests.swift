@@ -715,6 +715,7 @@ final class UIFixtureTests: XCTestCase {
         let worktree = GitWorktree(directory: UIFixture.folder, isPrunable: false)
         let expected: [(scenario: UIFixture.Scenario, state: CommandRun.State?, phase: ChatSession.Phase, status: String?)] = [
             (.commandNotRun, nil, .ready, nil),
+            (.commandInvisibleCharacters, nil, .ready, nil),
             (.commandRunning, .running, .ready, nil),
             (.commandLongOutput, .running, .ready, nil),
             (.commandInTerminal, .running, .ready, nil),
@@ -735,6 +736,9 @@ final class UIFixtureTests: XCTestCase {
             XCTAssertEqual(models.sessions.rowState(id), state == .running || phase == .running ? .running : .none, name)
             XCTAssertEqual(models.terminals.isShown(worktree), scenario == .commandInTerminal, name)
             switch scenario {
+            case .commandInvisibleCharacters:
+                guard case .command(let block)? = session.messages.last?.content?.segments.last else { return XCTFail("No command") }
+                XCTAssertEqual(block.script, UIFixture.invisibleCharactersCommand)
             case .commandRunning, .commandStopped:
                 XCTAssertEqual(run?.output.text, "Building for debugging...\n[42/118] Compiling Quetzal LoginView.swift", name)
             case .commandLongOutput:

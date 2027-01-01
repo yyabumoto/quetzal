@@ -113,6 +113,8 @@ final class ScreenshotTests: XCTestCase {
     func testCloseTerminalDark() { captureCloseTerminal("dark") }
     func testCommandNotRunLight() { captureCommandNotRun("light") }
     func testCommandNotRunDark() { captureCommandNotRun("dark") }
+    func testCommandInvisibleCharactersLight() { captureCommandInvisibleCharacters("light") }
+    func testCommandInvisibleCharactersDark() { captureCommandInvisibleCharacters("dark") }
     func testCommandRunningLight() { captureCommandRunning("light") }
     func testCommandRunningDark() { captureCommandRunning("dark") }
     func testCommandLongOutputLight() { captureCommandLongOutput("light") }
@@ -845,6 +847,13 @@ final class ScreenshotTests: XCTestCase {
     private func captureCommandNotRun(_ appearance: String) {
         capture("command-not-run", appearance) { app in
             [.enabled(app.buttons["Run"]), .disabled(app.buttons["Open in Terminal"]), .absent(app.buttons["Stop"])]
+        }
+    }
+
+    private func captureCommandInvisibleCharacters(_ appearance: String) {
+        capture("command-invisible-characters", appearance) { app in
+            [.enabled(app.buttons["Run"]), .exists(output(#"rm a\u{202E}txt.b"#, in: app)),
+             .exists(output(#"ls build\u{200B}"#, in: app))]
         }
     }
 

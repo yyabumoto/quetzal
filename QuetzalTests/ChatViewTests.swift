@@ -182,6 +182,72 @@ final class ChatViewTests: XCTestCase {
         XCTAssertLessThan(hiddenHeight(), 2)
     }
 
+    // MARK: Command blocks
+
+    private func commandView(_ script: String, pasteboard: NSPasteboard = .general) -> some View {
+        VStack {
+            CommandBlockView(block: CommandBlock(id: CommandBlock.ID(message: UUID(), script: script, occurrence: 0)), run: nil,
+                             onRun: {}, onOpen: { _ in }, pasteboard: pasteboard)
+            Spacer()
+        }
+    }
+
+    private func drawing(of view: some View) async throws -> NSBitmapImageRep {
+        host(view, width: 400, height: 200)
+        try await settle()
+        return try bitmap(of: XCTUnwrap(window?.contentView))
+    }
+
+    /// The largest difference between two drawings of the same size in any channel of any pixel, from 0 to 1.
+    private func largestDifference(_ first: NSBitmapImageRep, _ second: NSBitmapImageRep) throws -> Double {
+        let one = try XCTUnwrap(first.bitmapData), other = try XCTUnwrap(second.bitmapData)
+        var largest = 0
+        for y in 0..<first.pixelsHigh {
+            for x in 0..<first.pixelsWide * 4 {
+                largest = max(largest, abs(Int(one[y * first.bytesPerRow + x]) - Int(other[y * second.bytesPerRow + x])))
+            }
+        }
+        return Double(largest) / 255
+    }
+
+    func testACommandShowsInvisibleCharactersAsEscapes() async throws {
+        let shown = try await drawing(of: commandView("rm a\u{202E}txt.b\nls\u{200B}"))
+        let written = try await drawing(of: commandView(#"rm a\u{202E}txt.b"# + "\n" + #"ls\u{200B}"#))
+        let difference = try largestDifference(shown, written)
+        XCTAssertGreaterThan(difference, 0, "The escapes must have a background.")
+        // The background differs by about 0.1, and other text or another order by about 0.8.
+        XCTAssertLessThan(difference, 0.3, "Only the background may differ.")
+    }
+
+    func testACommandWithoutInvisibleCharactersLooksTheSame() async throws {
+        let code = "ls\n\techo one\necho שלום\necho 👩‍👩‍👧\n"
+        let escaping = try await drawing(of: ReplyCodeView(code: code, showsInvisibleCharacters: true))
+        let plain = try await drawing(of: ReplyCodeView(code: code))
+        XCTAssertEqual(escaping.tiffRepresentation, plain.tiffRepresentation)
+    }
+
+    func testOtherCodeBlocksShowInvisibleCharactersAsTheyAre() async throws {
+        func block(_ code: String) -> some View {
+            ReplyMarkdownView(text: AgentText(message: UUID(), text: "```text\n\(code)\n```", isComplete: true)) {
+                CommandBlockView(block: $0, run: nil, onRun: {}, onOpen: { _ in })
+            }
+        }
+        let reordered = try await drawing(of: block("rm a\u{202E}txt.b"))
+        let expected = try await drawing(of: block("rm ab.txt"))
+        XCTAssertEqual(reordered.tiffRepresentation, expected.tiffRepresentation)
+    }
+
+    func testCopyGivesACommandAsTheAgentWroteIt() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        host(commandView("rm a\u{202E}txt.b", pasteboard: pasteboard))
+        try await settle()
+        let bounds = try XCTUnwrap(window?.contentView).bounds
+        // Copy is at the top right of the block.
+        try await click(at: NSPoint(x: bounds.width - 30, y: bounds.height - 16))
+        XCTAssertEqual(pasteboard.string(forType: .string), "rm a\u{202E}txt.b\n")
+    }
+
     // MARK: Composer
 
     private struct ComposerView: View {
@@ -566,7 +632,12 @@ final class ChatViewTests: XCTestCase {
 
     /// Clicks the disclosure triangle in the row with this title.
     private func click(_ title: Title) async throws {
-        let frame = try XCTUnwrap(frame(of: title)), window = try XCTUnwrap(window)
+        try await click(at: NSPoint(x: Self.padding + 4, y: XCTUnwrap(frame(of: title)).midY))
+    }
+
+    /// Clicks at location in the window.
+    private func click(at location: NSPoint) async throws {
+        let window = try XCTUnwrap(window)
         // SwiftUI handles clicks only in a window that is ordered in.
         window.alphaValue = 0
         window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
@@ -574,7 +645,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertNil(window.screen)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: NSPoint(x: Self.padding + 4, y: frame.midY), modifierFlags: [],
+                with: type, location: location, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
         }
