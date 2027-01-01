@@ -28,6 +28,7 @@ struct UIFixture: Equatable {
         case toolApprovalSmallWindow = "tool-approval-small-window"
         case toolApprovalsWaiting = "tool-approvals-waiting"
         case toolApprovalInvisibleCharacters = "tool-approval-invisible-characters"
+        case toolApprovalLongWord = "tool-approval-long-word"
         case errorNotice = "error-notice"
         case settings
         case severalRepositories = "several-repositories"
@@ -335,6 +336,11 @@ struct UIFixture: Equatable {
     static let toolInvisibleCharacters = toolApproval("mcp__files__write\u{200B}", description: "Write a file", input: [
         "path": .string("\(folder.path)/a\u{202E}txt.b"), "text": .string("שלום עולם, מה שלומך?")
     ])
+    /// Too long for a line of the title and of the content.
+    private static let longWord = String(repeating: "internationalizationconfiguration", count: 4)
+    /// The path that wraps is the blocked one, because the input is in the monospaced font, which never gets a hyphen.
+    static let toolLongWord = toolApproval("mcp__files__" + longWord, description: "Delete a file", input: ["path": .string("a.txt")],
+                                           ["blocked_path": .string("\(folder.path)/\(longWord)")])
 
     private static func toolApproval(_ tool: String, description: String, input: [String: JSON],
                                      _ others: [String: JSON] = [:]) -> JSON {
@@ -464,6 +470,8 @@ struct UIFixture: Equatable {
         case .toolApprovalInvisibleCharacters:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply,
                                                              toolApprovals: [Self.toolInvisibleCharacters]))]
+        case .toolApprovalLongWord:
+            return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolLongWord]))]
         case .toolApprovalCommand, .toolApprovalSmallWindow:
             return [first, (Self.approvalPrompt, FixtureTurn(reply: Self.approvalReply, toolApprovals: [Self.toolCommand]))]
         case .toolApprovalFile:
@@ -723,6 +731,7 @@ struct UIFixture: Equatable {
              .starting, .startupFailed, .removing, .removalFailed, .worktreeKept, .setupSmallWindow, .sessionInProgress, .markdownReply, .pendingApproval, .errorNotice, .settings, .commandNotRun,
              .toolApprovalCommand, .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
              .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks, .toolApprovalInvisibleCharacters,
+             .toolApprovalLongWord,
              .commandRunning, .commandLongOutput, .commandInTerminal, .commandFinished, .commandWaiting, .commandStopped,
              .commandCouldntStart, .settingsFolderChosen, .settingsFolderInWorktree, .settingsFolderMainWorktree,
              .newWorktreeFolderChosen, .newWorktreeFolderMissing, .textWidthNarrow, .textWidthNormal, .textWidthWide,
@@ -1098,7 +1107,7 @@ struct UIFixture: Equatable {
                               sessions: SessionStore, deadline: ContinuousClock.Instant) async {
         let usesClaude = [.claudeCodeRunning, .thinkingInProgress, .toolCallsFinished, .toolCallsInterrupted, .toolApprovalCommand,
                           .toolApprovalFile, .toolApprovalSmallWindow, .toolApprovalsWaiting,
-                          .toolApprovalInvisibleCharacters].contains(scenario)
+                          .toolApprovalInvisibleCharacters, .toolApprovalLongWord].contains(scenario)
         await session.start(worktree: Self.folder, settings: usesClaude ? Self.claudeSettings : Self.settings,
                             executable: URL(fileURLWithPath: "/usr/bin/false"), provider: usesClaude ? .claudeCode : .codex)
         if let id = sessions.adopt(session, in: target.repositoryID, repositoryIdentity: target.repository.identity) {
@@ -1128,7 +1137,7 @@ struct UIFixture: Equatable {
             case .markdownReply: session.phase == .ready && session.messages.last?.text == Self.markdownReply
             case .pendingApproval, .textWidthNarrow, .textWidthNormal, .textWidthWide, .textWidthFull, .toolApprovalCommand,
                  .toolApprovalFile, .toolApprovalSmallWindow, .pendingApprovalInvisibleCharacters, .pendingApprovalLineBreaks,
-                 .toolApprovalInvisibleCharacters:
+                 .toolApprovalInvisibleCharacters, .toolApprovalLongWord:
                 session.phase == .running && session.approvals.count == 1
             case .toolApprovalsWaiting: session.phase == .running && session.approvals.count == 2
             case .errorNotice: session.phase == .disconnected
