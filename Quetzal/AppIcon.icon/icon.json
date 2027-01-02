@@ -1,0 +1,36 @@
+{
+  "fill": {
+    "solid": "srgb:0.03922,0.22745,0.17255,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "wing.svg",
+          "name": "wing"
+        },
+        {
+          "image-name": "body.svg",
+          "name": "body"
+        },
+        {
+          "image-name": "tail.svg",
+          "name": "tail"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
